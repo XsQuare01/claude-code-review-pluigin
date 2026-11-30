@@ -1268,6 +1268,47 @@ test('--summary는 디스패치의 합계와 벽시계를 따로 낸다', t => {
   assert.doesNotMatch(out.stdout, /0으로 떨어졌다/)
 })
 
+// 2026-11-30 full 실행: 넷을 띄운 묶음마다 module.done 넷이 1초 안에 찍혔다. 리뷰어 실제 합 4041초가 7944초로,
+// 실효 동시 1.85가 3.64로 찍혔다 — 끝 시각이 수집 시각이었다.
+const waveOf = (seq, startAt, doneAt, names) => [
+  ...names.map((module, i) => ({ at: startAt, seq: seq + i, phase: 'module.start', module, attempt: 1 })),
+  ...names.map((module, i) => ({ at: doneAt, seq: seq + names.length + i, phase: 'module.done', module, attempt: 1, status: 'ok', failureClass: 'none' })),
+]
+
+test('--summary는 묶음마다 끝이 한꺼번에 찍힌 기록에서 모듈별 소요·합·실효 동시·유휴를 내지 않는다', t => {
+  const dir = freshDir(t)
+  plant(dir, [
+    { at: '2026-11-30T00:00:00.000Z', seq: 1, phase: 'run.start', host: 'opencode', rules: 'r', version: '2.29.2', branch: 'b', changedFiles: 13 },
+    ...waveOf(2, '2026-11-30T00:00:00.000Z', '2026-11-30T00:05:50.000Z', ['01-fsd', '02-type', '03-react-rules', '04-state']),
+    ...waveOf(10, '2026-11-30T00:05:57.000Z', '2026-11-30T00:10:19.000Z', ['05-structure', '06-jsx', '07-naming', '08-constants']),
+    { at: '2026-11-30T00:10:20.000Z', seq: 18, phase: 'run.end', verdict: 'WARN' },
+  ])
+  const out = summary(dir)
+  assert.equal(out.status, 0)
+  assert.match(out.stdout, /\*\*디스패치\*\* 모듈 8개 · 시도 8개\(완료 8 · 미완료 0\) · 벽시계 619s · 최대 동시 4 · \*\*모듈별 소요 미측정\*\*/)
+  assert.match(out.stdout, /끝이 묶음마다 한꺼번에 기록됐다\*\* — 3개 이상을 띄운 묶음 2개 모두/)
+  assert.doesNotMatch(out.stdout, /실효 동시 \d|슬롯 유휴 \d|합 \d+s/)
+  assert.match(out.stdout, /기록상 묶음 사이가 빈 시간은 7s다 — 묶음 안에서 먼저 끝난 리뷰어가 기다린 시간은 여기 들어 있지 않다/)
+})
+
+test('--summary는 일부 묶음만 끝이 몰렸으면 숫자를 내되 어느 쪽으로 틀리는지 적는다', t => {
+  const dir = freshDir(t)
+  const spread = ['01-fsd', '02-type', '03-react-rules'].flatMap((module, i) => [
+    { at: '2026-11-30T00:05:57.000Z', seq: 20 + i, phase: 'module.start', module, attempt: 1 },
+  ]).concat(['01-fsd', '02-type', '03-react-rules'].map((module, i) => ({
+    at: `2026-11-30T00:0${7 + i}:00.000Z`, seq: 30 + i, phase: 'module.done', module, attempt: 1, status: 'ok', failureClass: 'none',
+  })))
+  plant(dir, [
+    { at: '2026-11-30T00:00:00.000Z', seq: 1, phase: 'run.start', host: 'opencode', rules: 'r', version: '2.29.2', branch: 'b', changedFiles: 13 },
+    ...waveOf(2, '2026-11-30T00:00:00.000Z', '2026-11-30T00:05:50.000Z', ['04-state', '05-structure', '06-jsx']),
+    ...spread,
+    { at: '2026-11-30T00:09:01.000Z', seq: 40, phase: 'run.end', verdict: 'WARN' },
+  ])
+  const out = summary(dir)
+  assert.match(out.stdout, /· 합 \d+s · 벽시계 \d+s · 실효 동시 /)
+  assert.match(out.stdout, /묶음 2개 중 1개는 끝이 한꺼번에 기록됐다\*\*.*합과 실효 동시는 실제보다 크고 슬롯 유휴는 실제보다 작다/)
+})
+
 test('--summary는 인플라이트가 0으로 떨어진 횟수를 센다', t => {
   // 4개를 띄우고 4개가 모두 끝나기를 기다린 실행이 있다. 스킬은 정확히 그것을
   // 하지 말라고 적어 두었고, 지시는 세어 보기 전까지 지켜지지 않았다.
