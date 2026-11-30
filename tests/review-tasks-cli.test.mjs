@@ -584,13 +584,15 @@ test('제목·본문에 한글이 없는 결과는 받지 않고 교정 시도�
 // 프롬프트는 규칙 문서와 manifest를 빼고 경로만 줬다. 대장이 띄울 시도마다 프롬프트 파일을 만든다(SKILL `MODULE_PROMPT`).
 
 /** base와 HEAD 두 커밋이 있는 저장소 — 대장이 그 사이의 diff를 뜬다. */
-const promptRepo = t => {
+// `base`를 바꾸면 첫 커밋(root commit)이 달라진다. 내용·작성자·메시지가 같은 두 저장소를 같은 초에 만들면 root commit
+// SHA까지 같아 git으로는 같은 저장소다 — CI(Linux)에서 그렇게 만들어진 "다른 저장소"가 대조를 통과했다.
+const promptRepo = (t, { base = 'export const a = 1\n' } = {}) => {
   const repo = mkdtempSync(join(tmpdir(), 'review-tasks-prompt-'))
   t.after(() => rmSync(repo, { recursive: true, force: true }))
   const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { cwd: repo, encoding: 'utf8' }).trim()
   git('init', '-q')
   mkdirSync(join(repo, 'src'), { recursive: true })
-  writeFileSync(join(repo, 'src', 'a.ts'), 'export const a = 1\n', 'utf8')
+  writeFileSync(join(repo, 'src', 'a.ts'), base, 'utf8')
   git('add', '.')
   git('commit', '-qm', 'base')
   const mergeBase = git('rev-parse', 'HEAD')
@@ -641,7 +643,8 @@ test('full 실행의 next는 시도마다 프롬프트 파일을 만든다 — �
 // 2026-11-30 실행: repoRoot(root commit)를 git -C에 넘겨 `cannot change to '<sha>'`로 첫 디스패치가 멈췄다.
 test('diff는 부른 폴더의 저장소에서 뜨고, 그 저장소의 root commit이 run.start와 다르면 아무것도 내주지 않는다', t => {
   const { dir, repo } = promptRun(t, { keep: ['04-state'] })
-  const other = promptRepo(t)
+  const other = promptRepo(t, { base: 'export const other = 0\n' })
+  assert.notEqual(other.mergeBase, repo.mergeBase)
   CWD.set(dir, other.repo)
   const refused = next(dir)
   assert.notEqual(refused.status, 0)
