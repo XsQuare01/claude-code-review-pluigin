@@ -1397,10 +1397,12 @@ export function render(candidates, verdictByCandidateId, phaseByImpact, vocabula
  * @param {Map<string, string>} renderedById
  * @returns {string}
  */
-export function renderSynthesisBlock(synthesis, renderedById) {
-  if (synthesis === null || !Array.isArray(synthesis?.clusters)) {
-    return '**공통 원인 묶음** — 종합 결과(`synthesis.json`)가 없다. 지적끼리의 관계는 묶지 않았다 — 같은 위치의 지적은 각 블록의 `관련 지적`을 본다.'
-  }
+export function renderSynthesisBlock(synthesis, renderedById, { problem = null } = {}) {
+  const unrelated = '지적끼리의 관계는 묶지 않았다 — 같은 위치의 지적은 각 블록의 `관련 지적`을 본다.'
+  // 종합 단계 실패는 리포트 실패가 아니다(SKILL 「synthesis 단계」) — 읽지 못한 사유를 이 자리에 적고 넘어간다
+  if (problem) return `**공통 원인 묶음** — 종합 결과(\`synthesis.json\`)를 쓸 수 없다: ${escapeProse(problem)}. ${unrelated}`
+  if (synthesis === null) return `**공통 원인 묶음** — 종합 결과(\`synthesis.json\`)가 없다. ${unrelated}`
+  if (!Array.isArray(synthesis?.clusters)) return `**공통 원인 묶음** — 종합 결과(\`synthesis.json\`)에 \`clusters\` 목록이 없다. ${unrelated}`
   const clusters = synthesis.clusters.filter(cluster => Array.isArray(cluster?.candidateIds) && cluster.candidateIds.length)
   if (!clusters.length) return '**공통 원인 묶음** — 종합이 돌았지만 묶은 원인이 없다.'
   const label = id => (renderedById.has(id) ? codeSpan(renderedById.get(id)) : `${codeSpan(id)}(리포트에 없음)`)
@@ -1722,25 +1724,6 @@ if (process.argv[1] && process.argv[1].endsWith('render-findings.mjs')) {
   const markdown = typeof sourceRunId === 'string' && sourceRunId
     ? `${output.markdown.replace(/\n+$/, '')}\n\n출처: \`render-findings.mjs\` · ${codeSpan(basename(inputPath))} · 실행 ID ${codeSpan(sourceRunId)}\n`
     : output.markdown
-  // full이면 공통 원인 묶음도 조각으로 쓴다 — `<리포트 디렉터리>/.timing/<실행 이름>.synthesis.md`. 조립이 `{{synthesis}}`
-  // 자리에 끼운다. 종합 결과가 없어도 쓴다(없다는 문장) — 파일이 없으면 조립이 그 자리를 채울 근거가 없다.
-  if (outPath !== undefined && workflow === 'full' && flag('dir') !== undefined) {
-    const synthesisJson = join(flag('dir'), '.timing', `${flag('run')}.synthesis.json`)
-    let synthesis = null
-    if (existsSync(synthesisJson)) {
-      try {
-        synthesis = readJsonFile(synthesisJson)
-      } catch (error) {
-        die(`종합 결과를 읽지 못했다: ${synthesisJson} — ${error.message}`)
-      }
-    }
-    const synthesisOut = join(flag('dir'), '.timing', `${flag('run')}.synthesis.md`)
-    try {
-      writeOutFile(synthesisOut, `${renderSynthesisBlock(synthesis, output.renderedById)}\n\n출처: \`render-findings.mjs\` · 공통 원인 묶음 · 실행 ID ${codeSpan(sourceRunId ?? '')}\n`)
-    } catch (error) {
-      die(`공통 원인 묶음을 쓰지 못했다: ${synthesisOut} — ${error.message}`)
-    }
-  }
   if (outPath === undefined) {
     process.stdout.write(markdown)
   } else {
@@ -1752,5 +1735,28 @@ if (process.argv[1] && process.argv[1].endsWith('render-findings.mjs')) {
       die(`--out에 상세 지적을 쓰지 못했다: ${outPath} — ${error.message}`)
     }
     process.stdout.write(`${JSON.stringify(written)}\n`)
+  }
+  // full이면 공통 원인 묶음도 조각으로 쓴다 — `<리포트 디렉터리>/.timing/<실행 이름>.synthesis.md`. 조립이 `{{synthesis}}`
+  // 자리에 끼운다. 종합 결과가 없거나 깨졌어도 쓴다(그 사유를 적은 문장) — 파일이 없으면 조립이 그 자리를 채울 근거가
+  // 없고, 종합 단계 실패로 상세 지적까지 멈추면 안 된다(PR #115 리뷰: 잘린 JSON 하나로 .findings.md가 안 써졌다).
+  // 그래서 상세 지적을 먼저 쓰고 이 조각을 뒤에 쓴다.
+  if (outPath !== undefined && workflow === 'full' && flag('dir') !== undefined) {
+    const synthesisJson = join(flag('dir'), '.timing', `${flag('run')}.synthesis.json`)
+    let synthesis = null
+    let problem = null
+    if (existsSync(synthesisJson)) {
+      try {
+        synthesis = readJsonFile(synthesisJson)
+      } catch (error) {
+        problem = `읽지 못했다(${error.message})`
+        process.stderr.write(`경고: 종합 결과를 읽지 못했다: ${synthesisJson} — ${error.message}. 공통 원인 묶음 자리에 그 사유를 적었다 — \`미해결 / 후속 확인\`에도 옮긴다\n`)
+      }
+    }
+    const synthesisOut = join(flag('dir'), '.timing', `${flag('run')}.synthesis.md`)
+    try {
+      writeOutFile(synthesisOut, `${renderSynthesisBlock(synthesis, output.renderedById, { problem })}\n\n출처: \`render-findings.mjs\` · 공통 원인 묶음 · 실행 ID ${codeSpan(sourceRunId ?? '')}\n`)
+    } catch (error) {
+      die(`공통 원인 묶음을 쓰지 못했다: ${synthesisOut} — ${error.message}`)
+    }
   }
 }

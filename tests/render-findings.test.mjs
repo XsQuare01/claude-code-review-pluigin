@@ -2182,3 +2182,33 @@ test('공통 원인 묶음은 렌더러가 매긴 표기로 지적을 가리키�
   assert.match(renderSynthesisBlock(null, renderedById), /종합 결과\(`synthesis\.json`\)가 없다/)
   assert.match(renderSynthesisBlock({ clusters: [] }, renderedById), /묶은 원인이 없다/)
 })
+
+test('full의 --dir·--run·--out은 공통 원인 묶음 조각도 쓰고, 종합 결과가 깨졌어도 상세 지적은 쓴다', t => {
+  // PR #115 리뷰: 잘린 synthesis.json 하나로 렌더러가 exit 2로 멈춰 .findings.md가 안 써졌다. 종합 단계 실패는
+  // 리포트 실패가 아니다 — 사유를 조각에 적고 넘어간다.
+  const dir = mkdtempSync(join(tmpdir(), 'render-synthesis-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const run = 'code-review-full-feat-x-2026-11-30'
+  const started = spawnSync(process.execPath, [join(ROOT, 'scripts', 'review-timeline.mjs'), '--dir', dir, '--run', run, '--phase', 'run.start', '--data',
+    JSON.stringify({ host: 'test', rules: 'r', version: 'x', branch: 'feat/x', changedFiles: 1, workflow: 'full', runId: 'r-1' })], { encoding: 'utf8' })
+  assert.equal(started.status, 0, started.stderr)
+  const findings = join(dir, '.timing', `${run}.findings.md`)
+  const synthesisMd = join(dir, '.timing', `${run}.synthesis.md`)
+  const synthesisJson = join(dir, '.timing', `${run}.synthesis.json`)
+
+  const none = runWith([ok()], ['--dir', dir, '--run', run, '--out', findings])
+  assert.equal(none.status, 0, none.stderr)
+  assert.match(readFileSync(synthesisMd, 'utf8'), /종합 결과\(`synthesis\.json`\)가 없다/)
+
+  writeFileSync(synthesisJson, '{"schemaVersion":1,"clusters":[{"title":"잘', 'utf8')
+  rmSync(findings)
+  const broken = runWith([ok()], ['--dir', dir, '--run', run, '--out', findings])
+  assert.equal(broken.status, 0, broken.stderr)
+  assert.ok(existsSync(findings))
+  assert.match(readFileSync(synthesisMd, 'utf8'), /종합 결과\(`synthesis\.json`\)를 쓸 수 없다: 읽지 못했다/)
+  assert.match(broken.stderr, /종합 결과를 읽지 못했다/)
+
+  writeFileSync(synthesisJson, '{"schemaVersion":1}', 'utf8')
+  assert.equal(runWith([ok()], ['--dir', dir, '--run', run, '--out', findings]).status, 0)
+  assert.match(readFileSync(synthesisMd, 'utf8'), /`clusters` 목록이 없다/)
+})
