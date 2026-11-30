@@ -19,7 +19,7 @@
 //        — 승인 파일의 basis에 적을 지금의 기준(JSON)을 낸다
 
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 
 import { writeOutFile } from './lib/atomic-write.mjs'
@@ -1380,7 +1380,40 @@ export function render(candidates, verdictByCandidateId, phaseByImpact, vocabula
     removedHigh: activeDeletionRemovals.high.length,
     removedLow: activeDeletionRemovals.lowCount,
   })
-  return { markdown: lines.join('\n'), movedToOpenQuestions, activeDeletionRemovals, reviewCounts }
+  const renderedById = new Map(numbered.map(candidate => [candidate.candidateId, candidate.renderedRuleId]))
+  return { markdown: lines.join('\n'), movedToOpenQuestions, activeDeletionRemovals, reviewCounts, renderedById }
+}
+
+/**
+ * `10-principles` 종합의 공통 원인 묶음 — `요약`의 `{{synthesis}}` 자리에 들어간다(`assemble-report.mjs`).
+ *
+ * SKILL은 종합 결과를 리포트에 따로 보이라고 적었지만 틀에 자리가 없었다. 2026-11-30 두 실행 중 하나는 한 문장으로
+ * 옮기고 하나는 통째로 빠뜨렸다 — 🔴 13건이 근본 원인 몇 개로 묶였는데, 리포트만 읽으면 결함 13개로 읽혔다. 같은 날
+ * 종합의 후보 ID(`P-1#1`)와 리포트 표기(`P-1 (1/2)`)의 순서가 달라 오케스트레이터가 매핑을 맞추는 작업을 따로 띄웠다.
+ * 그래서 표기는 렌더러가 실제로 매긴 번호(`renderedById`)에서 가져온다. 리포트에 없는 후보(반박돼 지워졌거나
+ * 미해결로 옮긴 것)는 그렇다고 적는다 — 없는 것을 있는 것처럼 세지 않는다.
+ *
+ * @param {{ clusters?: Array<{ title?: string, rootCause?: string, candidateIds?: string[] }> } | null} synthesis
+ * @param {Map<string, string>} renderedById
+ * @returns {string}
+ */
+export function renderSynthesisBlock(synthesis, renderedById) {
+  if (synthesis === null || !Array.isArray(synthesis?.clusters)) {
+    return '**공통 원인 묶음** — 종합 결과(`synthesis.json`)가 없다. 지적끼리의 관계는 묶지 않았다 — 같은 위치의 지적은 각 블록의 `관련 지적`을 본다.'
+  }
+  const clusters = synthesis.clusters.filter(cluster => Array.isArray(cluster?.candidateIds) && cluster.candidateIds.length)
+  if (!clusters.length) return '**공통 원인 묶음** — 종합이 돌았지만 묶은 원인이 없다.'
+  const label = id => (renderedById.has(id) ? codeSpan(renderedById.get(id)) : `${codeSpan(id)}(리포트에 없음)`)
+  const shown = new Set(clusters.flatMap(cluster => cluster.candidateIds).filter(id => renderedById.has(id)))
+  return [
+    `**공통 원인 묶음** — \`10-principles\` 종합이 지적 ${shown.size}건을 근본 원인 가설 ${clusters.length}개로 묶었다. 새 지적도 등급도 아니다 — 차단 여부는 각 지적의 등급을 따른다.`,
+    '',
+    ...clusters.flatMap(cluster => [
+      `- **${escapeProse(cluster.title ?? '(제목 없음)')}** — ${cluster.candidateIds.map(label).join(' · ')}`,
+      // 종합은 문장을 "근본 원인 가설은 …"으로 시작하곤 한다 — 머리말과 겹치지 않게 뗀다
+      ...(cluster.rootCause ? [`  근본 원인 가설: ${escapeProse(String(cluster.rootCause).replace(/^근본 원인 가설은\s*/u, ''))}`] : []),
+    ]),
+  ].join('\n')
 }
 
 /**
@@ -1689,6 +1722,25 @@ if (process.argv[1] && process.argv[1].endsWith('render-findings.mjs')) {
   const markdown = typeof sourceRunId === 'string' && sourceRunId
     ? `${output.markdown.replace(/\n+$/, '')}\n\n출처: \`render-findings.mjs\` · ${codeSpan(basename(inputPath))} · 실행 ID ${codeSpan(sourceRunId)}\n`
     : output.markdown
+  // full이면 공통 원인 묶음도 조각으로 쓴다 — `<리포트 디렉터리>/.timing/<실행 이름>.synthesis.md`. 조립이 `{{synthesis}}`
+  // 자리에 끼운다. 종합 결과가 없어도 쓴다(없다는 문장) — 파일이 없으면 조립이 그 자리를 채울 근거가 없다.
+  if (outPath !== undefined && workflow === 'full' && flag('dir') !== undefined) {
+    const synthesisJson = join(flag('dir'), '.timing', `${flag('run')}.synthesis.json`)
+    let synthesis = null
+    if (existsSync(synthesisJson)) {
+      try {
+        synthesis = readJsonFile(synthesisJson)
+      } catch (error) {
+        die(`종합 결과를 읽지 못했다: ${synthesisJson} — ${error.message}`)
+      }
+    }
+    const synthesisOut = join(flag('dir'), '.timing', `${flag('run')}.synthesis.md`)
+    try {
+      writeOutFile(synthesisOut, `${renderSynthesisBlock(synthesis, output.renderedById)}\n\n출처: \`render-findings.mjs\` · 공통 원인 묶음 · 실행 ID ${codeSpan(sourceRunId ?? '')}\n`)
+    } catch (error) {
+      die(`공통 원인 묶음을 쓰지 못했다: ${synthesisOut} — ${error.message}`)
+    }
+  }
   if (outPath === undefined) {
     process.stdout.write(markdown)
   } else {

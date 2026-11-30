@@ -80,9 +80,13 @@ if (!events.slice(segment.index).some(event => event?.phase === 'render.start'))
 const runId = events.find(event => event?.phase === 'run.start')?.runId
 if (typeof runId !== 'string' || !runId) die(`run.start에 runId가 없다 — 조각이 이 실행의 것인지 대조할 수 없다. review-preflight.mjs로 시작한 실행만 조립한다`)
 
+// full은 공통 원인 묶음(`{{synthesis}}`, `요약` 안)도 조각으로 받는다 — SKILL이 따로 보이라고 한 종합 결과가 틀에 자리가
+// 없어, 2026-11-30 한 실행은 한 문장으로 옮기고 다른 실행은 빠뜨렸다. fast는 종합을 돌리지 않는다.
+const workflow = events.find(event => event?.phase === 'run.start')?.workflow
 const PARTS = [
   { name: 'plan', from: 'review-snapshot.mjs --out' },
   { name: 'findings', from: 'render-findings.mjs --out' },
+  ...(workflow === 'full' ? [{ name: 'synthesis', from: 'render-findings.mjs --dir … --run … --out' }] : []),
   { name: 'timeline', from: 'review-timeline.mjs --summary --out' },
 ]
 const partPath = name => join(dir, '.timing', `${run}.${name}.md`)
@@ -104,7 +108,7 @@ for (const { name, from } of PARTS) {
 // 남은 자리표시자는 채우지 않은 칸이다. 그대로 저장하면 리포트에 `{{VERDICT}}`가 남는다.
 const leftover = [...new Set(lines.flatMap(line => line.match(/\{\{[^{}\n]*\}\}/g) ?? []))]
   .filter(token => !PARTS.some(({ name }) => token === `{{${name}}}`))
-if (leftover.length) die(`틀에 채우지 않은 자리표시자가 있다: ${leftover.join(', ')} — 오케스트레이터가 쓸 칸이면 내용을 쓰고, 스크립트 조각이면 {{plan}}·{{findings}}·{{timeline}} 중 하나다`)
+if (leftover.length) die(`틀에 채우지 않은 자리표시자가 있다: ${leftover.join(', ')} — 오케스트레이터가 쓸 칸이면 내용을 쓰고, 스크립트 조각이면 ${PARTS.map(({ name }) => `{{${name}}}`).join('·')} 중 하나다${leftover.includes('{{synthesis}}') ? ' (`{{synthesis}}`는 full만 쓴다)' : ''}`)
 
 const parts = new Map()
 for (const { name, from } of PARTS) {
@@ -119,6 +123,9 @@ for (const { name, from } of PARTS) {
 const runIdMark = `실행 ID ${codeSpan(runId)}`
 if (!parts.get('plan').includes(`.timing/${run}.snapshot.json`) || !parts.get('plan').includes(runIdMark)) {
   die(`${partPath('plan')}은 이 실행(${run}, ${runIdMark})의 스냅숏 블록이 아니다 — review-snapshot.mjs --dir … --run ${run} --out으로 다시 쓴다`)
+}
+if (parts.has('synthesis') && !parts.get('synthesis').includes(runIdMark)) {
+  die(`${partPath('synthesis')}은 이 실행(${runIdMark})의 공통 원인 묶음이 아니다 — render-findings.mjs --dir … --run ${run} --out을 다시 돌린다`)
 }
 if (!parts.get('findings').includes(runIdMark)) {
   die(`${partPath('findings')}은 이 실행(${runIdMark})의 상세 지적이 아니다 — 이 실행의 routed 출력(.timing/${run}.routed.json)으로 render-findings.mjs --out을 다시 돌린다`)

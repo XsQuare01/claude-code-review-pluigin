@@ -264,3 +264,46 @@ test('시작되지 않은 실행과 모르는 플래그는 거부한다', t => {
   assert.equal(unknown.status, 2)
   assert.match(unknown.stderr, /unknown flag --force/)
 })
+
+// 2026-11-30: SKILL은 종합 결과를 따로 보이라고 했지만 틀에 자리가 없어, 한 실행은 한 문장으로 옮기고 다른 실행은 빠뜨렸다.
+test('full은 요약의 {{synthesis}} 자리에 이 실행의 공통 원인 묶음을 끼우고, 자리나 조각이 없거나 다른 실행의 것이면 쓰지 않는다', t => {
+  const dir = tempDir(t)
+  log(dir, 'run.start', { ...START, workflow: 'full' })
+  log(dir, 'render.start', { findings: 1 })
+  writeFileSync(part(dir, 'plan'), PLAN, 'utf8')
+  writeFileSync(part(dir, 'findings'), FINDINGS, 'utf8')
+  summarize(dir, part(dir, 'timeline'))
+  const SYNTHESIS = `**공통 원인 묶음** — \`10-principles\` 종합이 지적 2건을 근본 원인 가설 1개로 묶었다.\n\n- **경계 미분리** — \`04-3\` · \`13-1\`\n\n출처: \`render-findings.mjs\` · 공통 원인 묶음 · 실행 ID \`${RUN_ID}\`\n`
+  const withSlot = TEMPLATE.replace('## 실행 타임라인', '## 요약\n\n- 🔴 `04-3`\n\n{{synthesis}}\n\n## 실행 타임라인')
+  const template = join(dir, 'template.md')
+
+  writeFileSync(template, TEMPLATE, 'utf8')
+  let out = assemble(dir, template)
+  assert.equal(out.status, 2)
+  assert.match(out.stderr, /\{\{synthesis\}\} 줄이 0개다/)
+
+  writeFileSync(template, withSlot, 'utf8')
+  out = assemble(dir, template)
+  assert.equal(out.status, 2)
+  assert.match(out.stderr, /synthesis\.md이 없다/)
+
+  writeFileSync(part(dir, 'synthesis'), SYNTHESIS.replace(RUN_ID, 'run-other'), 'utf8')
+  out = assemble(dir, template)
+  assert.equal(out.status, 2)
+  assert.match(out.stderr, /공통 원인 묶음이 아니다/)
+  assert.equal(existsSync(reportOf(dir)), false)
+
+  writeFileSync(part(dir, 'synthesis'), SYNTHESIS, 'utf8')
+  out = assemble(dir, template)
+  assert.equal(out.status, 0, out.stderr)
+  assert.match(readFileSync(reportOf(dir), 'utf8'), /## 요약\n\n- 🔴 `04-3`\n\n\*\*공통 원인 묶음\*\*[^\n]*\n\n- \*\*경계 미분리\*\* — `04-3` · `13-1`/)
+})
+
+test('full이 아닌 실행의 틀에 {{synthesis}}가 있으면 채우지 않은 칸으로 거부한다', t => {
+  const { dir } = readyRun(t)
+  const template = join(dir, 'fast.md')
+  writeFileSync(template, TEMPLATE.replace('## 실행 타임라인', '{{synthesis}}\n\n## 실행 타임라인'), 'utf8')
+  const out = assemble(dir, template)
+  assert.equal(out.status, 2)
+  assert.match(out.stderr, /채우지 않은 자리표시자가 있다: \{\{synthesis\}\}.*full만 쓴다/)
+})

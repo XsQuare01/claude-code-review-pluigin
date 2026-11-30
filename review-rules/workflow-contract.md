@@ -2437,7 +2437,7 @@ preflight가 스냅숏을 읽어 계약에 맞는지(C-10의 `parseSnapshot`), �
 | 분할 방식 | 단일 통합 pass | `full` — 모듈별 sub-agent, wave 단위 / `fast` — 리뷰어 하나(작업 대장의 작업 `fast`, 정확성 기준을 같은 패스에서 본다) |
 | 출력 밀도 | 위반 전부 | `fast` — 영향 높음 지적과 `openQuestions`만(영향 낮음 생략, 개수 상한 없음) |
 | 교차검증 | C-6B | `fast` — 하지 않는다(`--verify off`, 렌더러 `--verification-state disabled`) |
-| 리포트 틀 | C-7 골격 | `full`·`fast` — `report-template.md` 하나와 같은 스크립트 조각(`{{plan}}`·`{{findings}}`·`{{timeline}}`) |
+| 리포트 틀 | C-7 골격 | `full`·`fast` — `report-template.md` 하나와 같은 스크립트 조각(`{{plan}}`·`{{findings}}`·`{{timeline}}`, full은 `요약` 안의 `{{synthesis}}`도) |
 | 도구 실행 | C-6 | `fast` — 기본으로 돌리지 않고 `도구 실행 결과`에 그 사실을 적는다 |
 | 실행 타임라인 | C-9 | `full`·`fast` — `review-preflight.mjs`가 시작을, 작업 대장이 리뷰어의 시작·끝을 남기고 `assemble-report.mjs`가 `--summary` 표를 리포트에 끼운다. `fast`의 리뷰어는 `module: fast`로 남는다 |
 | 모듈 필터 | 없음 | `default` — `--module` |
