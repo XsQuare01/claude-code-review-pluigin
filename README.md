@@ -605,6 +605,19 @@ The first full run on 2.29.2 (OpenCode on Windows) read everything: all 21 revie
 
 This is PATCH. No review was run with these changes.
 
+## Report wording from the 2026-11-30 run (2.29.4)
+
+A full run on 2.29.2 (OpenCode, a 33-file frontend change) read everything again: all 21 reviewers reached the last line of their prompt and of the 2,284-line diff, including a 2,465-line prompt for `05`. The report still had four problems.
+
+- **A finding on an unchanged line read as caused by the change.** A 🔴 finding said a new test run showed the previous run's joint graph. The branch that does this was already in the base; the change had promised "show 계산 중… while waiting for the record" and fixed only the branch with no record. `00-rule.md` now says that when a finding points at a line the diff did not change, the body says the line predates the change and names the change's part in it: it made the bad path newly reachable, it changed an assumption the line relied on, or it promised to change that behavior and did not (quoting the promise). If none of the three applies, the finding is a pre-existing defect and is not reported.
+- **An intent finding hedged when the intent was written down.** The PR description said the selected tab stays across recomputation for the same source. The finding still ended with "if automatic switching is the product intent, change the comment instead". `19-intent.md` (and its digest in `fast.md`) now says to quote the stated sentence with its source label and, when it settles the behavior, to propose only that direction. Two-way proposals are for intent that comes only from commit messages or is missing.
+- **The longest silent gap was reported as unknown.** `--check` and `--summary` said nothing was recorded during 558 seconds (27% of the run) between `reuse.planned` and the search's `tool.start`. That window is the plan being written — on OpenCode the plan must be done before the first dispatch, and here a sub-agent spent 535 seconds and 47 tool calls on it. The time between registering a search and starting it under the same ID is now counted as `기존 구현 검색 계획 작성(등록 → 시작)`. A registration that never started is not counted.
+- **The tool-failure section dropped the recovery hint.** All three tools stopped in an SDK-generation pre-hook on a backend import error. The log ended with the command to fix it; the report said only "recover the environment and rerun". The skill and contract now say to copy the preparation step's recovery hint as written, or to say there was none.
+
+Not covered: a low-impact accessibility finding claimed disabled tabs leave the keyboard order, the opposite of both the component library and the PR description. Low-impact, high-confidence findings are not cross-verified, and module reviewers other than `19-intent` do not receive the change intent. Passing the intent to every module would push most prompts past the 50 KB read cap, so this release leaves it.
+
+This is PATCH. No review was run with these changes.
+
 ## Applicability metadata
 
 `review-rules/catalog.json` records **when** a module applies — required profile (FSD, Tailwind, RSC, Electron, TanStack Query, server code, contract provider), minimum React version, which workflows load it, and which individual rules carry a narrower gate than their module. The Markdown modules stay canonical for **what** a rule says; the catalog never generates documentation and never restates rule text.
