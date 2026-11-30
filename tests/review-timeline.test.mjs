@@ -2700,6 +2700,24 @@ test('검색을 등록한 뒤 시작하기 전까지의 구간은 계획 작성�
   assert.doesNotMatch(table.stdout, /무엇이 그 시간을 썼는지는 이 표로 알 수 없다/)
 })
 
+test('검색 등록 뒤 실행을 닫았다가 이어 간 사이는 계획 작성으로 세지 않는다', t => {
+  // PR #115 리뷰: 등록 뒤 run.end로 닫고 한 시간 뒤 run.resume으로 이어 간 기록에서 --check와 --summary가 둘 다
+  // 닫혀 있던 3600초를 계획 작성으로 적었다. 계획 구간에서 닫힘 → 이어 감 사이를 뺀다.
+  const dir = freshDir(t)
+  plant(dir, numbered([reuseStart(), reuseLine(76, 'reuse.planned', { searchId: 's1', scopeSha256: 'h', plan: 'p' }),
+    reuseLine(80, 'run.end', { verdict: 'partial' }),
+    reuseLine(3680, 'run.resume', { reason: 'test' }),
+    reuseLine(3760, 'tool.start', { name: 'reuse-search', callId: 'c1', detached: true }),
+    reuseLine(3761, 'reuse.start', { searchId: 's1', plan: 'p' }),
+    reuseLine(3770, 'reuse.done', { searchId: 's1', status: 'complete' }),
+    reuseLine(3771, 'tool.done', { name: 'reuse-search', exit: 0, treeSha: 'x', callId: 'c1' }),
+    reuseLine(3800, 'run.end', { verdict: 'WARN' })]))
+  const checked = check(dir)
+  assert.match(checked.stdout, /가장 긴 무기록 구간 3600s .*`run\.end` → `run\.resume` — 돌고 있던 것이 기록에 없다/)
+  assert.doesNotMatch(checked.stdout, /`run\.end` → `run\.resume` — 기존 구현 검색 계획 작성/)
+  assert.doesNotMatch(summary(dir).stdout, /`run\.end`와 `run\.resume` \*\*사이\*\*의 3600s다 — 그동안 기존 구현 검색 계획 작성/)
+})
+
 test('시작하지 않은 검색 등록은 계획 작성으로 세지 않는다', t => {
   // 등록만 남고 시작이 없으면 계획을 끝까지 썼는지, 버렸는지 기록이 말하지 않는다 — 구간을 지어내지 않는다.
   const dir = freshDir(t)

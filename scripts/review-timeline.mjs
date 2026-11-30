@@ -344,13 +344,27 @@ const runningDuring = events => {
       const end = events.find(event => event?.phase === 'reuse.done' && event.searchId === begin.searchId && msOf(event) >= msOf(begin))
       return { from: msOf(begin), to: end ? msOf(end) : Math.max(lastSeen, msOf(begin)) }
     })
+  // 실행을 닫았다가(`run.end`) 이어 간(`run.resume`) 사이에는 아무것도 돌지 않았다. 등록 뒤 닫고 한 시간 뒤 이어 간
+  // 기록이 그 3600초를 계획 작성으로 적었다(PR #115 리뷰) — 계획 구간에서 그 사이를 뺀다. 이어 가지 않은 끝은
+  // 마지막 기록까지 멈춘 것으로 본다.
+  const pauses = events
+    .filter(event => event?.phase === 'run.end')
+    .map(closed => {
+      const resumed = events.find(event => event?.phase === 'run.resume' && msOf(event) >= msOf(closed))
+      return { from: msOf(closed), to: resumed ? msOf(resumed) : Math.max(lastSeen, msOf(closed)) }
+    })
+  const withoutPauses = span => pauses
+    .slice()
+    .sort((a, b) => a.from - b.from)
+    .reduce((pieces, pause) => pieces.flatMap(piece => (pause.to <= piece.from || pause.from >= piece.to
+      ? [piece]
+      : [{ from: piece.from, to: pause.from }, { from: pause.to, to: piece.to }].filter(part => part.to > part.from))), [span])
   const plans = events
     .filter(event => event?.phase === 'reuse.planned')
-    .map(registered => {
+    .flatMap(registered => {
       const begin = events.find(event => event?.phase === 'reuse.start' && event.searchId === registered.searchId && msOf(event) >= msOf(registered))
-      return begin ? { from: msOf(registered), to: msOf(begin) } : null
+      return begin ? withoutPauses({ from: msOf(registered), to: msOf(begin) }) : []
     })
-    .filter(Boolean)
   const overlap = (list, from, to) => list.filter(one => one.from < to && one.to > from).length
   return (from, to) => ({
     modules: overlap(spans, from, to), tools: overlap(running, from, to),
