@@ -574,6 +574,7 @@ node "$RULES_DIR/../scripts/tally-verdicts.mjs" --dir "$REPORT_DIR" --run "$REPO
   - 시간 초과(`timeouts`·`timedOutFiles`)는 그 파일만 다시 돌려 본다(예: `--name test-rerun -- npx vitest run <파일…>`). 혼자 돌려 통과하면 함께 돈 도구·모듈의 부하로 난 시간 초과다 — 그렇게 적고 실패로 세지 않는다. 다시 실패하면 아래로 간다.
   - 남은 실패(`inChange`·`outsideChange`)는 baseline과 비교해야 이 변경의 것인지 안다. **`outsideChange`라고 이 변경과 무관한 것이 아니다** — 바꾼 함수를 가져다 쓰는 다른 파일의 테스트가 깨질 수 있다. baseline 트리에서는 실패한 파일만 다시 돌려도 된다(테스트 파일·lint 대상 파일. typecheck는 전체).
   - `failures.parsed`가 거짓이면 아는 모양의 실패 자리를 찾지 못한 것이다 — 로그를 직접 읽는다.
+  - 도구가 본체(ESLint·TypeScript·Vitest 등)에 닿기 전에 준비 단계(npm의 `pre*` 훅, 코드 생성, 의존성 확인)에서 멈췄으면, 그 사실과 함께 **로그 끝에 준비 단계가 남긴 복구 안내를 그대로 옮긴다** — 예: 「`apps/backend`에서 `uv sync`를 먼저 돌리세요」. 「환경을 복구한 뒤 다시 돌린다」처럼 바꿔 쓰면 독자가 로그를 다시 열어야 한다. 2026-11-30 실행은 세 도구가 모두 SDK 생성 단계의 백엔드 import 실패로 멈췄다. 로그 끝에 복구 명령이 있었는데도 리포트는 막연한 문장만 적었다. 안내가 없으면 없다고 적는다.
 
   **남은 실패를 이 변경의 것으로 읽기 전에 preflight 출력의 `base 앞섬`·`의존성 변경` 줄을 본다(C-6).** `base 앞섬`이 이 브랜치와 같은 파일을 바꿨다고 하면, HEAD의 실패는 base를 따라잡지 않은 트리의 결과일 수 있다. 그런지는 **이 브랜치를 지금 base에 합친 트리**에서 실패한 도구를 다시 돌려 가린다. 그 트리를 따로 꺼내(`git worktree add --detach "$MERGED" <base>` 뒤 `git -C "$MERGED" merge --no-commit --no-ff <리뷰한 HEAD sha>`) 그 트리의 의존성을 설치하고, `review-tool.mjs --repo "$MERGED"`로 같은 `--name`을 돌린다. 끝나면 `git worktree remove --force "$MERGED"`로 지운다.
   - 합친 트리에서 실패가 사라지면 `도구 실행 결과`에 두 결과를 함께 적고, `미해결 / 후속 확인`에 "rebase 뒤 다시 잰다"를 남긴다. 이 실패는 이 변경의 차단 사유로 쓰지 않는다.
