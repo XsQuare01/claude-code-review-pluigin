@@ -50,7 +50,9 @@ const planned = (keep, at = ago(0)) => ({
   skipped: ALL.filter(name => !keep.includes(name) && name !== 'correctness').map(module => ({ module, reasonCode: 'test', reason: '테스트' })),
 })
 
-const tasks = (dir, ...args) => spawnSync(process.execPath, [SCRIPT, ...args, '--dir', dir, '--run', RUN], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+/** 대장을 부를 폴더 — 오케스트레이터는 리뷰 대상 저장소 안에서 부른다. 프롬프트 테스트는 임시 저장소를 여기 건다. */
+const CWD = new Map()
+const tasks = (dir, ...args) => spawnSync(process.execPath, [SCRIPT, ...args, '--dir', dir, '--run', RUN], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...(CWD.has(dir) ? { cwd: CWD.get(dir) } : {}) })
 const json = out => {
   assert.ok(out.stdout, out.stderr)
   return JSON.parse(out.stdout)
@@ -603,10 +605,12 @@ const promptRun = (t, { keep, correctness = 'off', profile = 'FSD · React 18.3 
   writeFileSync(join(dir, '.timing', `${RUN}.scope.json`), JSON.stringify({ schemaVersion: 1, runId: 'run-cli', files: ['src/a.ts'], excluded: [], outside: [], otherApps: [], packageRoots: [] }), 'utf8')
   if (intent) writeFileSync(join(dir, '.timing', `${RUN}.intent.md`), '## 변경 의도\n\n```text\nPR 설명 원문 — a를 2로 바꾼다\n```\n', 'utf8')
   plant(dir, [
-    startEvent({ modulePrompts: 'script', mergeBase: repo.mergeBase, head: repo.head, repoRoot: repo.repo, correctness, ...start }),
+    // preflight처럼 repoRoot에는 경로가 아니라 root commit을 적는다 — 첫 커밋(base)이 root다
+    startEvent({ modulePrompts: 'script', mergeBase: repo.mergeBase, head: repo.head, repoRoot: repo.mergeBase, correctness, ...start }),
     { ...planned(keep), ...(profile ? { profile } : {}) },
     ...extra,
   ])
+  CWD.set(dir, repo.repo)
   return { dir, repo }
 }
 
@@ -632,6 +636,24 @@ test('full 실행의 next는 시도마다 프롬프트 파일을 만든다 — �
   assert.equal(readFileSync(diffPath, 'utf8'), repo.diff)
   assert.ok(text.includes(diffPath))
   assert.match(readFileSync(props.prompt, 'utf8'), /`P-\{n\}`/)
+})
+
+// 2026-11-30 실행: repoRoot(root commit)를 git -C에 넘겨 `cannot change to '<sha>'`로 첫 디스패치가 멈췄다.
+test('diff는 부른 폴더의 저장소에서 뜨고, 그 저장소의 root commit이 run.start와 다르면 아무것도 내주지 않는다', t => {
+  const { dir, repo } = promptRun(t, { keep: ['04-state'] })
+  const other = promptRepo(t)
+  CWD.set(dir, other.repo)
+  const refused = next(dir)
+  assert.notEqual(refused.status, 0)
+  assert.match(refused.stderr, /이 실행의 대상\(root commit [0-9a-f]{40}\)과 다르다/)
+  assert.equal(existsSync(join(dir, '.timing', `${RUN}.diff`)), false)
+  assert.equal(eventsOf(dir).some(event => event.phase === 'module.start'), false)
+
+  // 대상 저장소의 하위 폴더에서 불러도 같은 diff를 뜬다
+  CWD.set(dir, join(repo.repo, 'src'))
+  const out = json(next(dir))
+  assert.deepEqual(out.dispatch.map(one => one.label), ['04-state#1'])
+  assert.equal(readFileSync(join(dir, '.timing', `${RUN}.diff`), 'utf8'), repo.diff)
 })
 
 test('정확성 패스와 19-intent의 프롬프트에는 의도 원문을, 의도 파일이 없으면 없다고 붙인다', t => {

@@ -40,7 +40,7 @@ import { moduleScope, plannedModules } from './lib/review-snapshot.mjs'
 import { readJsonFile, readTextFile } from './lib/read-text.mjs'
 import { resultLanguageProblems } from './lib/result-language.mjs'
 import { readEvents, recordPhase, requireStartedTimeline } from './lib/run-record.mjs'
-import { currentTarget, runOutputs } from './lib/run-identity.mjs'
+import { currentTarget, repoIdentity, runOutputs } from './lib/run-identity.mjs'
 import {
   CANCEL_REASONS, DEFAULT_INFLIGHT, MANUAL_CANCEL_REASONS, MAX_ATTEMPTS, STAGES, attemptsOf, budgetOf, claimOf, decideNext, decisionRecords,
   foldAttempts, haltOf, isTerminal, parseDuration, planStates, segmentOf, settleDecision, settleRecord, verifyPlan,
@@ -177,6 +177,8 @@ const diffPath = () => join(timing, `${run}.diff`)
 /** 변경 의도 원문을 붙이는 작업 — 정확성 패스와 "문제를 맞게 잡았는가"를 보는 19 */
 const INTENT_TASKS = new Set(['correctness', '19-intent'])
 
+const OBJECT_ID = /^[0-9a-f]{40}([0-9a-f]{24})?$/
+
 const readOrFail = (path, what) => {
   try {
     return readTextFile(path)
@@ -185,12 +187,33 @@ const readOrFail = (path, what) => {
   }
 }
 
+/**
+ * diff를 뜰 저장소 — 대장을 부른 폴더(오케스트레이터의 작업 폴더)가 속한 저장소다.
+ *
+ * `run.start.repoRoot`는 경로가 아니라 root commit이다(contract `run.start` 필드 표). 2026-11-30 실행은 그 값을
+ * `git -C`에 넘겨 `cannot change to '<sha>'`로 첫 디스패치가 멈췄고, 오케스트레이터가 diff를 손으로 떠 약 4분을 잃었다.
+ * root commit은 "같은 저장소인가"를 대조하는 데만 쓴다 — 다른 저장소에서 부르면 엉뚱한 diff를 뜨지 않고 멈춘다.
+ */
+const diffRepo = start => {
+  let top
+  try {
+    top = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+  } catch (error) {
+    throw new LedgerError(`diff를 뜰 저장소를 찾지 못했다 — 리뷰 대상 저장소 안에서 부른다(지금 폴더: ${process.cwd()}): ${String(error.stderr || error.message).trim()}`)
+  }
+  if (start.repoRoot && OBJECT_ID.test(String(start.repoRoot))) {
+    const { root } = repoIdentity(top)
+    if (root !== start.repoRoot) throw new LedgerError(`지금 폴더의 저장소(${top}, root commit ${root})가 이 실행의 대상(root commit ${start.repoRoot})과 다르다 — 리뷰 대상 저장소 안에서 부른다`)
+  }
+  return top
+}
+
 /** diff 파일 — 첫 디스패치 때 한 번 쓴다. preflight가 잰 merge-base와 HEAD로 뜬다(C-10). */
 const ensureDiff = start => {
   const path = diffPath()
   if (!existsSync(path)) {
     if (!start.mergeBase || !start.head) throw new LedgerError('run.start에 mergeBase·head가 없다 — diff를 뜰 수 없다. preflight로 시작한 실행인지 본다')
-    const repo = start.repoRoot ?? process.cwd()
+    const repo = diffRepo(start)
     let bytes
     try {
       bytes = execFileSync('git', ['-C', repo, '-c', 'core.quotepath=false', 'diff', '--no-color', '--no-ext-diff', `${start.mergeBase}..${start.head}`], { maxBuffer: 1024 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] })
