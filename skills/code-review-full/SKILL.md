@@ -487,7 +487,7 @@ isolated 11)을 동시에 background dispatch한 결과, 1건만 2분 25초에 �
 - **출력**: 관계 클러스터와 근본 원인 가설, openQuestion. **새 active finding을 만들지 않는다** — 위치가 맞는다고 주장이 맞는 것은 아니며, 신규 finding을 그대로 편입하면 검증 gate를 통째로 우회한다
 - 클러스터는 자체 severity를 갖지 않고 기존 finding을 참조만 한다. 존재하지 않는 candidate ID를 만들지 않는다
 - 이 단계 실패는 `FAILED orchestration`이 아니다. 클러스터 없이 렌더링하고 `미해결 / 후속 확인`에 명시한다
-- 리포트에서는 일반 패스 모듈 목록이 아니라 **synthesis 결과로 따로 표시**한다
+- 리포트에서는 일반 패스 모듈 목록이 아니라 **synthesis 결과로 따로 표시**한다 — 손으로 옮기지 않는다. `render-findings.mjs`에 `--dir`·`--run`·`--out`을 주면 `.timing/$REPORT_BASENAME.synthesis.md`(공통 원인 묶음)도 쓰고, `assemble-report.mjs`가 틀의 `요약` 안 `{{synthesis}}` 자리에 끼운다. 자리가 없으면 조립이 멈춘다. 2026-11-30 두 실행은 이 결과를 한 문장으로 옮기거나 빠뜨렸고, 종합의 후보 ID와 리포트 표기(`P-1 (1/2)`)를 맞추는 작업을 따로 띄웠다 — 표기는 렌더러가 매긴 번호를 쓴다
 - **결과는 `.timing/$REPORT_BASENAME.synthesis.json`에 둔다.** 모듈 결과 자리(`$REPORT_BASENAME.<모듈>.json`, 예: `….10-principles.json`)에 두지 않는다 — 그 자리는 producer의 결과다. 2026-10-12 실행이 그렇게 두어, 검증 준비를 다시 돌리면 "module.done 없이 결과 파일만 있다"로 멈췄다(지금은 검증 준비가 synthesis 모듈을 모으지 않는다)
 
 ### 실패 처리
@@ -574,6 +574,7 @@ node "$RULES_DIR/../scripts/tally-verdicts.mjs" --dir "$REPORT_DIR" --run "$REPO
   - 시간 초과(`timeouts`·`timedOutFiles`)는 그 파일만 다시 돌려 본다(예: `--name test-rerun -- npx vitest run <파일…>`). 혼자 돌려 통과하면 함께 돈 도구·모듈의 부하로 난 시간 초과다 — 그렇게 적고 실패로 세지 않는다. 다시 실패하면 아래로 간다.
   - 남은 실패(`inChange`·`outsideChange`)는 baseline과 비교해야 이 변경의 것인지 안다. **`outsideChange`라고 이 변경과 무관한 것이 아니다** — 바꾼 함수를 가져다 쓰는 다른 파일의 테스트가 깨질 수 있다. baseline 트리에서는 실패한 파일만 다시 돌려도 된다(테스트 파일·lint 대상 파일. typecheck는 전체).
   - `failures.parsed`가 거짓이면 아는 모양의 실패 자리를 찾지 못한 것이다 — 로그를 직접 읽는다.
+  - 도구가 본체(ESLint·TypeScript·Vitest 등)에 닿기 전에 준비 단계(npm의 `pre*` 훅, 코드 생성, 의존성 확인)에서 멈췄으면, 그 사실과 함께 **로그 끝에 준비 단계가 남긴 복구 안내를 그대로 옮긴다** — 예: 「`apps/backend`에서 `uv sync`를 먼저 돌리세요」. 「환경을 복구한 뒤 다시 돌린다」처럼 바꿔 쓰면 독자가 로그를 다시 열어야 한다. 2026-11-30 실행은 세 도구가 모두 SDK 생성 단계의 백엔드 import 실패로 멈췄다. 로그 끝에 복구 명령이 있었는데도 리포트는 막연한 문장만 적었다. 안내가 없으면 없다고 적는다.
 
   **남은 실패를 이 변경의 것으로 읽기 전에 preflight 출력의 `base 앞섬`·`의존성 변경` 줄을 본다(C-6).** `base 앞섬`이 이 브랜치와 같은 파일을 바꿨다고 하면, HEAD의 실패는 base를 따라잡지 않은 트리의 결과일 수 있다. 그런지는 **이 브랜치를 지금 base에 합친 트리**에서 실패한 도구를 다시 돌려 가린다. 그 트리를 따로 꺼내(`git worktree add --detach "$MERGED" <base>` 뒤 `git -C "$MERGED" merge --no-commit --no-ff <리뷰한 HEAD sha>`) 그 트리의 의존성을 설치하고, `review-tool.mjs --repo "$MERGED"`로 같은 `--name`을 돌린다. 끝나면 `git worktree remove --force "$MERGED"`로 지운다.
   - 합친 트리에서 실패가 사라지면 `도구 실행 결과`에 두 결과를 함께 적고, `미해결 / 후속 확인`에 "rebase 뒤 다시 잰다"를 남긴다. 이 실패는 이 변경의 차단 사유로 쓰지 않는다.
@@ -595,7 +596,7 @@ node "$RULES_DIR/../scripts/tally-verdicts.mjs" --dir "$REPORT_DIR" --run "$REPO
 - 패스에 적용 범위가 없으면 패스 이름, 사유, 그리고 `SKIPPED`가 비차단임을 명시해 `SKIPPED`로 출력한다. **특수 패스(Props·수학·예외)의 SKIPPED는 실행 계획(`modules.planned`)의 `skipped`에 그 패스 이름으로 적는다** — `{"module":"math","reasonCode":"…","reason":"…"}`. 렌더러가 그 사유를 `특수 패스` 절의 그 자리에 옮기고, 지적이 0건인 패스에는 "지적 없음."을 찍는다. **건너뛴 패스의 결과 파일을 만들지 않는다** — 2026-09-30 실행은 SKIPPED인 수학 패스에 빈 `math.json`을 써 두었고, 리포트에는 Props(실행·0건)와 수학(SKIPPED)이 모두 빠졌다. 렌더러는 실행 계획을 기록의 `modules.planned`에서 읽는다(`--dir`·`--run`) — 같은 내용을 `--planned` 파일로 다시 주지 않는다. 2026-10-13의 한 실행은 그 파일의 사유 코드가 기록과 달랐고, 다른 실행은 PowerShell이 붙인 BOM 때문에 렌더러가 그 파일을 읽지 못해 렌더를 다시 돌렸다. **렌더러는 `--collect`가 남긴 `collected.sources`와 대조한다** — 지적이 없는데 결과 파일도 수집되지 않은 모듈·패스는 "지적 없음."이 아니라 "결과 없음"으로 찍힌다. 그 표시는 실행이 실패했거나 결과가 빠졌다는 뜻이므로, `실행 계획`에 그 모듈의 실패를 적는다(`FAILED orchestration`).
 - 모든 패스가 끝난 뒤에는 사용자가 다른 언어를 명시하지 않은 한 한국어로 전체 요약 리포트를 출력한다.
 - **리포트는 오케스트레이터가 직접 조립해 저장한다 — sub-agent에 맡기지 않는다.** 상세 지적·특수 패스(렌더러), 실행 계획(스냅숏), 실행 타임라인(`--summary`)은 이미 완성된 Markdown이고, 오케스트레이터가 새로 쓰는 것은 판정·요약·도구 실행 결과·미해결뿐이다. 2026-10-12 실행 둘이 조립을 writing sub-agent에 맡겼다. 한 실행은 파일을 다 쓴 sub-agent의 마지막 모델 호출이 응답 없이 2시간 21분 멈췄고, 작업 도구가 그 sub-agent가 끝나야 돌아오는데 시간 상한이 없어 사용자가 끊을 때까지 `run.end`가 남지 않았다. 다른 실행은 context 압축 뒤 그 작업에 이 스킬을 실어 즉시 실패했고, 다시 맡긴 조립에 12분이 걸렸다.
-- **조립은 `assemble-report.mjs`로 한다 — 스크립트가 만든 조각을 셸로 옮기지 않는다(C-7).** 스냅숏·렌더러·`--summary`는 각자 `--out`으로 `.timing/$REPORT_BASENAME.plan.md`·`.findings.md`·`.timeline.md`를 쓴다. 오케스트레이터가 쓰는 부분(리뷰 기준·판정·요약·도구 실행 결과·미해결)은 **파일 쓰기 도구로** 틀 파일에 쓰고, 조각이 들어갈 자리에 `{{plan}}`·`{{findings}}`·`{{timeline}}` 줄을 하나씩 둔다(그 줄에는 다른 글자를 두지 않는다).
+- **조립은 `assemble-report.mjs`로 한다 — 스크립트가 만든 조각을 셸로 옮기지 않는다(C-7).** 스냅숏·렌더러·`--summary`는 각자 `--out`으로 `.timing/$REPORT_BASENAME.plan.md`·`.findings.md`(렌더러는 `.synthesis.md`도)·`.timeline.md`를 쓴다. 오케스트레이터가 쓰는 부분(리뷰 기준·판정·요약·도구 실행 결과·미해결)은 **파일 쓰기 도구로** 틀 파일에 쓰고, 조각이 들어갈 자리에 `{{plan}}`·`{{findings}}`·`{{synthesis}}`(요약 안)·`{{timeline}}` 줄을 하나씩 둔다(그 줄에는 다른 글자를 두지 않는다).
 
   ```bash
   node "$RULES_DIR/../scripts/assemble-report.mjs" --dir "$REPORT_DIR" --run "$REPORT_BASENAME" --template "$REPORT_DIR/.timing/$REPORT_BASENAME.template.md"

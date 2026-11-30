@@ -224,6 +224,8 @@ baseline을 재기 전에, 도구가 **어디서** 실패했는지부터 본다.
 - `outsideChange`는 이 변경과 무관하다는 뜻이 아니다. 바꾼 코드를 가져다 쓰는 파일이 깨질 수 있다 — 남은
   실패는 아래 baseline·base 절차로 가린다. baseline에서는 실패한 파일만 다시 돌려도 된다
 - 아는 모양의 자리를 찾지 못했으면(`failures.parsed` 거짓) 로그를 직접 읽는다
+- 도구가 본체에 닿기 전에 준비 단계(npm `pre*` 훅·코드 생성·의존성 확인)에서 멈췄으면, 로그 끝에 남은 복구 안내를
+  `도구 실행 결과`에 바꿔 쓰지 않고 옮긴다. 안내가 없으면 없다고 적는다
 
 ### 도구 실패를 이 변경의 것으로 읽기 전에 base와 의존성을 본다
 
@@ -2435,7 +2437,7 @@ preflight가 스냅숏을 읽어 계약에 맞는지(C-10의 `parseSnapshot`), �
 | 분할 방식 | 단일 통합 pass | `full` — 모듈별 sub-agent, wave 단위 / `fast` — 리뷰어 하나(작업 대장의 작업 `fast`, 정확성 기준을 같은 패스에서 본다) |
 | 출력 밀도 | 위반 전부 | `fast` — 영향 높음 지적과 `openQuestions`만(영향 낮음 생략, 개수 상한 없음) |
 | 교차검증 | C-6B | `fast` — 하지 않는다(`--verify off`, 렌더러 `--verification-state disabled`) |
-| 리포트 틀 | C-7 골격 | `full`·`fast` — `report-template.md` 하나와 같은 스크립트 조각(`{{plan}}`·`{{findings}}`·`{{timeline}}`) |
+| 리포트 틀 | C-7 골격 | `full`·`fast` — `report-template.md` 하나와 같은 스크립트 조각(`{{plan}}`·`{{findings}}`·`{{timeline}}`, full은 `요약` 안의 `{{synthesis}}`도) |
 | 도구 실행 | C-6 | `fast` — 기본으로 돌리지 않고 `도구 실행 결과`에 그 사실을 적는다 |
 | 실행 타임라인 | C-9 | `full`·`fast` — `review-preflight.mjs`가 시작을, 작업 대장이 리뷰어의 시작·끝을 남기고 `assemble-report.mjs`가 `--summary` 표를 리포트에 끼운다. `fast`의 리뷰어는 `module: fast`로 남는다 |
 | 모듈 필터 | 없음 | `default` — `--module` |

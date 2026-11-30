@@ -101,7 +101,9 @@ const path = join(timingDir, `${run}.jsonl`)
 /** 이미 쓴 줄을 읽는다. 깨진 줄은 세지 않되 조용히 버리지도 않는다. */
 /** 받침이 있으면 `이`, 없으면 `가` — "기존 구현 검색이", "모듈 4개가" */
 const subjectParticle = word => {
-  const code = String(word).charCodeAt(String(word).length - 1) - 0xac00
+  // 끝의 닫는 괄호·따옴표는 건너뛰고 마지막 글자로 고른다 — "계획 작성(등록 → 시작)" 뒤에는 "가"가 아니라 "이"다.
+  const text = String(word).replace(/[)\]}'"`\s]+$/u, '')
+  const code = text.charCodeAt(text.length - 1) - 0xac00
   return code >= 0 && code < 11172 && code % 28 !== 0 ? '이' : '가'
 }
 
@@ -324,6 +326,10 @@ const FAILURE_CLASSES = new Set([
  * 끝나지 않은 도구도 돌고 있던 것으로 센다. 열린 모듈과 같은 처리다 — `tool.start`만 남기고 죽은 실행에서
  * 그 30분을 "돌고 있던 것이 기록에 없다"로 적으면, 도구 요약은 "끝 기록 없음"이라고 하는데 구간은 비었다고
  * 해서 같은 기록이 두 말을 한다. 기존 구현 검색(C-6C)도 같다 — 끝을 남기지 못한 검색은 마지막 줄까지 돈 것으로 센다.
+ *
+ * 검색을 등록한 뒤(`reuse.planned`) 같은 ID로 시작하기(`reuse.start`) 전까지는 계획을 쓰는 시간이다. 2026-11-30
+ * OpenCode 실행은 그 사이 558초(전체의 27%) 동안 계획 서브에이전트가 돌았는데, 이 셈이 그 구간을 "기록에 없다"로
+ * 적었다. 시작이 없는 등록은 세지 않는다 — 계획을 끝까지 썼는지 버렸는지 기록이 말하지 않는다.
  */
 const runningDuring = events => {
   const msOf = event => new Date(event.at).getTime()
@@ -338,12 +344,39 @@ const runningDuring = events => {
       const end = events.find(event => event?.phase === 'reuse.done' && event.searchId === begin.searchId && msOf(event) >= msOf(begin))
       return { from: msOf(begin), to: end ? msOf(end) : Math.max(lastSeen, msOf(begin)) }
     })
+  // 실행을 닫았다가(`run.end`) 이어 간(`run.resume`) 사이에는 아무것도 돌지 않았다. 등록 뒤 닫고 한 시간 뒤 이어 간
+  // 기록이 그 3600초를 계획 작성으로 적었다(PR #115 리뷰) — 계획 구간에서 그 사이를 뺀다. 이어 가지 않은 끝은
+  // 마지막 기록까지 멈춘 것으로 본다.
+  const pauses = events
+    .filter(event => event?.phase === 'run.end')
+    .map(closed => {
+      const resumed = events.find(event => event?.phase === 'run.resume' && msOf(event) >= msOf(closed))
+      return { from: msOf(closed), to: resumed ? msOf(resumed) : Math.max(lastSeen, msOf(closed)) }
+    })
+  const withoutPauses = span => pauses
+    .slice()
+    .sort((a, b) => a.from - b.from)
+    .reduce((pieces, pause) => pieces.flatMap(piece => (pause.to <= piece.from || pause.from >= piece.to
+      ? [piece]
+      : [{ from: piece.from, to: pause.from }, { from: pause.to, to: piece.to }].filter(part => part.to > part.from))), [span])
+  const plans = events
+    .filter(event => event?.phase === 'reuse.planned')
+    .flatMap(registered => {
+      const begin = events.find(event => event?.phase === 'reuse.start' && event.searchId === registered.searchId && msOf(event) >= msOf(registered))
+      return begin ? withoutPauses({ from: msOf(registered), to: msOf(begin) }) : []
+    })
   const overlap = (list, from, to) => list.filter(one => one.from < to && one.to > from).length
-  return (from, to) => ({ modules: overlap(spans, from, to), tools: overlap(running, from, to), search: overlap(searches, from, to) > 0 })
+  return (from, to) => ({
+    modules: overlap(spans, from, to), tools: overlap(running, from, to),
+    search: overlap(searches, from, to) > 0, planning: overlap(plans, from, to) > 0,
+  })
 }
 
 /** 구간 동안 돌고 있던 것을 문장 조각으로 — 없으면 빈 배열이다. */
-const busyParts = gap => [gap.modules && `모듈 ${gap.modules}개`, gap.tools && `도구 ${gap.tools}개`, gap.search && '기존 구현 검색'].filter(Boolean)
+const busyParts = gap => [
+  gap.modules && `모듈 ${gap.modules}개`, gap.tools && `도구 ${gap.tools}개`, gap.search && '기존 구현 검색',
+  gap.planning && '기존 구현 검색 계획 작성(등록 → 시작)',
+].filter(Boolean)
 
 /**
  * `dispatch.end`의 네 수치를 `module.done`에서 센다.
@@ -1203,13 +1236,32 @@ if (has('summary')) {
       let waves = 0
       let cursor = -Infinity
       let waveEnd = -Infinity
+      const groups = []
       for (const span of spans) {
-        if (span.from > waveEnd) waves += 1
+        if (span.from > waveEnd) {
+          waves += 1
+          groups.push([])
+        }
+        groups.at(-1).push(span)
         busy += Math.max(0, span.to - Math.max(span.from, cursor))
         cursor = Math.max(cursor, span.to)
         waveEnd = Math.max(waveEnd, span.to)
       }
       const idle = Math.max(0, wall - busy)
+
+      // 끝이 묶음마다 한꺼번에 찍혔는가. 2026-11-30 full 실행은 넷을 띄운 묶음 다섯 개 모두 \`module.done\` 넷이 1초 안에
+      // 찍혔다 — 리뷰어는 59~233초에 제각각 끝났는데, 오케스트레이터가 넷이 모두 돌아온 뒤에 한꺼번에 적었다. 그 시각으로
+      // 세면 리뷰어 22명의 실제 합 4041초가 7944초로, 실효 동시 1.85가 3.64로 찍히고, 먼저 끝난 리뷰어가 기다린 시간은
+      // 슬롯 유휴에서 사라진다(39초). 기록이 모르는 것을 숫자로 내지 않는다.
+      // 셋 이상을 띄운 묶음만 본다 — 둘이 같은 순간에 끝나는 일은 실제로도 있다(같은 길이의 두 작업).
+      const BATCH_SPREAD_MS = 3000
+      const BATCH_MIN = 3
+      const multi = groups.filter(group => group.length >= BATCH_MIN && group.every(span => !span.open))
+      const batched = multi.filter(group => {
+        const ends = group.map(span => span.to)
+        return Math.max(...ends) - Math.min(...ends) <= BATCH_SPREAD_MS
+      })
+      const allBatched = multi.length > 0 && batched.length === multi.length
 
       // 동시에 열려 있던 시도의 최대치. 상한에 닿았는지를 기록만으로 말할 수 있게
       // 한다 — 실효 동시가 낮은 것이 상한 때문인지 배리어 때문인지가 여기서 갈린다.
@@ -1222,14 +1274,23 @@ if (has('summary')) {
         peak = Math.max(peak, live)
       }
 
-      out.push('', `**디스패치** 모듈 ${modules}개 · 시도 ${spans.length}개(완료 ${spans.length - unfinished} · 미완료 ${unfinished}) · 합 ${
-        seconds(attemptMs)}s · 벽시계 ${seconds(wall)}s · 실효 동시 ${wall > 0 ? (attemptMs / wall).toFixed(2) : '—'} · 최대 동시 ${peak} · 슬롯 유휴 ${seconds(idle)}s${
-        unstarted.length ? ` · 시작 기록 없는 완료 ${unstarted.length}개(소요 미측정)` : ''}`)
+      const unstartedNote = unstarted.length ? ` · 시작 기록 없는 완료 ${unstarted.length}개(소요 미측정)` : ''
+      if (allBatched) {
+        out.push('', `**디스패치** 모듈 ${modules}개 · 시도 ${spans.length}개(완료 ${spans.length - unfinished} · 미완료 ${unfinished}) · 벽시계 ${seconds(wall)}s · 최대 동시 ${peak} · **모듈별 소요 미측정**${unstartedNote}`)
+        out.push('', `> **끝이 묶음마다 한꺼번에 기록됐다** — ${BATCH_MIN}개 이상을 띄운 묶음 ${multi.length}개 모두 \`module.done\`이 ${BATCH_SPREAD_MS / 1000}초 안에 몰렸다. 오케스트레이터가 묶음의 리뷰어가 모두 돌아온 뒤에 적었다는 뜻이고, 이 기록의 끝 시각은 각 리뷰어가 끝난 시각이 아니라 수집한 시각이다. 그래서 모듈별 소요, 그 합, 실효 동시, 슬롯 유휴는 이 기록으로 셀 수 없다. 먼저 끝난 리뷰어가 같은 묶음의 마지막 리뷰어를 기다린 시간도 여기 보이지 않는다.`)
+      } else {
+        out.push('', `**디스패치** 모듈 ${modules}개 · 시도 ${spans.length}개(완료 ${spans.length - unfinished} · 미완료 ${unfinished}) · 합 ${
+          seconds(attemptMs)}s · 벽시계 ${seconds(wall)}s · 실효 동시 ${wall > 0 ? (attemptMs / wall).toFixed(2) : '—'} · 최대 동시 ${peak} · 슬롯 유휴 ${seconds(idle)}s${unstartedNote}`)
+        if (batched.length) {
+          out.push('', `> **묶음 ${multi.length}개 중 ${batched.length}개는 끝이 한꺼번에 기록됐다**(\`module.done\`이 ${BATCH_SPREAD_MS / 1000}초 안에 몰림). 그 묶음의 끝 시각은 수집 시각이므로, 합과 실효 동시는 실제보다 크고 슬롯 유휴는 실제보다 작다.`)
+        }
+      }
       if (unfinished) {
         out.push('', `> **끝을 남기지 않은 시도가 ${unfinished}개다.** 그 구간은 마지막 기록 시각까지의 **최소** 관측 시간으로 셌으므로, 합계와 실효 동시는 실제보다 작다. 시도가 정말 그때 끝났다는 뜻이 아니다.`)
       }
       if (waves > 1) {
-        out.push('', `> **인플라이트가 ${waves - 1}번 0으로 떨어졌다** (연속 구간 ${waves}개). 한 모듈이 끝나면 즉시 다음을 넣으라는 규칙대로면 구간은 하나다. 비어 있는 동안 ${seconds(idle)}s가 쌓였다.`)
+        out.push('', `> **인플라이트가 ${waves - 1}번 0으로 떨어졌다** (연속 구간 ${waves}개). 한 모듈이 끝나면 즉시 다음을 넣으라는 규칙대로면 구간은 하나다. ${
+          batched.length ? `기록상 묶음 사이가 빈 시간은 ${seconds(idle)}s다 — 묶음 안에서 먼저 끝난 리뷰어가 기다린 시간은 여기 들어 있지 않다.` : `비어 있는 동안 ${seconds(idle)}s가 쌓였다.`}`)
       }
     }
   }

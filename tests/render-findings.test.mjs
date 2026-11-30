@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import {
   validateCandidates, loadVocabulary, renderFinding, severityOf, escapeProse, codeSpan,
   withInstanceNumbers, labelFor, dispositionOf, compareCandidates, loadModuleSections, loadSpecialistPasses, render, lineageLine,
-  checkCardinality, deletionBasis, deletionPhaseLine, gateDeletion, validateDeletionApproval,
+  checkCardinality, deletionBasis, deletionPhaseLine, gateDeletion, validateDeletionApproval, renderSynthesisBlock,
 } from '../scripts/render-findings.mjs'
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -2163,4 +2163,52 @@ test('--dir·--run이면 기록의 워크플로우와 다른 --workflow를 거�
   assert.match(mismatch.stderr, /기록된 워크플로우는 full/)
   assert.equal(mismatch.stdout, '')
   assert.equal(render('full').status, 0)
+})
+
+// 2026-11-30: 종합의 후보 ID(`P-1#1`)와 리포트 표기(`P-1 (1/2)`)의 순서가 달랐다. 표기는 렌더러가 매긴 번호에서 가져온다.
+test('공통 원인 묶음은 렌더러가 매긴 표기로 지적을 가리키고, 리포트에 없는 후보는 그렇다고 적는다', () => {
+  const renderedById = new Map([['P-1#1', 'P-1 (2/2)'], ['P-1#2', 'P-1 (1/2)'], ['13-1#1', '13-1']])
+  const block = renderSynthesisBlock({
+    clusters: [
+      { title: '경계가 | 나뉘지 않았다', rootCause: '내부 자세와 6축 wire 계약을 함께 다뤘다', candidateIds: ['13-1#1', '02-4#1'] },
+      { title: '전달 경로', candidateIds: ['P-1#1', 'P-1#2'] },
+      { title: '빈 묶음', candidateIds: [] },
+    ],
+  }, renderedById)
+  assert.match(block, /^\*\*공통 원인 묶음\*\* — `10-principles` 종합이 지적 3건을 근본 원인 가설 2개로 묶었다\. 새 지적도 등급도 아니다/)
+  assert.match(block, /- \*\*경계가 \\| 나뉘지 않았다\*\* — `13-1` · `02-4#1`\(리포트에 없음\)\n  근본 원인 가설: 내부 자세와 6축 wire 계약을 함께 다뤘다/)
+  assert.match(block, /- \*\*전달 경로\*\* — `P-1 \(2\/2\)` · `P-1 \(1\/2\)`/)
+  assert.doesNotMatch(block, /빈 묶음/)
+  assert.match(renderSynthesisBlock(null, renderedById), /종합 결과\(`synthesis\.json`\)가 없다/)
+  assert.match(renderSynthesisBlock({ clusters: [] }, renderedById), /묶은 원인이 없다/)
+})
+
+test('full의 --dir·--run·--out은 공통 원인 묶음 조각도 쓰고, 종합 결과가 깨졌어도 상세 지적은 쓴다', t => {
+  // PR #115 리뷰: 잘린 synthesis.json 하나로 렌더러가 exit 2로 멈춰 .findings.md가 안 써졌다. 종합 단계 실패는
+  // 리포트 실패가 아니다 — 사유를 조각에 적고 넘어간다.
+  const dir = mkdtempSync(join(tmpdir(), 'render-synthesis-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const run = 'code-review-full-feat-x-2026-11-30'
+  const started = spawnSync(process.execPath, [join(ROOT, 'scripts', 'review-timeline.mjs'), '--dir', dir, '--run', run, '--phase', 'run.start', '--data',
+    JSON.stringify({ host: 'test', rules: 'r', version: 'x', branch: 'feat/x', changedFiles: 1, workflow: 'full', runId: 'r-1' })], { encoding: 'utf8' })
+  assert.equal(started.status, 0, started.stderr)
+  const findings = join(dir, '.timing', `${run}.findings.md`)
+  const synthesisMd = join(dir, '.timing', `${run}.synthesis.md`)
+  const synthesisJson = join(dir, '.timing', `${run}.synthesis.json`)
+
+  const none = runWith([ok()], ['--dir', dir, '--run', run, '--out', findings])
+  assert.equal(none.status, 0, none.stderr)
+  assert.match(readFileSync(synthesisMd, 'utf8'), /종합 결과\(`synthesis\.json`\)가 없다/)
+
+  writeFileSync(synthesisJson, '{"schemaVersion":1,"clusters":[{"title":"잘', 'utf8')
+  rmSync(findings)
+  const broken = runWith([ok()], ['--dir', dir, '--run', run, '--out', findings])
+  assert.equal(broken.status, 0, broken.stderr)
+  assert.ok(existsSync(findings))
+  assert.match(readFileSync(synthesisMd, 'utf8'), /종합 결과\(`synthesis\.json`\)를 쓸 수 없다: 읽지 못했다/)
+  assert.match(broken.stderr, /종합 결과를 읽지 못했다/)
+
+  writeFileSync(synthesisJson, '{"schemaVersion":1}', 'utf8')
+  assert.equal(runWith([ok()], ['--dir', dir, '--run', run, '--out', findings]).status, 0)
+  assert.match(readFileSync(synthesisMd, 'utf8'), /`clusters` 목록이 없다/)
 })

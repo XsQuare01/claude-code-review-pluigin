@@ -1268,6 +1268,47 @@ test('--summary는 디스패치의 합계와 벽시계를 따로 낸다', t => {
   assert.doesNotMatch(out.stdout, /0으로 떨어졌다/)
 })
 
+// 2026-11-30 full 실행: 넷을 띄운 묶음마다 module.done 넷이 1초 안에 찍혔다. 리뷰어 실제 합 4041초가 7944초로,
+// 실효 동시 1.85가 3.64로 찍혔다 — 끝 시각이 수집 시각이었다.
+const waveOf = (seq, startAt, doneAt, names) => [
+  ...names.map((module, i) => ({ at: startAt, seq: seq + i, phase: 'module.start', module, attempt: 1 })),
+  ...names.map((module, i) => ({ at: doneAt, seq: seq + names.length + i, phase: 'module.done', module, attempt: 1, status: 'ok', failureClass: 'none' })),
+]
+
+test('--summary는 묶음마다 끝이 한꺼번에 찍힌 기록에서 모듈별 소요·합·실효 동시·유휴를 내지 않는다', t => {
+  const dir = freshDir(t)
+  plant(dir, [
+    { at: '2026-11-30T00:00:00.000Z', seq: 1, phase: 'run.start', host: 'opencode', rules: 'r', version: '2.29.2', branch: 'b', changedFiles: 13 },
+    ...waveOf(2, '2026-11-30T00:00:00.000Z', '2026-11-30T00:05:50.000Z', ['01-fsd', '02-type', '03-react-rules', '04-state']),
+    ...waveOf(10, '2026-11-30T00:05:57.000Z', '2026-11-30T00:10:19.000Z', ['05-structure', '06-jsx', '07-naming', '08-constants']),
+    { at: '2026-11-30T00:10:20.000Z', seq: 18, phase: 'run.end', verdict: 'WARN' },
+  ])
+  const out = summary(dir)
+  assert.equal(out.status, 0)
+  assert.match(out.stdout, /\*\*디스패치\*\* 모듈 8개 · 시도 8개\(완료 8 · 미완료 0\) · 벽시계 619s · 최대 동시 4 · \*\*모듈별 소요 미측정\*\*/)
+  assert.match(out.stdout, /끝이 묶음마다 한꺼번에 기록됐다\*\* — 3개 이상을 띄운 묶음 2개 모두/)
+  assert.doesNotMatch(out.stdout, /실효 동시 \d|슬롯 유휴 \d|합 \d+s/)
+  assert.match(out.stdout, /기록상 묶음 사이가 빈 시간은 7s다 — 묶음 안에서 먼저 끝난 리뷰어가 기다린 시간은 여기 들어 있지 않다/)
+})
+
+test('--summary는 일부 묶음만 끝이 몰렸으면 숫자를 내되 어느 쪽으로 틀리는지 적는다', t => {
+  const dir = freshDir(t)
+  const spread = ['01-fsd', '02-type', '03-react-rules'].flatMap((module, i) => [
+    { at: '2026-11-30T00:05:57.000Z', seq: 20 + i, phase: 'module.start', module, attempt: 1 },
+  ]).concat(['01-fsd', '02-type', '03-react-rules'].map((module, i) => ({
+    at: `2026-11-30T00:0${7 + i}:00.000Z`, seq: 30 + i, phase: 'module.done', module, attempt: 1, status: 'ok', failureClass: 'none',
+  })))
+  plant(dir, [
+    { at: '2026-11-30T00:00:00.000Z', seq: 1, phase: 'run.start', host: 'opencode', rules: 'r', version: '2.29.2', branch: 'b', changedFiles: 13 },
+    ...waveOf(2, '2026-11-30T00:00:00.000Z', '2026-11-30T00:05:50.000Z', ['04-state', '05-structure', '06-jsx']),
+    ...spread,
+    { at: '2026-11-30T00:09:01.000Z', seq: 40, phase: 'run.end', verdict: 'WARN' },
+  ])
+  const out = summary(dir)
+  assert.match(out.stdout, /· 합 \d+s · 벽시계 \d+s · 실효 동시 /)
+  assert.match(out.stdout, /묶음 2개 중 1개는 끝이 한꺼번에 기록됐다\*\*.*합과 실효 동시는 실제보다 크고 슬롯 유휴는 실제보다 작다/)
+})
+
 test('--summary는 인플라이트가 0으로 떨어진 횟수를 센다', t => {
   // 4개를 띄우고 4개가 모두 끝나기를 기다린 실행이 있다. 스킬은 정확히 그것을
   // 하지 말라고 적어 두었고, 지시는 세어 보기 전까지 지켜지지 않았다.
@@ -2637,6 +2678,55 @@ test('--check는 검색 결과 파일이 검색이 기록한 해시와 다르면
   assert.doesNotMatch(check(dir).stdout, /검색 결과 파일의 해시/)
   writeFileSync(out, body.replace('"status"', '"extra":1,"status"'), 'utf8')
   assert.match(check(dir).stdout, /검색 결과 파일의 해시\([0-9a-f]{12}\)가 기록\([0-9a-f]{12}\)과 다르다/)
+})
+
+test('검색을 등록한 뒤 시작하기 전까지의 구간은 계획 작성으로 센다 — "기록에 없다"로 적지 않는다', t => {
+  // 2026-11-30 OpenCode 실행: reuse.planned → tool.start(reuse-search) 558초(전체의 27%). 그동안 계획 서브에이전트가
+  // 도구를 47번 쓰며 계획을 썼는데, --check와 --summary는 둘 다 "무엇이 그 시간을 썼는지 알 수 없다"고 적었다.
+  // 등록과 시작이 같은 searchId로 짝지어지므로 그 사이는 계획을 쓰는 시간이다.
+  const dir = freshDir(t)
+  plant(dir, numbered([reuseStart(), reuseLine(76, 'reuse.planned', { searchId: 's1', scopeSha256: 'h', plan: 'p' }),
+    reuseLine(634, 'tool.start', { name: 'reuse-search', callId: 'c1', detached: true }),
+    reuseLine(635, 'reuse.start', { searchId: 's1', plan: 'p' }),
+    reuseLine(647, 'reuse.done', { searchId: 's1', status: 'complete' }),
+    reuseLine(648, 'tool.done', { name: 'reuse-search', exit: 0, treeSha: 'x', callId: 'c1' }),
+    reuseLine(700, 'run.end', { verdict: 'WARN' })]))
+  const checked = check(dir)
+  assert.match(checked.stdout, /가장 긴 무기록 구간 558s/)
+  assert.match(checked.stdout, /558s .*`reuse\.planned` → `tool\.start` — 기존 구현 검색 계획 작성\(등록 → 시작\)이 그 사이 돌고 있었다/)
+  assert.doesNotMatch(checked.stdout, /`reuse\.planned` → `tool\.start` — 돌고 있던 것이 기록에 없다/)
+  const table = summary(dir)
+  assert.match(table.stdout, /그동안 기존 구현 검색 계획 작성\(등록 → 시작\)이 돌고 있었다/)
+  assert.doesNotMatch(table.stdout, /무엇이 그 시간을 썼는지는 이 표로 알 수 없다/)
+})
+
+test('검색 등록 뒤 실행을 닫았다가 이어 간 사이는 계획 작성으로 세지 않는다', t => {
+  // PR #115 리뷰: 등록 뒤 run.end로 닫고 한 시간 뒤 run.resume으로 이어 간 기록에서 --check와 --summary가 둘 다
+  // 닫혀 있던 3600초를 계획 작성으로 적었다. 계획 구간에서 닫힘 → 이어 감 사이를 뺀다.
+  const dir = freshDir(t)
+  plant(dir, numbered([reuseStart(), reuseLine(76, 'reuse.planned', { searchId: 's1', scopeSha256: 'h', plan: 'p' }),
+    reuseLine(80, 'run.end', { verdict: 'partial' }),
+    reuseLine(3680, 'run.resume', { reason: 'test' }),
+    reuseLine(3760, 'tool.start', { name: 'reuse-search', callId: 'c1', detached: true }),
+    reuseLine(3761, 'reuse.start', { searchId: 's1', plan: 'p' }),
+    reuseLine(3770, 'reuse.done', { searchId: 's1', status: 'complete' }),
+    reuseLine(3771, 'tool.done', { name: 'reuse-search', exit: 0, treeSha: 'x', callId: 'c1' }),
+    reuseLine(3800, 'run.end', { verdict: 'WARN' })]))
+  const checked = check(dir)
+  assert.match(checked.stdout, /가장 긴 무기록 구간 3600s .*`run\.end` → `run\.resume` — 돌고 있던 것이 기록에 없다/)
+  assert.doesNotMatch(checked.stdout, /`run\.end` → `run\.resume` — 기존 구현 검색 계획 작성/)
+  assert.doesNotMatch(summary(dir).stdout, /`run\.end`와 `run\.resume` \*\*사이\*\*의 3600s다 — 그동안 기존 구현 검색 계획 작성/)
+})
+
+test('시작하지 않은 검색 등록은 계획 작성으로 세지 않는다', t => {
+  // 등록만 남고 시작이 없으면 계획을 끝까지 썼는지, 버렸는지 기록이 말하지 않는다 — 구간을 지어내지 않는다.
+  const dir = freshDir(t)
+  plant(dir, numbered([reuseStart(), reuseLine(76, 'reuse.planned', { searchId: 's1', scopeSha256: 'h', plan: 'p' }),
+    reuseLine(634, 'script.start', { script: 'prepare-verification' }),
+    reuseLine(700, 'run.end', { verdict: 'WARN' })]))
+  const checked = check(dir)
+  assert.doesNotMatch(checked.stdout, /계획 작성/)
+  assert.match(checked.stdout, /돌고 있던 것이 기록에 없다/)
 })
 
 test('fast 실행의 기록 — 리뷰어 한 번의 시작·끝으로 소요가 나오고, 번호 모듈 후보가 0개라 검사가 팬아웃을 요구하지 않는다', t => {
