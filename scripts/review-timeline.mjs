@@ -101,7 +101,9 @@ const path = join(timingDir, `${run}.jsonl`)
 /** 이미 쓴 줄을 읽는다. 깨진 줄은 세지 않되 조용히 버리지도 않는다. */
 /** 받침이 있으면 `이`, 없으면 `가` — "기존 구현 검색이", "모듈 4개가" */
 const subjectParticle = word => {
-  const code = String(word).charCodeAt(String(word).length - 1) - 0xac00
+  // 끝의 닫는 괄호·따옴표는 건너뛰고 마지막 글자로 고른다 — "계획 작성(등록 → 시작)" 뒤에는 "가"가 아니라 "이"다.
+  const text = String(word).replace(/[)\]}'"`\s]+$/u, '')
+  const code = text.charCodeAt(text.length - 1) - 0xac00
   return code >= 0 && code < 11172 && code % 28 !== 0 ? '이' : '가'
 }
 
@@ -324,6 +326,10 @@ const FAILURE_CLASSES = new Set([
  * 끝나지 않은 도구도 돌고 있던 것으로 센다. 열린 모듈과 같은 처리다 — `tool.start`만 남기고 죽은 실행에서
  * 그 30분을 "돌고 있던 것이 기록에 없다"로 적으면, 도구 요약은 "끝 기록 없음"이라고 하는데 구간은 비었다고
  * 해서 같은 기록이 두 말을 한다. 기존 구현 검색(C-6C)도 같다 — 끝을 남기지 못한 검색은 마지막 줄까지 돈 것으로 센다.
+ *
+ * 검색을 등록한 뒤(`reuse.planned`) 같은 ID로 시작하기(`reuse.start`) 전까지는 계획을 쓰는 시간이다. 2026-11-30
+ * OpenCode 실행은 그 사이 558초(전체의 27%) 동안 계획 서브에이전트가 돌았는데, 이 셈이 그 구간을 "기록에 없다"로
+ * 적었다. 시작이 없는 등록은 세지 않는다 — 계획을 끝까지 썼는지 버렸는지 기록이 말하지 않는다.
  */
 const runningDuring = events => {
   const msOf = event => new Date(event.at).getTime()
@@ -338,12 +344,25 @@ const runningDuring = events => {
       const end = events.find(event => event?.phase === 'reuse.done' && event.searchId === begin.searchId && msOf(event) >= msOf(begin))
       return { from: msOf(begin), to: end ? msOf(end) : Math.max(lastSeen, msOf(begin)) }
     })
+  const plans = events
+    .filter(event => event?.phase === 'reuse.planned')
+    .map(registered => {
+      const begin = events.find(event => event?.phase === 'reuse.start' && event.searchId === registered.searchId && msOf(event) >= msOf(registered))
+      return begin ? { from: msOf(registered), to: msOf(begin) } : null
+    })
+    .filter(Boolean)
   const overlap = (list, from, to) => list.filter(one => one.from < to && one.to > from).length
-  return (from, to) => ({ modules: overlap(spans, from, to), tools: overlap(running, from, to), search: overlap(searches, from, to) > 0 })
+  return (from, to) => ({
+    modules: overlap(spans, from, to), tools: overlap(running, from, to),
+    search: overlap(searches, from, to) > 0, planning: overlap(plans, from, to) > 0,
+  })
 }
 
 /** 구간 동안 돌고 있던 것을 문장 조각으로 — 없으면 빈 배열이다. */
-const busyParts = gap => [gap.modules && `모듈 ${gap.modules}개`, gap.tools && `도구 ${gap.tools}개`, gap.search && '기존 구현 검색'].filter(Boolean)
+const busyParts = gap => [
+  gap.modules && `모듈 ${gap.modules}개`, gap.tools && `도구 ${gap.tools}개`, gap.search && '기존 구현 검색',
+  gap.planning && '기존 구현 검색 계획 작성(등록 → 시작)',
+].filter(Boolean)
 
 /**
  * `dispatch.end`의 네 수치를 `module.done`에서 센다.

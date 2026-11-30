@@ -2639,6 +2639,37 @@ test('--check는 검색 결과 파일이 검색이 기록한 해시와 다르면
   assert.match(check(dir).stdout, /검색 결과 파일의 해시\([0-9a-f]{12}\)가 기록\([0-9a-f]{12}\)과 다르다/)
 })
 
+test('검색을 등록한 뒤 시작하기 전까지의 구간은 계획 작성으로 센다 — "기록에 없다"로 적지 않는다', t => {
+  // 2026-11-30 OpenCode 실행: reuse.planned → tool.start(reuse-search) 558초(전체의 27%). 그동안 계획 서브에이전트가
+  // 도구를 47번 쓰며 계획을 썼는데, --check와 --summary는 둘 다 "무엇이 그 시간을 썼는지 알 수 없다"고 적었다.
+  // 등록과 시작이 같은 searchId로 짝지어지므로 그 사이는 계획을 쓰는 시간이다.
+  const dir = freshDir(t)
+  plant(dir, numbered([reuseStart(), reuseLine(76, 'reuse.planned', { searchId: 's1', scopeSha256: 'h', plan: 'p' }),
+    reuseLine(634, 'tool.start', { name: 'reuse-search', callId: 'c1', detached: true }),
+    reuseLine(635, 'reuse.start', { searchId: 's1', plan: 'p' }),
+    reuseLine(647, 'reuse.done', { searchId: 's1', status: 'complete' }),
+    reuseLine(648, 'tool.done', { name: 'reuse-search', exit: 0, treeSha: 'x', callId: 'c1' }),
+    reuseLine(700, 'run.end', { verdict: 'WARN' })]))
+  const checked = check(dir)
+  assert.match(checked.stdout, /가장 긴 무기록 구간 558s/)
+  assert.match(checked.stdout, /558s .*`reuse\.planned` → `tool\.start` — 기존 구현 검색 계획 작성\(등록 → 시작\)이 그 사이 돌고 있었다/)
+  assert.doesNotMatch(checked.stdout, /`reuse\.planned` → `tool\.start` — 돌고 있던 것이 기록에 없다/)
+  const table = summary(dir)
+  assert.match(table.stdout, /그동안 기존 구현 검색 계획 작성\(등록 → 시작\)이 돌고 있었다/)
+  assert.doesNotMatch(table.stdout, /무엇이 그 시간을 썼는지는 이 표로 알 수 없다/)
+})
+
+test('시작하지 않은 검색 등록은 계획 작성으로 세지 않는다', t => {
+  // 등록만 남고 시작이 없으면 계획을 끝까지 썼는지, 버렸는지 기록이 말하지 않는다 — 구간을 지어내지 않는다.
+  const dir = freshDir(t)
+  plant(dir, numbered([reuseStart(), reuseLine(76, 'reuse.planned', { searchId: 's1', scopeSha256: 'h', plan: 'p' }),
+    reuseLine(634, 'script.start', { script: 'prepare-verification' }),
+    reuseLine(700, 'run.end', { verdict: 'WARN' })]))
+  const checked = check(dir)
+  assert.doesNotMatch(checked.stdout, /계획 작성/)
+  assert.match(checked.stdout, /돌고 있던 것이 기록에 없다/)
+})
+
 test('fast 실행의 기록 — 리뷰어 한 번의 시작·끝으로 소요가 나오고, 번호 모듈 후보가 0개라 검사가 팬아웃을 요구하지 않는다', t => {
   // fast는 작업 대장 없이 리뷰어 하나를 띄운다. 띄우기 직전에 module.start, 결과를 받은 직후에 module.done을 남기면
   // 그 사이가 리뷰어가 쓴 시간이다. preflight가 남기는 후보 수는 0이다(번호 모듈을 띄우지 않는다).
