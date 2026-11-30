@@ -605,6 +605,10 @@ The first full run on 2.29.2 (OpenCode on Windows) read everything: all 21 revie
 
 This is PATCH. No review was run with these changes.
 
+## Next step from the record (2.29.5)
+
+`scripts/review-flow.mjs next --dir <report dir> --run <basename>` reads the run record, the ledger status and a few sidecar files and prints the step the full review is at, with the commands for that step only. It writes nothing, so calling it again after context compaction lands on the same step. The 2026-11-30 runs re-read a 129 KB SKILL two or three times and sent 15M tokens of context per run; one also skipped the last ledger call, so `dispatch.end` was never written — the flow stays on `dispatch` until it is. The skill does not use it yet; the next release moves the procedure out of the SKILL and onto this command. Step table and tests: `scripts/lib/flow-steps.mjs`, `tests/review-flow.test.mjs` (replays the two 2026-11-30 records).
+
 ## Report wording from the 2026-11-30 run (2.29.4)
 
 A full run on 2.29.2 (OpenCode, a 33-file frontend change) read everything again: all 21 reviewers reached the last line of their prompt and of the 2,284-line diff, including a 2,465-line prompt for `05`. The report still had four problems.
