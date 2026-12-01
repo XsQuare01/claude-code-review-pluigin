@@ -1,6 +1,6 @@
 # 단계: 도구 결과 받기와 읽기
 
-`review-tool.mjs --wait`가 이 실행에서 띄운 도구가 모두 끝나기를 기다려 결과를 `done`에 모아 낸다. 그 항목의 `exit` · `durationSec` · `tail` · `failures` · `log`(`.timing/$REPORT_BASENAME.tool.<이름>.<callId>.log`)로 리포트의 `도구 실행 결과`를 쓴다(리포트 단계에서 칸을 채운다 — 여기서 읽은 것을 그대로 쓴다).
+도구가 이미 끝났어도 이 단계를 거친다 — 도구가 끝난 것과 그 결과를 받아 읽은 것은 다르다. `review-tool.mjs --wait --out <…tools.json>`이 이 실행에서 띄운 도구가 모두 끝나기를 기다려 결과를 `done`에 모아 내고 같은 결과를 그 파일에 쓴다. `review-flow`는 그 파일이 지금 기록의 도구 호출을 모두 담아야 다음으로 간다 — 도구를 다시 돌렸으면 다시 받는다. 그 항목의 `exit` · `durationSec` · `tail` · `failures` · `log`(`.timing/$REPORT_BASENAME.tool.<이름>.<callId>.log`)로 리포트의 `도구 실행 결과`를 쓴다(리포트 단계에서 칸을 채운다 — 여기서 읽은 것을 그대로 쓴다).
 
 - `lost`에 오른 도구는 끝을 남기지 못하고 사라졌다 — `--detach` 없이 다시 돌린다
 - `notWaited`의 `reuse-search`는 기존 구현 검색이다. 도구가 아니므로 `도구 실행 결과`에 넣지 않고 다시 돌리지 않는다

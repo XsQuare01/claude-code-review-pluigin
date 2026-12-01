@@ -192,9 +192,12 @@ test('--detach는 띄우고 바로 돌아오고, 끝·로그·결과는 띄운 �
   // 돌아온 순간에는 시작만 있다
   assert.deepEqual(linesOf(ctx).filter(line => line.phase.startsWith('tool.')).map(line => [line.phase, line.detached ?? null]), [['tool.start', true]])
 
-  const waited = spawnSync(process.execPath, [SCRIPT, '--dir', ctx.dir, '--run', RUN, '--wait', '--timeout', '30'], { encoding: 'utf8' })
+  const collected = join(ctx.dir, '.timing', `${RUN}.tools.json`)
+  const waited = spawnSync(process.execPath, [SCRIPT, '--dir', ctx.dir, '--run', RUN, '--wait', '--timeout', '30', '--out', collected], { encoding: 'utf8' })
   assert.equal(waited.status, 0, waited.stderr)
   const outcome = JSON.parse(waited.stdout)
+  // --out은 같은 결과를 파일에도 쓴다 — 흐름(review-flow)이 결과를 받았는지 이 파일로 본다
+  assert.deepEqual(JSON.parse(readFileSync(collected, 'utf8')), outcome)
   assert.deepEqual([outcome.running, outcome.lost, outcome.timedOut], [[], [], false])
   assert.equal(outcome.done.length, 1)
   assert.deepEqual([outcome.done[0].callId, outcome.done[0].exit, outcome.done[0].treeSha], [launched.callId, 1, ctx.head])

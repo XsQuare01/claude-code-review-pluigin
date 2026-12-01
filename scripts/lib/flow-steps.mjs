@@ -43,6 +43,7 @@ const lastIndex = (events, predicate) => {
  * @param {{ module?: { complete: boolean }, verify?: { complete: boolean }, halted?: object|null, perTaskNotification?: boolean } | null} ctx.ledger
  * @param {{ packageRoots?: string[] } | null} ctx.scope
  * @param {number|null} [ctx.verifyTargets]  routed 출력의 `counts.verify`(없으면 null)
+ * @param {{ done?: object[], lost?: object[], running?: object[] }|null} [ctx.toolResults]  `review-tool.mjs --wait --out`이 쓴 결과(없으면 null)
  * @param {Record<string, { ok: boolean, problem?: string }>|null} [ctx.parts]  리포트 조각마다 이 구간의 것으로 맞는지
  *   (`lib/report-parts.mjs` 검사 + 이 구간 `render.start` 뒤에 썼는지). 없으면 하나도 맞지 않은 것으로 본다
  */
@@ -215,11 +216,16 @@ export function decideStep(ctx) {
   }
   done.push('synthesis')
 
+  // 도구가 끝난 것과 그 결과를 받아 읽은 것은 다르다. 일찍 끝난 도구도 이 단계를 거쳐야 결과 읽기 지시(실패 분류 ·
+  // baseline 비교 · 복구 안내)가 실린다(PR #117 리뷰). 받았는지는 `--wait --out`이 쓴 파일이 지금 기록의 도구 호출을
+  // 모두 담는지로 본다 — 그 뒤에 도구를 다시 돌렸으면 다시 받는다.
   const running = toolsRunning(events)
-  if (running.length) {
+  const uncollected = toolCallsNotCollected(events, ctx.toolResults)
+  if (running.length || uncollected.length) {
     return result('tools-wait', {
       running,
-      do: [shell(node('review-tool.mjs', ...base, '--wait'))],
+      ...(uncollected.length ? { uncollected } : {}),
+      do: [shell(node('review-tool.mjs', ...base, '--wait', '--out', join(dir, '.timing', `${run}.tools.json`)), '출력의 done · lost로 instructions대로 결과를 읽는다')],
       then: 'review-flow.mjs next',
     })
   }
@@ -274,6 +280,15 @@ export function decideStep(ctx) {
     do: [shell(node('review-timeline.mjs', ...base, '--phase', 'run.end', '--set', 'verdict=<partial|blocking|no-high-impact>'), '마지막 줄이다 — 뒤에 아무것도 덧붙이지 않는다')],
     then: '사용자에게 리포트 경로와 판정을 알린다',
   })
+}
+
+/** 시작한 도구 호출 가운데 `--wait --out` 결과에 들지 않은 것(기존 구현 검색은 도구가 아니므로 뺀다). */
+export function toolCallsNotCollected(events, toolResults) {
+  const collected = new Set([...(toolResults?.done ?? []), ...(toolResults?.lost ?? [])].map(call => call?.callId).filter(Boolean))
+  return events
+    .filter(event => event?.phase === 'tool.start' && event.name !== 'reuse-search')
+    .filter(event => !collected.has(event.callId ?? event.name))
+    .map(event => event.callId ?? event.name)
 }
 
 /** 시작했는데 끝이 없는 도구(기존 구현 검색은 도구가 아니므로 뺀다). */
