@@ -2,12 +2,13 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { STEP_IDS, decideStep } from '../scripts/lib/flow-steps.mjs'
+import { FULL_SKILL_FILE, stepFile } from '../scripts/lib/full-skill.mjs'
 import { inspectParts } from '../scripts/lib/report-parts.mjs'
 import { segmentOf } from '../scripts/lib/task-ledger.mjs'
 
@@ -25,8 +26,11 @@ const ev = (phase, extra = {}) => ({ at: at(), phase, ...extra })
 const tools = () => ['lint', 'typecheck', 'test'].map(name => ev('tool.start', { name, callId: `c-${name}` }))
 const toolsDone = () => ['lint', 'typecheck', 'test'].map(name => ev('tool.done', { name, callId: `c-${name}` }))
 const ALL_PARTS_OK = { plan: { ok: true }, findings: { ok: true }, synthesis: { ok: true }, timeline: { ok: true } }
-const decide = (events, { ledger = {}, intent = true, verifyTargets = null, parts = null } = {}) => decideStep({
+/** 기록의 도구 호출을 모두 받았다는 `--wait --out` 결과 */
+const collectedAll = events => ({ done: (events ?? []).filter(event => event?.phase === 'tool.start').map(event => ({ callId: event.callId ?? event.name })), lost: [], running: [] })
+const decide = (events, { ledger = {}, intent = true, verifyTargets = null, parts = null, collected = true } = {}) => decideStep({
   dir: '/r', run: 'code-review-full-x-2026-11-30', events, segmentIndex: events ? segmentOf(events)?.index ?? 0 : 0, verifyTargets, parts,
+  toolResults: collected ? collectedAll(events) : null,
   files: { intent }, scope: { packageRoots: ['apps/frontend'] },
   ledger: { perTaskNotification: false, halted: null, ...ledger },
 })
@@ -38,7 +42,8 @@ const replay = events => {
   const lastVerify = events.findLastIndex(event => event.phase === 'verify.done')
   return events.map((_, index) => {
     const prefix = events.slice(0, index + 1)
-    return decide(prefix, { ledger: { module: { complete: index >= lastModule }, verify: { complete: lastVerify >= 0 && index >= lastVerify } }, parts: ALL_PARTS_OK })
+    const collected = prefix.some(event => event.phase === 'render.start')
+    return decide(prefix, { ledger: { module: { complete: index >= lastModule }, verify: { complete: lastVerify >= 0 && index >= lastVerify } }, parts: ALL_PARTS_OK, collected })
   })
 }
 
@@ -54,7 +59,9 @@ test('실제 기록을 재생하면 단계는 뒤로 가지 않고, 기록이 �
   assert.equal(stepAt('dispatch.end'), 'verify-prepare')
   assert.equal(stepAt('crossverify.start'), 'verify')
   assert.equal(stepAt('crossverify.end'), 'synthesis')
-  assert.equal(stepAt('synthesis.end'), 'render')
+  // 도구는 이미 끝났지만 결과를 받은 기록이 없다 — 결과 읽기 단계를 거친다(PR #117 리뷰)
+  assert.equal(stepAt('synthesis.end'), 'tools-wait')
+  assert.ok(steps.some(one => one.step === 'tools-wait' && one.instructions?.endsWith('tool-results.md')))
   assert.equal(stepAt('render.start'), 'report')
   assert.equal(stepAt('render.wrote'), 'end')
   assert.equal(steps.at(-1).step, 'finished')
@@ -251,7 +258,7 @@ test('렌더 단계가 내는 스냅숏 명령은 인자 검사를 지나간다 
   const events = readFileSync(join(dir, '.timing', `${run}.jsonl`), 'utf8').trim().split('\n').map(line => JSON.parse(line))
   const tail = [...tools(), ev('modules.planned'), ev('dispatch.start'), ev('dispatch.end'),
     ev('script.start', { script: 'prepare-verification' }), ev('script.done'), ev('synthesis.start'), ev('synthesis.end'), ...toolsDone()]
-  const decision = decideStep({ dir, run, events: [...events, ...tail], segmentIndex: 0, verifyTargets: 0, files: { intent: true }, scope: null,
+  const decision = decideStep({ dir, run, events: [...events, ...tail], segmentIndex: 0, verifyTargets: 0, files: { intent: true }, scope: null, toolResults: collectedAll([...events, ...tail]),
     ledger: { perTaskNotification: false, halted: null, module: { complete: true } }, parts: null })
   assert.equal(decision.step, 'render')
   const argv = decision.do.find(one => one.argv?.some(arg => String(arg).endsWith('review-snapshot.mjs'))).argv
@@ -259,4 +266,62 @@ test('렌더 단계가 내는 스냅숏 명령은 인자 검사를 지나간다 
   // routed 출력이 없는 임시 실행이라 그 자리에서 멈춘다 — 그 앞의 인자 검사는 모두 지나갔다
   assert.doesNotMatch(ran.stderr, /--rules|--verification-state|unknown flag|needs a value/)
   assert.match(ran.stderr, /routed 출력이 없다/)
+})
+
+test('단계마다 지시 파일이 있고, SKILL은 역할과 반복만 남겨 15KB 아래다', () => {
+  for (const step of STEP_IDS.filter(id => id !== 'finished')) {
+    const path = stepFile(step)
+    assert.ok(path && existsSync(path), `${step}의 지시 파일이 없다`)
+  }
+  assert.equal(stepFile('finished'), null)
+  assert.ok(statSync(FULL_SKILL_FILE).size < 15 * 1024, `SKILL.md가 ${statSync(FULL_SKILL_FILE).size}바이트다`)
+  // 모듈 리뷰어 지시는 오케스트레이터의 SKILL에 싣지 않는다 — 대장이 module-prompt.md에서 읽는다
+  assert.doesNotMatch(readFileSync(FULL_SKILL_FILE, 'utf8'), /MODULE_PROMPT:BEGIN/)
+  // 결정마다 그 단계의 지시 파일 경로가 붙는다
+  assert.equal(decide(null).instructions, stepFile('preflight'))
+  assert.equal(decide([start()]).instructions, stepFile('tools'))
+})
+
+test('resume으로 연 구간의 검증 준비는 앞 구간 판정을 버리고, 근거·재확인 파일이 있으면 렌더러에 넘긴다', () => {
+  const first = [start(), ...tools(), ev('modules.planned'), ev('dispatch.start'), ev('dispatch.end'), ev('run.end'), ev('run.resume')]
+  const resumed = [...first, ev('dispatch.start'), ev('dispatch.end')]
+  const prepare = decideStep({ dir: '/r', run: 'code-review-full-x-2026-11-30', events: resumed, segmentIndex: segmentOf(resumed).index,
+    files: { intent: true }, scope: null, ledger: { perTaskNotification: false, halted: null, module: { complete: true } } })
+  assert.equal(prepare.step, 'verify-prepare')
+  assert.ok(prepare.do[0].argv.includes('--discard-verdicts'))
+  const fresh = decide([start(), ...tools(), ev('modules.planned'), ev('dispatch.start'), ev('dispatch.end')], { ledger: { module: { complete: true } } })
+  assert.ok(!fresh.do[0].argv.includes('--discard-verdicts'))
+
+  const ready = [start(), ...tools(), ev('modules.planned'), ev('dispatch.start'), ev('dispatch.end'),
+    ev('script.start', { script: 'prepare-verification' }), ev('script.done'), ev('synthesis.start'), ev('synthesis.end'), ...toolsDone()]
+  const render = decideStep({ dir: '/r', run: 'code-review-full-x-2026-11-30', events: ready, segmentIndex: 0, verifyTargets: 0, toolResults: collectedAll(ready),
+    files: { intent: true, evidence: true, rechecks: true }, scope: null, ledger: { perTaskNotification: false, halted: null, module: { complete: true } } })
+  const renderer = render.do.find(one => one.argv?.some(arg => String(arg).endsWith('render-findings.mjs'))).argv
+  assert.ok(renderer.includes('--evidence') && renderer.includes('--rechecks'))
+})
+
+test('도구가 일찍 끝났어도 결과를 받기 전에는 렌더로 가지 않는다 — 다시 돌린 도구는 다시 받는다', () => {
+  const events = [start(), ...tools(), ev('modules.planned'), ev('dispatch.start'), ev('dispatch.end'),
+    ev('script.start', { script: 'prepare-verification' }), ev('script.done'), ev('synthesis.start'), ev('synthesis.end'), ...toolsDone()]
+  const opts = { ledger: { module: { complete: true } }, verifyTargets: 0 }
+  const waiting = decide(events, { ...opts, collected: false })
+  assert.equal(waiting.step, 'tools-wait')
+  assert.deepEqual(waiting.running, [])
+  assert.deepEqual(waiting.uncollected.sort(), ['c-lint', 'c-test', 'c-typecheck'])
+  assert.ok(waiting.do[0].argv.includes('--out'))
+  assert.equal(decide(events, opts).step, 'render')
+  // 받은 뒤 test를 다시 돌렸으면 그 호출은 아직 받지 않았다
+  const rerun = [...events, ev('tool.start', { name: 'test', callId: 'c-test-2' }), ev('tool.done', { name: 'test', callId: 'c-test-2' })]
+  const stale = decideStep({ dir: '/r', run: 'code-review-full-x-2026-11-30', events: rerun, segmentIndex: 0, verifyTargets: 0, files: { intent: true }, scope: null,
+    ledger: { perTaskNotification: false, halted: null, module: { complete: true } }, toolResults: collectedAll(events) })
+  assert.deepEqual(stale.uncollected, ['c-test-2'])
+})
+
+test('검증을 끈 실행(run.start.verify: off)은 대상이 있어도 준비 뒤 검증 없이 종합으로 간다', () => {
+  const prepared = [start({ verify: 'off' }), ...tools(), ev('modules.planned'), ev('dispatch.start'), ev('dispatch.end'),
+    ev('script.start', { script: 'prepare-verification' }), ev('script.done')]
+  assert.equal(decide(prepared, { ledger: { module: { complete: true } }, verifyTargets: 1 }).step, 'synthesis')
+  // 끄지 않은 실행은 대상이 있는데 crossverify.start가 없으면 준비에 머문다
+  const on = [start({ verify: 'selective' }), ...prepared.slice(1)]
+  assert.equal(decide(on, { ledger: { module: { complete: true } }, verifyTargets: 1 }).step, 'verify-prepare')
 })

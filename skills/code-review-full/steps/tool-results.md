@@ -1,0 +1,41 @@
+# 단계: 도구 결과 받기와 읽기
+
+도구가 이미 끝났어도 이 단계를 거친다 — 도구가 끝난 것과 그 결과를 받아 읽은 것은 다르다. `review-tool.mjs --wait --out <…tools.json>`이 이 실행에서 띄운 도구가 모두 끝나기를 기다려 결과를 `done`에 모아 내고 같은 결과를 그 파일에 쓴다. `review-flow`는 그 파일이 지금 기록의 도구 호출을 모두 담아야 다음으로 간다 — 도구를 다시 돌렸으면 다시 받는다. 그 항목의 `exit` · `durationSec` · `tail` · `failures` · `log`(`.timing/$REPORT_BASENAME.tool.<이름>.<callId>.log`)로 리포트의 `도구 실행 결과`를 쓴다(리포트 단계에서 칸을 채운다 — 여기서 읽은 것을 그대로 쓴다).
+
+- `lost`에 오른 도구는 끝을 남기지 못하고 사라졌다 — `--detach` 없이 다시 돌린다
+- `notWaited`의 `reuse-search`는 기존 구현 검색이다. 도구가 아니므로 `도구 실행 결과`에 넣지 않고 다시 돌리지 않는다
+
+## 실패한 도구는 실패한 자리부터 본다(C-6)
+
+`failures`가 실패한 파일을 세 무리로 가른다.
+
+| 무리 | 뜻 | 할 일 |
+|---|---|---|
+| `inChange` | 이 변경이 바꾼 파일 | baseline과 비교한다(아래) |
+| `outsideChange` | 추적하지만 이 변경이 바꾸지 않은 파일 | **무관하다는 뜻이 아니다** — 바꾼 함수를 쓰는 다른 파일이 깨질 수 있다. baseline과 비교한다 |
+| `untracked` | 추적하지 않는 파일(.gitignore · 커밋 안 한 새 파일) | 그 파일과 함께 "이 변경 · 저장소와 무관"이라고 적고 차단 사유에 넣지 않는다 |
+
+- `unlocated`: 경로를 파일 하나로 정하지 못했다. 무관하다고 적지 않는다 — 로그에서 도구가 돈 폴더를 확인해 실제 경로를 찾고 그 무리로 다룬다. 못 찾으면 그 사실을 적고 실패로 둔다
+- 시간 초과(`timeouts` · `timedOutFiles`): 그 파일만 다시 돌린다(예: `--name test-rerun -- npx vitest run <파일…>`). 혼자 통과하면 부하로 난 시간 초과라고 적고 실패로 세지 않는다
+- `failures.parsed`가 거짓이면 로그를 직접 읽는다
+- 도구가 본체(ESLint · TypeScript · Vitest)에 닿기 전에 준비 단계(npm `pre*` 훅 · 코드 생성 · 의존성 확인)에서 멈췄으면, 그 사실과 **로그 끝에 준비 단계가 남긴 복구 안내를 그대로** 옮긴다(예: 「`apps/backend`에서 `uv sync`를 먼저 돌리세요」). 안내가 없으면 없다고 적는다
+
+## baseline과 비교한다
+
+남은 실패(`inChange` · `outsideChange`)가 이 변경의 것인지는 baseline과 비교해야 안다. baseline 트리(merge-base를 꺼낸 worktree 등)를 `--repo`로 주고 같은 `--name`으로 돌린다. 실패한 파일만 다시 돌려도 된다(typecheck는 전체).
+
+- **`의존성 변경`이 있으면** baseline 트리에 그 트리의 의존성을 설치해 잰다. 설치하지 못하면 `baseline 미측정`이다
+- **preflight의 `base 앞섬`이 이 브랜치와 같은 파일을 바꿨다고 하면**, 실패가 base를 따라잡지 않은 트리의 결과일 수 있다. 이 브랜치를 지금 base에 합친 트리에서 다시 돌려 가린다
+
+  ```bash
+  git worktree add --detach "$MERGED" <base>
+  git -C "$MERGED" merge --no-commit --no-ff <리뷰한 HEAD sha>
+  # 그 트리의 의존성을 설치한 뒤
+  node "$RULES_DIR/../scripts/review-tool.mjs" --dir "$REPORT_DIR" --run "$REPORT_BASENAME" --repo "$MERGED" --name <같은 이름> -- <같은 명령>
+  git worktree remove --force "$MERGED"
+  ```
+
+  - 합친 트리에서 사라지면: 두 결과를 함께 적고 `미해결 / 후속 확인`에 "rebase 뒤 다시 잰다". 차단 사유로 쓰지 않는다
+  - 합친 트리에서도 실패하면: base 끝의 트리와 비교한다. base 끝에서 통과하면 이 변경이 만든 실패다
+  - 합치지 못했으면(충돌): 그 사실과 rebase를 후속 확인에 적는다. 실패를 base 탓으로 돌리지 않는다
+- 파일이 겹친다는 것만으로 실패를 차단 사유에서 빼지 않는다

@@ -30,10 +30,10 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
 
 import { writeTextAtomic } from './lib/atomic-write.mjs'
 import { markedBlock } from './lib/contract-blocks.mjs'
+import { MODULE_PROMPT_FILE } from './lib/full-skill.mjs'
 import { durationLimitScope, hostCapabilities } from './lib/hosts.mjs'
 import { MODULE_PROMPT_LABEL, buildModulePrompt, moduleInstructions, withReadNotice } from './lib/module-prompt.mjs'
 import { moduleScope, plannedModules } from './lib/review-snapshot.mjs'
@@ -168,10 +168,9 @@ const modulePlan = (events, start) => {
 //
 // 2026-11-10 full 실행의 웨이브 하나(약 300초) 중 60~90초는 오케스트레이터가 모듈 프롬프트 넷을 쓰는 데 갔고, 그렇게 쓴
 // 프롬프트는 공통 규칙·담당 규칙·manifest를 빼고 경로만 줬다. 검증자 프롬프트처럼 대장이 파일로 만든다. 지시문의 정본은
-// full SKILL의 `MODULE_PROMPT` 블록이다. preflight가 `run.start.modulePrompts: script`를 남긴 실행에만 만든다 — 그 표시가
+// full 스킬의 `module-prompt.md`에 있는 `MODULE_PROMPT` 블록이다(2.30.0까지는 SKILL 본문에 있었다 — 오케스트레이터 문맥에 실릴 이유가 없어 옮겼다). preflight가 `run.start.modulePrompts: script`를 남긴 실행에만 만든다 — 그 표시가
 // 없는 예전 기록에는 재료(scope.json·merge-base·HEAD)가 다 있다고 가정할 수 없다.
 
-const FULL_SKILL = join(dirname(fileURLToPath(import.meta.url)), '..', 'skills', 'code-review-full', 'SKILL.md')
 const promptPathOf = task => join(timing, `${run}.prompts`, `${task}.md`)
 const diffPath = () => join(timing, `${run}.diff`)
 /** 변경 의도 원문을 붙이는 작업 — 정확성 패스와 "문제를 맞게 잡았는가"를 보는 19 */
@@ -233,8 +232,8 @@ const ensureDiff = start => {
  */
 const modulePromptTexts = ({ events, start, dispatch, byTask, reuse }) => {
   const rulesDir = rulesDirOf(start)
-  const skill = markedBlock(readOrFail(FULL_SKILL, 'full SKILL'), MODULE_PROMPT_LABEL)
-  if (skill.error) throw new LedgerError(`full SKILL: ${skill.error}`)
+  const skill = markedBlock(readOrFail(MODULE_PROMPT_FILE, 'module-prompt.md'), MODULE_PROMPT_LABEL)
+  if (skill.error) throw new LedgerError(`module-prompt.md: ${skill.error}`)
   const manifest = markedBlock(readOrFail(join(rulesDir, 'workflow-contract.md'), 'workflow-contract.md'), 'REVIEW_RESULT_CONTRACT_V1')
   if (manifest.error) throw new LedgerError(`workflow-contract.md: ${manifest.error}`)
   const instructions = moduleInstructions(skill.value, manifest.value)

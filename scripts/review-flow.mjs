@@ -98,10 +98,20 @@ if (existsSync(timing('routed.json'))) {
   }
 }
 
+// 도구 결과를 받았는지 — `review-tool.mjs --wait --out`이 쓴 파일
+let toolResults = null
+if (existsSync(timing('tools.json'))) {
+  try {
+    toolResults = readJsonFile(timing('tools.json'))
+  } catch {
+    toolResults = null
+  }
+}
+
 const parts = events?.length ? inspectParts({ dir, run, events, segmentIndex, sidecar }) : null
 
 const decision = decideStep({
-  dir, run, events, segmentIndex, ledger, scope, verifyTargets, parts,
-  files: { intent: existsSync(timing('intent.md')) },
+  dir, run, events, segmentIndex, ledger, scope, verifyTargets, parts, toolResults,
+  files: { intent: existsSync(timing('intent.md')), evidence: existsSync(timing('evidence.json')), rechecks: existsSync(timing('rechecks.json')) },
 })
 process.stdout.write(`${JSON.stringify(decision, null, 2)}\n`)

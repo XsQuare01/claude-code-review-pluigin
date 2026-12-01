@@ -1399,7 +1399,7 @@ export function render(candidates, verdictByCandidateId, phaseByImpact, vocabula
  */
 export function renderSynthesisBlock(synthesis, renderedById, { problem = null } = {}) {
   const unrelated = '지적끼리의 관계는 묶지 않았다 — 같은 위치의 지적은 각 블록의 `관련 지적`을 본다.'
-  // 종합 단계 실패는 리포트 실패가 아니다(SKILL 「synthesis 단계」) — 읽지 못한 사유를 이 자리에 적고 넘어간다
+  // 종합 단계 실패는 리포트 실패가 아니다(full 스킬 `steps/synthesis.md`) — 읽지 못한 사유를 이 자리에 적고 넘어간다
   if (problem) return `**공통 원인 묶음** — 종합 결과(\`synthesis.json\`)를 쓸 수 없다: ${escapeProse(problem)}. ${unrelated}`
   if (synthesis === null) return `**공통 원인 묶음** — 종합 결과(\`synthesis.json\`)가 없다. ${unrelated}`
   if (!Array.isArray(synthesis?.clusters)) return `**공통 원인 묶음** — 종합 결과(\`synthesis.json\`)에 \`clusters\` 목록이 없다. ${unrelated}`

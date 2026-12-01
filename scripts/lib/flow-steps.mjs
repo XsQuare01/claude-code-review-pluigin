@@ -10,6 +10,8 @@
 
 import { join } from 'node:path'
 
+import { stepFile } from './full-skill.mjs'
+
 /** 도구 셋 — 각각 돌린 기록(`tool.start`)이나 돌리지 않은 이유(`tool.skipped`)가 있어야 한다(C-6). */
 export const TOOL_NAMES = ['lint', 'typecheck', 'test']
 
@@ -37,10 +39,11 @@ const lastIndex = (events, predicate) => {
  * @param {string} ctx.run              리포트 basename
  * @param {object[]|null} ctx.events    실행 기록 전체(없으면 null — preflight 전)
  * @param {number} ctx.segmentIndex     지금 구간이 시작하는 줄(`run.resume` 뒤면 그 줄)
- * @param {{ intent: boolean }} ctx.files
+ * @param {{ intent: boolean, evidence?: boolean, rechecks?: boolean }} ctx.files  사이드카 파일이 있는지
  * @param {{ module?: { complete: boolean }, verify?: { complete: boolean }, halted?: object|null, perTaskNotification?: boolean } | null} ctx.ledger
  * @param {{ packageRoots?: string[] } | null} ctx.scope
  * @param {number|null} [ctx.verifyTargets]  routed 출력의 `counts.verify`(없으면 null)
+ * @param {{ done?: object[], lost?: object[], running?: object[] }|null} [ctx.toolResults]  `review-tool.mjs --wait --out`이 쓴 결과(없으면 null)
  * @param {Record<string, { ok: boolean, problem?: string }>|null} [ctx.parts]  리포트 조각마다 이 구간의 것으로 맞는지
  *   (`lib/report-parts.mjs` 검사 + 이 구간 `render.start` 뒤에 썼는지). 없으면 하나도 맞지 않은 것으로 본다
  */
@@ -49,6 +52,7 @@ export function decideStep(ctx) {
   if (!ctx.events || !ctx.events.length) {
     return {
       step: 'preflight',
+      instructions: stepFile('preflight'),
       do: [judge('리포트 자리($REPORT_DIR)와 이름(code-review-full-{브랜치}-{날짜})을 정하고 preflight를 부른다. 대상 저장소 루트는 안 된다',
         null, ['사용자가 이번 요청에서 정한 곳 → CLAUDE.md·AGENTS.md의 문서 저장 위치 → ./review-reports/'])],
       then: 'preflight가 끝나면 review-flow.mjs next를 다시 부른다',
@@ -64,7 +68,8 @@ export function decideStep(ctx) {
   const base = ['--dir', dir, '--run', run]
   const node = (name, ...args) => ['node', script(name), ...args]
   const done = []
-  const result = (step, body) => ({ step, done, ...body })
+  // `instructions`는 그 단계의 지시 파일이다 — 단계가 바뀌어 경로가 달라졌을 때 오케스트레이터가 한 번 읽는다
+  const result = (step, body) => ({ step, ...(stepFile(step) ? { instructions: stepFile(step) } : {}), done, ...body })
 
   // run.end가 지금 구간의 마지막 줄이면 끝난 실행이다
   if (segment.length && segment[segment.length - 1].phase === 'run.end') {
@@ -164,11 +169,15 @@ export function decideStep(ctx) {
     && events.slice(at + 1).some(later => later?.phase === 'script.done'))
   // 검증 준비는 `script.done` 뒤에 `crossverify.start`를 남긴다. 그 줄이 없으면 검증 대상이 없었는지(routed 출력의
   // `counts.verify`가 0) 확인될 때만 검증을 건너뛴다 — 모르면 준비 단계에 머문다.
-  const verifyMissing = prepared && !has('crossverify.start', segment) && ctx.verifyTargets !== 0
+  // 사용자가 검증을 끈 실행(`run.start.verify: off`)은 준비가 끝나면 검증 없이 넘어간다 — 대상 수가 0이 아니어도 그렇다
+  const verifyOff = start.verify === 'off'
+  const verifyMissing = prepared && !has('crossverify.start', segment) && ctx.verifyTargets !== 0 && !verifyOff
   if (!prepared || verifyMissing) {
     return result('verify-prepare', {
       ...(verifyMissing ? { note: '검증 준비는 돌았는데 crossverify.start가 없고, routed 출력의 counts.verify가 0인지도 확인되지 않았다 — 준비 출력을 보고 다시 돌린다' } : {}),
-      do: [shell(node('prepare-verification.mjs', '--merge-base', start.mergeBase ?? '<MERGE_BASE>', ...base, '--rules', rules ?? '<RULES_DIR>', '--collect', '--out', join(dir, '.timing', `${run}.routed.json`)))],
+      // `resume`으로 연 구간은 앞 구간의 판정을 버리고 다시 모은다 — 그대로 두면 준비 스크립트가 이미 받은 판정을 보고 거부한다
+      do: [shell(node('prepare-verification.mjs', '--merge-base', start.mergeBase ?? '<MERGE_BASE>', ...base, '--rules', rules ?? '<RULES_DIR>', '--collect',
+        ...((ctx.segmentIndex ?? 0) > 0 ? ['--discard-verdicts'] : []), '--out', join(dir, '.timing', `${run}.routed.json`)))],
       then: 'review-flow.mjs next',
     })
   }
@@ -209,11 +218,16 @@ export function decideStep(ctx) {
   }
   done.push('synthesis')
 
+  // 도구가 끝난 것과 그 결과를 받아 읽은 것은 다르다. 일찍 끝난 도구도 이 단계를 거쳐야 결과 읽기 지시(실패 분류 ·
+  // baseline 비교 · 복구 안내)가 실린다(PR #117 리뷰). 받았는지는 `--wait --out`이 쓴 파일이 지금 기록의 도구 호출을
+  // 모두 담는지로 본다 — 그 뒤에 도구를 다시 돌렸으면 다시 받는다.
   const running = toolsRunning(events)
-  if (running.length) {
+  const uncollected = toolCallsNotCollected(events, ctx.toolResults)
+  if (running.length || uncollected.length) {
     return result('tools-wait', {
       running,
-      do: [shell(node('review-tool.mjs', ...base, '--wait'))],
+      ...(uncollected.length ? { uncollected } : {}),
+      do: [shell(node('review-tool.mjs', ...base, '--wait', '--out', join(dir, '.timing', `${run}.tools.json`)), '출력의 done · lost로 instructions대로 결과를 읽는다')],
       then: 'review-flow.mjs next',
     })
   }
@@ -229,7 +243,9 @@ export function decideStep(ctx) {
     // 상세 지적과 공통 원인 묶음은 렌더러 한 번이 함께 쓴다(full, --dir·--run·--out을 줄 때)
     findings: () => shell(node('render-findings.mjs', '--input', timing('routed.json'), ...(verifyStarted ? ['--verdicts', timing('verdicts.json')] : []),
       '--phase-high', 'rollout-shadow', '--phase-low', 'rollout-shadow', '--verification-state', renderState,
-      '--rules', rules ?? '<RULES_DIR>', '--workflow', 'full', ...base, '--out', timing('findings.md'))),
+      '--rules', rules ?? '<RULES_DIR>', '--workflow', 'full', ...base,
+      ...(ctx.files?.evidence ? ['--evidence', timing('evidence.json')] : []), ...(ctx.files?.rechecks ? ['--rechecks', timing('rechecks.json')] : []),
+      '--out', timing('findings.md'))),
     timeline: () => shell(node('review-timeline.mjs', ...base, '--summary', '--out', timing('timeline.md')), '조각 가운데 마지막에 — 그 뒤로 기록을 남기면 표가 낡는다'),
   }
   const partNames = ['plan', 'findings', 'synthesis', 'timeline']
@@ -266,6 +282,15 @@ export function decideStep(ctx) {
     do: [shell(node('review-timeline.mjs', ...base, '--phase', 'run.end', '--set', 'verdict=<partial|blocking|no-high-impact>'), '마지막 줄이다 — 뒤에 아무것도 덧붙이지 않는다')],
     then: '사용자에게 리포트 경로와 판정을 알린다',
   })
+}
+
+/** 시작한 도구 호출 가운데 `--wait --out` 결과에 들지 않은 것(기존 구현 검색은 도구가 아니므로 뺀다). */
+export function toolCallsNotCollected(events, toolResults) {
+  const collected = new Set([...(toolResults?.done ?? []), ...(toolResults?.lost ?? [])].map(call => call?.callId).filter(Boolean))
+  return events
+    .filter(event => event?.phase === 'tool.start' && event.name !== 'reuse-search')
+    .filter(event => !collected.has(event.callId ?? event.name))
+    .map(event => event.callId ?? event.name)
 }
 
 /** 시작했는데 끝이 없는 도구(기존 구현 검색은 도구가 아니므로 뺀다). */

@@ -18,7 +18,9 @@
 // 결과이지 이 스크립트의 실패가 아니다.
 //
 //   review-tool.mjs … --detach -- <명령>          띄우고 바로 돌아온다. 끝(`tool.done`)은 띄운 프로세스가 남긴다
-//   review-tool.mjs --dir D --run R --wait [--timeout 3600]   이 실행에서 띄운 도구가 모두 끝나기를 기다린다
+//   review-tool.mjs --dir D --run R --wait [--timeout 3600] [--out <파일>]   이 실행에서 띄운 도구가 모두 끝나기를 기다린다
+//       `--out`: 같은 결과를 그 파일에도 쓴다. 흐름(review-flow)은 이 파일로 결과를 받았는지 본다 — 도구가 끝난 것과
+//       오케스트레이터가 결과를 받아 읽은 것은 다르다(PR #117 리뷰: 일찍 끝난 도구는 결과 읽기 지시가 통째로 빠졌다)
 //       기존 구현 검색(`--name reuse-search`, C-6C)은 기다리지 않고 `notWaited`로만 알린다 — 도구가 아니다
 //
 // 왜 `--detach`인가: 한 차례에 띄운 호출이 전부 끝나야 다음 차례로 넘어가는 호스트(OpenCode)에서 도구를 모듈
@@ -54,7 +56,7 @@ const flags = separator === -1 ? argv : argv.slice(0, separator)
 const command = separator === -1 ? [] : argv.slice(separator + 1)
 
 // `call-id`는 `--detach`가 띄운 프로세스에 넘기는 값이다 — 부모가 이미 잡아 둔 로그와 `tool.start`를 이어 쓴다.
-const VALUE_FLAGS = new Set(['dir', 'run', 'name', 'repo', 'timeout', 'attempt', 'call-id'])
+const VALUE_FLAGS = new Set(['dir', 'run', 'name', 'repo', 'timeout', 'attempt', 'call-id', 'out'])
 const BOOL_FLAGS = new Set(['shell', 'detach', 'wait'])
 const values = new Map()
 for (let at = 0; at < flags.length; at += 1) {
@@ -136,11 +138,19 @@ function waitForTools(limitSec) {
 
 // 띄워 둔 도구를 기다린다. 리포트의 `도구 실행 결과`를 쓰기 전에 부른다.
 if (values.get('wait') === true) {
-  if (command.length || values.has('name') || values.has('detach')) die('--wait는 --dir·--run(·--timeout)만 받는다 — 이 실행에서 시작한 도구가 모두 끝나기를 기다린다')
+  if (command.length || values.has('name') || values.has('detach')) die('--wait는 --dir·--run(·--timeout·--out)만 받는다 — 이 실행에서 시작한 도구가 모두 끝나기를 기다린다')
   const limitSec = Number(values.get('timeout') ?? 3600)
   if (!Number.isFinite(limitSec) || limitSec <= 0) die('--timeout은 양수(초)다')
   const outcome = waitForTools(limitSec)
-  process.stdout.write(`${JSON.stringify(outcome, null, 2)}\n`)
+  const text = `${JSON.stringify(outcome, null, 2)}\n`
+  if (values.has('out')) {
+    try {
+      writeTextAtomic(values.get('out'), text)
+    } catch (error) {
+      die(`--out에 결과를 쓰지 못했다: ${values.get('out')} — ${error.message}`)
+    }
+  }
+  process.stdout.write(text)
   if (outcome.lost.length) process.stderr.write(`끝을 남기지 못한 도구가 있다: ${outcome.lost.map(call => `${call.name}(${call.callId})`).join(', ')} — 그 도구는 --detach 없이 다시 돌린다\n`)
   if (outcome.timedOut) process.stderr.write(`${limitSec}초 안에 끝나지 않은 도구가 있다: ${outcome.running.map(call => `${call.name}(${call.callId})`).join(', ')}\n`)
   process.exit(outcome.lost.length || outcome.timedOut ? 1 : 0)

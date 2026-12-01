@@ -452,7 +452,7 @@ verifier가 반환하는 값과 오케스트레이터가 부여하는 값을 구
 
 **정책상 남은 차단과 검증 유지 건수를 합쳐 "확인된 결함"이라고 쓰지 않는다.** 렌더러는 상세 지적 앞에 후보·표시·범위 미확정·삭제 수를 직접 세고, 높은 영향의 차단 후보를 `검증 유지`·`반박 후 정책상 유지`·`검증 판정 없음/대상 아님/꺼짐`으로 나눈다. 반박된 지적 아래에는 검증자의 `evidence`·`rebuttal.note`·반박 위치를 함께 그린다. 그 위치는 별도 위치 대조를 거치지 않았다고 표시한다. 원래 등급은 유지하지만 검증자가 그 등급까지 인정한 것으로 읽지 않는다. 건수는 지적 수이며, 관련 위치가 겹친다고 독립 결함 수나 중복 제거 수를 만들어 내지 않는다.
 
-**`active-deletion`은 플래그 하나로 켜지지 않는다.** 한때 이 phase를 막는 것은 "기본은 `rollout-shadow`"라는 이 절의 문장뿐이었고, 렌더러는 `--phase-low active-deletion` 한 단어를 그대로 받았다(#47). 지금은 `render-findings.mjs`가 `--phase-high`·`--phase-low` 중 하나라도 `active-deletion`이면 `--deletion-approval <승인 파일>`을 요구하고, 없으면 멈춘다(exit 2). **플러그인은 승인 파일을 싣고 오지 않는다** — 전환은 아래 조건을 사람이 잰 기록으로만 한다(`승인 파일`). 두 플래그에는 여전히 기본값이 없고, full SKILL의 명령 틀은 둘 다 `rollout-shadow`로 적는다.
+**`active-deletion`은 플래그 하나로 켜지지 않는다.** 한때 이 phase를 막는 것은 "기본은 `rollout-shadow`"라는 이 절의 문장뿐이었고, 렌더러는 `--phase-low active-deletion` 한 단어를 그대로 받았다(#47). 지금은 `render-findings.mjs`가 `--phase-high`·`--phase-low` 중 하나라도 `active-deletion`이면 `--deletion-approval <승인 파일>`을 요구하고, 없으면 멈춘다(exit 2). **플러그인은 승인 파일을 싣고 오지 않는다** — 전환은 아래 조건을 사람이 잰 기록으로만 한다(`승인 파일`). 두 플래그에는 여전히 기본값이 없고, full 스킬의 렌더 단계(`steps/render.md`)와 `review-flow.mjs`가 내는 명령은 둘 다 `rollout-shadow`다.
 
 
 #### 오케스트레이터가 다시 적어야 하는 규칙
@@ -1492,7 +1492,7 @@ UTF-16 파일도 읽는다 — PowerShell 5.1의 `Set-Content -Encoding UTF8`은
 
 | `--phase` | 시점 | `--set`/`--data`에 담는 것 |
 |---|---|---|
-| `run.start` | 가장 먼저 | `host`, `rules`(해석된 RULES_DIR), `version`, `branch`, `changedFiles` · 무엇을 리뷰하는지(C-10): `runId`, `base`, `head`, `worktree`, `dirtyFiles`, `repo`, `repoRoot`, `rulesDigest` · 선택 패스를 켰는지: `correctness`(`on`/`off`, 선택 패스가 있는 워크플로우만) · 한도(C-12): `maxTasks`, `maxDurationSec`(준 것만), `staleAfterSec` · (새 실행으로 이어 받았으면) `continues` · (이전 리뷰와 비교하면, C-13) `previousSnapshot`, `previousRunId`, `previousSha256` · base 앞섬(C-6): `baseAhead`(merge-base 뒤 base의 커밋 수), (같은 파일을 바꿨으면) `baseOverlapCount`, `baseOverlap`(20개까지) · (의존성 매니페스트를 바꿨으면) `dependencyFiles` · `baseHead`(base 끝 SHA — 시작할 때 한 번 해석한다. 없으면 "base 끝 SHA 미기록") · (full이면, C-6C) `reuseSearch`(`planned`) · (full이면, C-6) `toolRun`(`required`) · (사용자가 다른 언어를 정했으면) `language` — preflight가 쓴다 |
+| `run.start` | 가장 먼저 | `host`, `rules`(해석된 RULES_DIR), `version`, `branch`, `changedFiles` · 무엇을 리뷰하는지(C-10): `runId`, `base`, `head`, `worktree`, `dirtyFiles`, `repo`, `repoRoot`, `rulesDigest` · 선택 패스를 켰는지: `correctness`(`on`/`off`, 선택 패스가 있는 워크플로우만) · 한도(C-12): `maxTasks`, `maxDurationSec`(준 것만), `staleAfterSec` · (새 실행으로 이어 받았으면) `continues` · (이전 리뷰와 비교하면, C-13) `previousSnapshot`, `previousRunId`, `previousSha256` · base 앞섬(C-6): `baseAhead`(merge-base 뒤 base의 커밋 수), (같은 파일을 바꿨으면) `baseOverlapCount`, `baseOverlap`(20개까지) · (의존성 매니페스트를 바꿨으면) `dependencyFiles` · `baseHead`(base 끝 SHA — 시작할 때 한 번 해석한다. 없으면 "base 끝 SHA 미기록") · (full이면, C-6C) `reuseSearch`(`planned`) · (full이면, C-6) `toolRun`(`required`) · (full이면) `verify`(교차검증 모드 `selective`/`exhaustive`/`off` — 검증 준비가 플래그 없이 이 값을 쓰고, 흐름이 이 값으로 검증 단계를 건너뛸지 정한다) · (사용자가 다른 언어를 정했으면) `language` — preflight가 쓴다 |
 | `run.resume` | 멈춘 실행을 이어 갈 때 (`review-tasks.mjs resume`이 쓴다) | 새 구간의 `maxTasks`·`maxDurationSec`·`staleAfterSec`, 다시 잰 `head`·`worktree` |
 | `scope.done` | 범위 확정(C-4) — `/code-review-full`은 **preflight가 남긴다**(C-5의 이름 규칙으로 센 수) | `files`, `excluded` · React 규칙이 다루지 않는 언어(C-5): `outside`(0이어도 남긴다 — 없으면 가르지 않은 예전 실행), (다른 언어 앱이 있으면) `otherApps`(`{ root, manifest, files }`) |
 | `modules.planned` | 적용 모듈 확정(C-3) | `candidates`, `applied`(적용한 **번호 모듈** 수 — Props·수학·예외·정확성 패스는 세지 않는다. `fast`는 리뷰어 하나(`fast`)라 둘 다 1이다. 후보 수를 넘으면 스크립트가 거부한다. 스냅숏의 `적용 N개`는 패스 전부를 센 수라 다르다) · `skipped`, `unknown`(중첩, `--data-file`) |
@@ -2194,7 +2194,7 @@ C-9에서 시작 기록을 모델이 출력을 필요로 하는 자리로 옮긴
 full의 모듈 시도도 같다(`<모듈>.retry.md`).
 
 **full의 모듈 시도에는 대장이 프롬프트 파일(`prompt`)을 낸다.** preflight가 `run.start.modulePrompts: script`를 남긴
-실행에서, `next`가 띄울 시도마다 `.timing/<run>.prompts/<모듈>.md`를 쓴다 — full SKILL의 `MODULE_PROMPT` 지시에
+실행에서, `next`가 띄울 시도마다 `.timing/<run>.prompts/<모듈>.md`를 쓴다 — full 스킬 `module-prompt.md`의 `MODULE_PROMPT` 지시에
 결과 manifest 전문, 범위(`scope.json`), diff 파일(`.timing/<run>.diff`, 첫 디스패치 때 merge-base..preflight가 잰 HEAD로
 한 번 뜬다), `modules.planned`의 `profile`, (정확성 패스와 의도 모듈 19면) 변경 의도 원문, (`05`면) 그 순간의 기존 구현
 검색 결과, `00-rule.md`와 담당 규칙 전문을 붙인 것이다. 재료를 못 읽으면 시작을 기록하지 않고 멈춘다 — 프롬프트 없는

@@ -490,6 +490,26 @@ test('--verify off면 프롬프트도 crossverify.start도 만들지 않는다',
   assert.deepEqual(timelineOf(dir).map(event => event.phase), ['run.start', 'script.start', 'script.done'])
 })
 
+// PR #117 리뷰: 흐름이 다시 낸 명령에는 --verify off가 빠져 검증 작업이 생겼다. 모드는 preflight가 run.start에 남긴다.
+test('플래그가 없으면 run.start의 verify를 쓰고, 다른 값을 주면 거부한다', t => {
+  const dir = started(t)
+  const path = join(dir, '.timing', `${RUN}.jsonl`)
+  const start = JSON.parse(readFileSync(path, 'utf8').trim())
+  writeFileSync(path, `${JSON.stringify({ ...start, verify: 'off' })}
+`, 'utf8')
+  const input = join(dir, 'candidates.json')
+  writeFileSync(input, JSON.stringify(withHigh([HIGH])), 'utf8')
+  const out = spawnSync('node', [SCRIPT, '--merge-base', 'HEAD', '--dir', dir, '--run', RUN, '--input', input],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+  assert.equal(out.status, 0, out.stderr)
+  assert.deepEqual(JSON.parse(out.stdout).verifierTasks, [])
+  assert.ok(!timelineOf(dir).some(event => event.phase === 'crossverify.start'))
+  const clash = spawnSync('node', [SCRIPT, '--merge-base', 'HEAD', '--dir', dir, '--run', RUN, '--input', input, '--verify', 'selective'],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+  assert.notEqual(clash.status, 0)
+  assert.match(clash.stderr, /run.start의 verify: off/)
+})
+
 // 같은 실행을 이어 가다 이 스크립트를 다시 돌리면, 검증자 프롬프트 디렉터리를 지우고
 // 다시 만들면서 그 안의 판정 파일까지 지운다. 2026-09-30의 한 실행은 검증 도중 스킬을
 // 다시 불렀다 — 남은 작업은 `tally-verdicts.mjs --validate`가 판정 파일에서 센다.

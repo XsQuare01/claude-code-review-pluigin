@@ -21,7 +21,7 @@
 //   review-preflight.mjs --dir <리포트 디렉터리> --run <리포트 basename> \
 //     --rules <RULES_DIR> --workflow full [--base <사용자가 정한 base>] [--host claude-code] [--repo .] \
 //     [--correctness on|off] [--max-duration 30m] [--max-tasks 40] [--stale-after 20m] [--continues <runId>] \
-//     [--previous <이전 스냅숏>] [--pr-json <gh pr view 출력>] [--no-pr]
+//     [--previous <이전 스냅숏>] [--pr-json <gh pr view 출력>] [--no-pr] [--verify selective|exhaustive|off]
 //
 //   --base      사용자가 리뷰 범위를 정했을 때만 준다. 주지 않으면 지금 브랜치의 열린 PR의 base를 쓰고
 //               (다른 PR 위에 쌓인 PR이면 그 브랜치), PR이 없으면 main → master → origin/HEAD다(C-4)
@@ -59,7 +59,7 @@ const die = message => {
   process.exit(2)
 }
 
-const VALUE_FLAGS = new Set(['dir', 'run', 'rules', 'workflow', 'base', 'host', 'repo', 'correctness', 'max-duration', 'max-tasks', 'stale-after', 'continues', 'previous', 'pr-json', 'language'])
+const VALUE_FLAGS = new Set(['dir', 'run', 'rules', 'workflow', 'base', 'host', 'repo', 'correctness', 'max-duration', 'max-tasks', 'stale-after', 'continues', 'previous', 'pr-json', 'language', 'verify'])
 const BOOL_FLAGS = new Set(['dry-run', 'no-pr'])
 {
   const argv = process.argv.slice(2)
@@ -104,10 +104,14 @@ const repo = flag('repo', process.cwd())
 // 추가 비용을 확인하기 전까지 명시적으로 켜서 쓴다(#88). 켰는지를 여기서 기록해야, 결과가
 // 없는 것이 "켜지 않았다"인지 "켰는데 실패했다"인지 뒤의 스크립트가 가를 수 있다.
 const correctness = flag('correctness', 'off')
+// 교차검증 모드(full만). 기록에 남겨 검증 준비와 흐름(review-flow)이 같은 값을 읽는다 — 사용자가 고른 off가 다시 낸 명령에서 빠지지 않게.
+const verifyMode = flag('verify')
 // 리뷰 결과의 언어. 사용자가 다른 언어를 정했을 때만 준다 — 주지 않으면 한국어이고 기록에 남기지 않는다(00-rule).
 // 작업 대장은 이 값이 ko가 아니면 지적의 한국어 검사를 하지 않는다
 const language = flag('language')
 if (language !== undefined && !/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/.test(language)) die(`--language는 언어 코드다(예: en, ja, zh-CN) — 받은 값: ${language}`)
+if (verifyMode !== undefined && workflow !== 'full') die(`--verify는 교차검증을 하는 full에서만 쓴다 — ${JSON.stringify(workflow)}에는 없다`)
+if (verifyMode !== undefined && !['selective', 'exhaustive', 'off'].includes(verifyMode)) die(`--verify는 selective, exhaustive, off 중 하나다 (받은 값: ${JSON.stringify(verifyMode)})`)
 if (!['on', 'off'].includes(correctness)) die(`--correctness는 on 또는 off다 (받은 값: ${JSON.stringify(correctness)})`)
 
 // 한도(C-12). 주지 않으면 한도가 없다 — 없는 한도를 기본값으로 지어 넣으면 사용자가 정하지 않은
@@ -353,7 +357,7 @@ const logged = (() => {
     ...(workflow === 'full' ? { reuseSearch: 'planned', resultBinding: 'required' } : {}),
     // full은 lint·typecheck·test를 기본으로 돌린다(C-6). 시작에 남겨, 돌리지도 이유를 남기지도 않은 실행을 기록 검사가 짚게 한다.
     ...(workflow === 'full' ? { toolRun: 'required' } : {}),
-    // full의 모듈 프롬프트는 작업 대장이 파일로 만든다(SKILL `MODULE_PROMPT`). 이 표시가 없는 예전 기록에는 만들지 않는다.
+    // full의 모듈 프롬프트는 작업 대장이 파일로 만든다(full 스킬 `module-prompt.md`). 이 표시가 없는 예전 기록에는 만들지 않는다.
     ...(workflow === 'full' ? { modulePrompts: 'script' } : {}),
     // 원격이 없으면 필드를 비워 둔다. 없는 값을 지어 넣지 않는다.
     ...(identity.remote ? { repo: identity.remote } : {}),
@@ -362,6 +366,7 @@ const logged = (() => {
     // 선택 패스가 있는 워크플로우만 남긴다. 없는 워크플로우에 `off`를 적으면 "끌 수 있었는데
     // 껐다"로 읽힌다.
     ...(optional.some(module => module.id === 'correctness') ? { correctness } : {}),
+    ...(workflow === 'full' ? { verify: verifyMode ?? 'selective' } : {}),
     // 사용자가 정한 리뷰 언어 — 정하지 않았으면(한국어) 남기지 않는다
     ...(language !== undefined && language !== 'ko' ? { language } : {}),
     ...(maxTasks !== null ? { maxTasks } : {}),

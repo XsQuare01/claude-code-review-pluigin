@@ -151,7 +151,7 @@ const PHASES = new Map([
     required: ['host', 'rules', 'version', 'branch', 'changedFiles'],
     structured: ['baseOverlap', 'dependencyFiles'],
     allowed: ['candidates', 'workflow', 'mergeBase', 'os', 'runId', 'base', 'baseSource', 'prNumber', 'prBase', 'head', 'worktree', 'dirtyFiles', 'repo', 'repoRoot', 'rulesDigest', 'correctness',
-      'maxTasks', 'maxDurationSec', 'staleAfterSec', 'continues', 'previousSnapshot', 'previousRunId', 'previousSha256', 'baseAhead', 'baseOverlapCount',
+      'maxTasks', 'maxDurationSec', 'staleAfterSec', 'continues', 'verify', 'previousSnapshot', 'previousRunId', 'previousSha256', 'baseAhead', 'baseOverlapCount',
       // `baseHead`: 기준 ref의 끝 commit(정한 순간). `reuseSearch`: full이 기존 구현 검색을 예정했는지(C-6C).
       // `language`: 사용자가 정한 리뷰 언어(정하지 않으면 없다 — 한국어)
       // `toolRun`: full이 lint·typecheck·test를 기본으로 돌리는지(C-6) — 있으면 `--check`가 돌린 도구나 건너뛴 이유를 묻는다
@@ -264,7 +264,7 @@ const TOOL_SKIP_REASONS = ['user-request', 'no-script', 'deps-missing', 'no-pack
 const GATE_TOOLS = ['lint', 'typecheck', 'test']
 
 const CLOSED_VALUES = new Map([
-  ['run.start', { reuseSearch: ['planned'], toolRun: ['required'], modulePrompts: ['script'] }],
+  ['run.start', { reuseSearch: ['planned'], toolRun: ['required'], modulePrompts: ['script'], verify: ['selective', 'exhaustive', 'off'] }],
   ['tool.skipped', { reasonCode: TOOL_SKIP_REASONS }],
   ['module.done', { status: ['ok', 'failed'], cancelReason: CANCEL_REASONS }],
   ['verify.done', { status: ['ok', 'failed'], cancelReason: CANCEL_REASONS }],
