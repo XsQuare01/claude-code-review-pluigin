@@ -2,12 +2,13 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { STEP_IDS, decideStep } from '../scripts/lib/flow-steps.mjs'
+import { inspectParts } from '../scripts/lib/report-parts.mjs'
 import { segmentOf } from '../scripts/lib/task-ledger.mjs'
 
 // 오케스트레이터가 SKILL을 기억으로 따라가지 않고, 기록에서 정한 다음 단계만 받는다(review-flow.mjs).
@@ -23,19 +24,21 @@ const start = (extra = {}) => ({ at: at(), phase: 'run.start', host: 'opencode',
 const ev = (phase, extra = {}) => ({ at: at(), phase, ...extra })
 const tools = () => ['lint', 'typecheck', 'test'].map(name => ev('tool.start', { name, callId: `c-${name}` }))
 const toolsDone = () => ['lint', 'typecheck', 'test'].map(name => ev('tool.done', { name, callId: `c-${name}` }))
-const decide = (events, { ledger = {}, intent = true, verifyTargets = null } = {}) => decideStep({
-  dir: '/r', run: 'code-review-full-x-2026-11-30', events, segmentIndex: events ? segmentOf(events)?.index ?? 0 : 0, verifyTargets,
+const ALL_PARTS_OK = { plan: { ok: true }, findings: { ok: true }, synthesis: { ok: true }, timeline: { ok: true } }
+const decide = (events, { ledger = {}, intent = true, verifyTargets = null, parts = null } = {}) => decideStep({
+  dir: '/r', run: 'code-review-full-x-2026-11-30', events, segmentIndex: events ? segmentOf(events)?.index ?? 0 : 0, verifyTargets, parts,
   files: { intent }, scope: { packageRoots: ['apps/frontend'] },
   ledger: { perTaskNotification: false, halted: null, ...ledger },
 })
 
-/** 실제 기록을 앞에서부터 한 줄씩 늘려 단계를 낸다. 대장 상태는 그 접두에 마지막 module.done·verify.done이 들었는지로 본다. */
+/** 실제 기록을 앞에서부터 한 줄씩 늘려 단계를 낸다. 대장 상태는 그 접두에 마지막 module.done·verify.done이 들었는지로 본다.
+ *  두 실행 모두 리포트를 조립했으므로 render.start 뒤 조각은 맞는 것으로 둔다(조각 판정은 따로 시험한다). */
 const replay = events => {
   const lastModule = events.findLastIndex(event => event.phase === 'module.done')
   const lastVerify = events.findLastIndex(event => event.phase === 'verify.done')
   return events.map((_, index) => {
     const prefix = events.slice(0, index + 1)
-    return decide(prefix, { ledger: { module: { complete: index >= lastModule }, verify: { complete: lastVerify >= 0 && index >= lastVerify } } })
+    return decide(prefix, { ledger: { module: { complete: index >= lastModule }, verify: { complete: lastVerify >= 0 && index >= lastVerify } }, parts: ALL_PARTS_OK })
   })
 }
 
@@ -114,6 +117,49 @@ test('검증 대상이 없어 crossverify.start가 없으면 검증·집계를 �
   assert.ok(!renderer.argv.includes('--verdicts'))
 })
 
+test('렌더 단계의 스냅숏 명령은 렌더러와 같은 규칙 경로·검증 상태를 준다', () => {
+  const rendered = verified => {
+    const events = [start(), ...tools(), ev('modules.planned'), ev('dispatch.start'), ev('dispatch.end'),
+      ev('script.start', { script: 'prepare-verification' }), ev('script.done'),
+      ...(verified ? [ev('crossverify.start'), ev('crossverify.end')] : []), ev('synthesis.start'), ev('synthesis.end'), ...toolsDone()]
+    const decision = decide(events, { ledger: { module: { complete: true }, verify: { complete: true } }, verifyTargets: verified ? 3 : 0 })
+    assert.equal(decision.step, 'render')
+    const of = name => decision.do.find(one => one.argv?.some(arg => String(arg).endsWith(name))).argv
+    return { snapshot: of('review-snapshot.mjs'), renderer: of('render-findings.mjs') }
+  }
+  const valueOf = (argv, flag) => argv[argv.indexOf(flag) + 1]
+  for (const verified of [true, false]) {
+    const { snapshot, renderer } = rendered(verified)
+    assert.equal(valueOf(snapshot, '--rules'), '/p/review-rules')
+    assert.equal(valueOf(snapshot, '--verification-state'), verified ? 'ran' : 'disabled')
+    assert.equal(valueOf(snapshot, '--verification-state'), valueOf(renderer, '--verification-state'))
+    assert.equal(valueOf(snapshot, '--rules'), valueOf(renderer, '--rules'))
+  }
+})
+
+test('render.start만 있고 조각이 없거나 틀리면 조립으로 가지 않고, 빠진 조각의 명령만 다시 낸다', () => {
+  const events = [start(), ...tools(), ev('modules.planned'), ev('dispatch.start'), ev('dispatch.end'),
+    ev('script.start', { script: 'prepare-verification' }), ev('script.done'), ev('synthesis.start'), ev('synthesis.end'), ...toolsDone(), ev('render.start')]
+  const opts = parts => ({ ledger: { module: { complete: true } }, verifyTargets: 0, parts })
+  const scriptsOf = decision => decision.do.map(one => basename(String(one.argv?.[1] ?? '')))
+
+  // 조각 정보가 없으면(스냅숏이 실패해 아무것도 안 썼다) 넷 다 다시 — render.start는 다시 남기지 않는다
+  const none = decide(events, opts(null))
+  assert.equal(none.step, 'render')
+  assert.deepEqual(none.missing, ['plan', 'findings', 'synthesis', 'timeline'])
+  assert.deepEqual(scriptsOf(none), ['review-snapshot.mjs', 'render-findings.mjs', 'review-timeline.mjs'])
+  assert.ok(!none.do.some(one => one.argv?.includes('render.start')))
+
+  // 스냅숏만 틀리면 스냅숏만, 공통 원인 묶음만 틀리면 그것을 쓰는 렌더러만
+  const planOnly = decide(events, opts({ ...ALL_PARTS_OK, plan: { ok: false, problem: '이 실행의 스냅숏 블록이 아니다' } }))
+  assert.deepEqual(scriptsOf(planOnly), ['review-snapshot.mjs'])
+  assert.equal(planOnly.problems[0].problem, '이 실행의 스냅숏 블록이 아니다')
+  const synthesisOnly = decide(events, opts({ ...ALL_PARTS_OK, synthesis: { ok: false } }))
+  assert.deepEqual(scriptsOf(synthesisOnly), ['render-findings.mjs'])
+
+  assert.equal(decide(events, opts(ALL_PARTS_OK)).step, 'report')
+})
+
 test('도구가 아직 돌고 있으면 렌더 전에 기다리게 한다 — 기존 구현 검색은 도구로 세지 않는다', () => {
   const events = [start(), ...tools(), ev('modules.planned'), ev('dispatch.start'), ev('dispatch.end'),
     ev('script.start', { script: 'prepare-verification' }), ev('script.done'), ev('synthesis.start'), ev('synthesis.end'),
@@ -154,4 +200,63 @@ test('CLI는 기록을 바꾸지 않는다 — 몇 번을 불러도 같은 답�
   const bad = spawnSync(process.execPath, [FLOW, 'next', '--dir', dir, '--run', `${run}.md`], { encoding: 'utf8' })
   assert.equal(bad.status, 2)
   assert.match(bad.stderr, /확장자를 붙이지 않는다/)
+})
+
+test('조각 검사 — 없거나, 다른 실행의 것이거나, 이 구간의 render.start보다 먼저 쓴 조각은 맞지 않은 것으로 낸다', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'review-flow-parts-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const run = 'code-review-full-x-2026-11-30'
+  mkdirSync(join(dir, '.timing'), { recursive: true })
+  const sidecar = join(dir, '.timing', `${run}.jsonl`)
+  const renderAt = new Date(Date.now() - 60_000)
+  const events = [
+    { phase: 'run.start', at: new Date(renderAt.getTime() - 60_000).toISOString(), workflow: 'full', runId: 'r-1' },
+    { phase: 'render.start', at: renderAt.toISOString() },
+  ]
+  const part = name => join(dir, '.timing', `${run}.${name}.md`)
+  const inspect = () => inspectParts({ dir, run, events, segmentIndex: 0, sidecar })
+
+  assert.equal(inspectParts({ dir, run, events: events.slice(0, 1), segmentIndex: 0, sidecar }), null, 'render.start 전에는 판정하지 않는다')
+  const none = inspect()
+  assert.deepEqual(Object.keys(none), ['plan', 'findings', 'synthesis', 'timeline'])
+  assert.ok(Object.values(none).every(one => one.ok === false && /없다/.test(one.problem)))
+
+  const mark = '실행 ID `r-1`'
+  writeFileSync(part('plan'), `블록\n출처: .timing/${run}.snapshot.json · ${mark}\n`, 'utf8')
+  writeFileSync(part('findings'), `지적\n출처: ${mark}\n`, 'utf8')
+  writeFileSync(part('synthesis'), `묶음\n출처: ${mark}\n`, 'utf8')
+  writeFileSync(part('timeline'), `표\n> 출처: \`${sidecar}\` · 이벤트 ${events.length}개 · 마지막 \`render.start\`\n`, 'utf8')
+  assert.ok(Object.values(inspect()).every(one => one.ok === true), JSON.stringify(inspect()))
+
+  // 앞 구간(부분 보고)의 조각 — 실행 ID는 같지만 이 구간의 render.start보다 먼저 썼다
+  const before = new Date(renderAt.getTime() - 30_000)
+  utimesSync(part('plan'), before, before)
+  assert.match(inspect().plan.problem, /먼저 쓴 조각/)
+  writeFileSync(part('plan'), `블록\n출처: .timing/${run}.snapshot.json · ${mark}\n`, 'utf8')
+
+  writeFileSync(part('findings'), '지적\n출처: 실행 ID `r-2`\n', 'utf8')
+  assert.match(inspect().findings.problem, /이 실행.*상세 지적이 아니다/)
+  // 기록이 늘면 타임라인 표는 낡는다
+  const later = inspectParts({ dir, run, events: [...events, { phase: 'tool.done', at: new Date().toISOString() }], segmentIndex: 0, sidecar })
+  assert.match(later.timeline.problem, /이벤트 2개일 때 뽑은 표/)
+})
+
+test('렌더 단계가 내는 스냅숏 명령은 인자 검사를 지나간다 — 규칙 경로·검증 상태 누락으로 멈추지 않는다', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'review-flow-snapshot-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const run = 'code-review-full-x-2026-11-30'
+  const log = spawnSync(process.execPath, [TIMELINE, '--dir', dir, '--run', run, '--phase', 'run.start', '--data',
+    JSON.stringify({ host: 'opencode', rules: join(ROOT, 'review-rules'), version: 't', branch: 'b', changedFiles: 1, workflow: 'full', runId: 'r-1', correctness: 'off' })], { encoding: 'utf8' })
+  assert.equal(log.status, 0, log.stderr)
+  const events = readFileSync(join(dir, '.timing', `${run}.jsonl`), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  const tail = [...tools(), ev('modules.planned'), ev('dispatch.start'), ev('dispatch.end'),
+    ev('script.start', { script: 'prepare-verification' }), ev('script.done'), ev('synthesis.start'), ev('synthesis.end'), ...toolsDone()]
+  const decision = decideStep({ dir, run, events: [...events, ...tail], segmentIndex: 0, verifyTargets: 0, files: { intent: true }, scope: null,
+    ledger: { perTaskNotification: false, halted: null, module: { complete: true } }, parts: null })
+  assert.equal(decision.step, 'render')
+  const argv = decision.do.find(one => one.argv?.some(arg => String(arg).endsWith('review-snapshot.mjs'))).argv
+  const ran = spawnSync(process.execPath, argv.slice(1), { encoding: 'utf8' })
+  // routed 출력이 없는 임시 실행이라 그 자리에서 멈춘다 — 그 앞의 인자 검사는 모두 지나갔다
+  assert.doesNotMatch(ran.stderr, /--rules|--verification-state|unknown flag|needs a value/)
+  assert.match(ran.stderr, /routed 출력이 없다/)
 })

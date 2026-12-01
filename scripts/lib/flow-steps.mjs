@@ -41,6 +41,8 @@ const lastIndex = (events, predicate) => {
  * @param {{ module?: { complete: boolean }, verify?: { complete: boolean }, halted?: object|null, perTaskNotification?: boolean } | null} ctx.ledger
  * @param {{ packageRoots?: string[] } | null} ctx.scope
  * @param {number|null} [ctx.verifyTargets]  routed 출력의 `counts.verify`(없으면 null)
+ * @param {Record<string, { ok: boolean, problem?: string }>|null} [ctx.parts]  리포트 조각마다 이 구간의 것으로 맞는지
+ *   (`lib/report-parts.mjs` 검사 + 이 구간 `render.start` 뒤에 썼는지). 없으면 하나도 맞지 않은 것으로 본다
  */
 export function decideStep(ctx) {
   const { dir, run } = ctx
@@ -217,17 +219,30 @@ export function decideStep(ctx) {
   }
   done.push('tools-wait')
 
-  if (!has('render.start', segment)) {
-    const timing = name => join(dir, '.timing', `${run}.${name}`)
+  // 렌더는 조각 넷(full)이 모두 이 구간의 것으로 맞아야 끝난다. `render.start`만 보고 넘기면 스냅숏 생성이 실패했거나
+  // 문맥 압축으로 중간에 끊긴 실행이 조각 없이 조립으로 간다(PR #116 리뷰에서 재현).
+  const renderStarted = has('render.start', segment)
+  const renderState = verifyStarted ? 'ran' : 'disabled'
+  const timing = name => join(dir, '.timing', `${run}.${name}`)
+  const PART_COMMANDS = {
+    plan: () => shell(node('review-snapshot.mjs', ...base, '--rules', rules ?? '<RULES_DIR>', '--verification-state', renderState, '--out', timing('plan.md'))),
+    // 상세 지적과 공통 원인 묶음은 렌더러 한 번이 함께 쓴다(full, --dir·--run·--out을 줄 때)
+    findings: () => shell(node('render-findings.mjs', '--input', timing('routed.json'), ...(verifyStarted ? ['--verdicts', timing('verdicts.json')] : []),
+      '--phase-high', 'rollout-shadow', '--phase-low', 'rollout-shadow', '--verification-state', renderState,
+      '--rules', rules ?? '<RULES_DIR>', '--workflow', 'full', ...base, '--out', timing('findings.md'))),
+    timeline: () => shell(node('review-timeline.mjs', ...base, '--summary', '--out', timing('timeline.md')), '조각 가운데 마지막에 — 그 뒤로 기록을 남기면 표가 낡는다'),
+  }
+  const partNames = ['plan', 'findings', 'synthesis', 'timeline']
+  const badParts = renderStarted ? partNames.filter(name => ctx.parts?.[name]?.ok !== true) : partNames
+  if (badParts.length) {
+    const commands = []
+    if (badParts.includes('plan')) commands.push(PART_COMMANDS.plan())
+    if (badParts.includes('findings') || badParts.includes('synthesis')) commands.push(PART_COMMANDS.findings())
+    if (badParts.includes('timeline')) commands.push(PART_COMMANDS.timeline())
+    const problems = renderStarted ? badParts.map(name => ({ part: name, problem: ctx.parts?.[name]?.problem ?? `${timing(`${name}.md`)}이 없다` })) : []
     return result('render', {
-      do: [
-        shell(node('review-timeline.mjs', ...base, '--phase', 'render.start')),
-        shell(node('review-snapshot.mjs', ...base, '--out', timing('plan.md'))),
-        shell(node('render-findings.mjs', '--input', timing('routed.json'), ...(verifyStarted ? ['--verdicts', timing('verdicts.json')] : []),
-          '--phase-high', 'rollout-shadow', '--phase-low', 'rollout-shadow', '--verification-state', verifyStarted ? 'ran' : 'disabled',
-          '--rules', rules ?? '<RULES_DIR>', '--workflow', 'full', ...base, '--out', timing('findings.md'))),
-        shell(node('review-timeline.mjs', ...base, '--summary', '--out', timing('timeline.md'))),
-      ],
+      ...(renderStarted ? { missing: badParts, problems } : {}),
+      do: [...(renderStarted ? [] : [shell(node('review-timeline.mjs', ...base, '--phase', 'render.start'))]), ...commands],
       then: 'review-flow.mjs next',
     })
   }

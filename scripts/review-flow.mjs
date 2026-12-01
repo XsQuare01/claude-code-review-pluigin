@@ -19,6 +19,7 @@ import { fileURLToPath } from 'node:url'
 import { decideStep } from './lib/flow-steps.mjs'
 import { readJsonFile } from './lib/read-text.mjs'
 import { readEvents } from './lib/run-record.mjs'
+import { inspectParts } from './lib/report-parts.mjs'
 import { segmentOf } from './lib/task-ledger.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -97,8 +98,10 @@ if (existsSync(timing('routed.json'))) {
   }
 }
 
+const parts = events?.length ? inspectParts({ dir, run, events, segmentIndex, sidecar }) : null
+
 const decision = decideStep({
-  dir, run, events, segmentIndex, ledger, scope, verifyTargets,
+  dir, run, events, segmentIndex, ledger, scope, verifyTargets, parts,
   files: { intent: existsSync(timing('intent.md')) },
 })
 process.stdout.write(`${JSON.stringify(decision, null, 2)}\n`)
