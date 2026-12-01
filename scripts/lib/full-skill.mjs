@@ -11,7 +11,14 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-export const FULL_SKILL_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'skills', 'code-review-full')
+const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
+/**
+ * 스킬 폴더. 플러그인 그대로면 `<루트>/skills/`, OpenCode 설치(`install-opencode-skills.mjs`)면 스크립트는 `<대상>/scripts/`,
+ * 스킬은 `<대상>/.opencode/skills/`에 놓인다 — 둘 중 SKILL.md가 있는 쪽을 쓴다(PR #117 리뷰: 설치본에서 지시 파일 경로가
+ * 없는 파일을 가리켰다).
+ */
+export const FULL_SKILL_DIR = [join(PLUGIN_ROOT, 'skills', 'code-review-full'), join(PLUGIN_ROOT, '.opencode', 'skills', 'code-review-full')]
+  .find(dir => existsSync(join(dir, 'SKILL.md'))) ?? join(PLUGIN_ROOT, 'skills', 'code-review-full')
 export const FULL_SKILL_FILE = join(FULL_SKILL_DIR, 'SKILL.md')
 export const MODULE_PROMPT_FILE = join(FULL_SKILL_DIR, 'module-prompt.md')
 

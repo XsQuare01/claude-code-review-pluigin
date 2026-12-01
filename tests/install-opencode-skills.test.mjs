@@ -44,6 +44,21 @@ test('스킬 7개를 opencode 프로젝트 경로에 놓는다', t => {
   assert.ok(existsSync(join(target, '.opencode', 'skills', 'code-review-full', 'SKILL.md')))
 })
 
+// PR #117 리뷰: 설치본은 스킬을 .opencode/skills/에 두는데 흐름은 <대상>/skills/를 가리켜, 첫 단계의 지시 파일이 없었다.
+test('설치본의 review-flow가 내는 지시 파일이 실제로 있다', t => {
+  const target = freshTarget(t)
+  assert.equal(run(['--target', target]).status, 0)
+  const reports = join(target, 'reports')
+  const out = spawnSync(process.execPath, [join(target, 'scripts', 'review-flow.mjs'), 'next', '--dir', reports, '--run', 'code-review-full-b-2026-12-01'], { encoding: 'utf8' })
+  assert.equal(out.status, 0, out.stderr)
+  const decision = JSON.parse(out.stdout)
+  assert.equal(decision.step, 'preflight')
+  assert.ok(existsSync(decision.instructions), decision.instructions)
+  assert.ok(decision.instructions.includes(join('.opencode', 'skills', 'code-review-full', 'steps')))
+  // 작업 대장도 같은 자리에서 모듈 리뷰어 지시를 읽는다
+  assert.ok(existsSync(join(target, '.opencode', 'skills', 'code-review-full', 'module-prompt.md')))
+})
+
 test('규칙 디렉터리를 스킬과 함께 놓는다', t => {
   // 이것이 빠지면 리뷰가 홈의 낡은 규칙으로 조용히 내려간다.
   const target = freshTarget(t)
