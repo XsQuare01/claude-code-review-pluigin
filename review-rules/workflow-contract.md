@@ -452,7 +452,7 @@ verifier가 반환하는 값과 오케스트레이터가 부여하는 값을 구
 
 **정책상 남은 차단과 검증 유지 건수를 합쳐 "확인된 결함"이라고 쓰지 않는다.** 렌더러는 상세 지적 앞에 후보·표시·범위 미확정·삭제 수를 직접 세고, 높은 영향의 차단 후보를 `검증 유지`·`반박 후 정책상 유지`·`검증 판정 없음/대상 아님/꺼짐`으로 나눈다. 반박된 지적 아래에는 검증자의 `evidence`·`rebuttal.note`·반박 위치를 함께 그린다. 그 위치는 별도 위치 대조를 거치지 않았다고 표시한다. 원래 등급은 유지하지만 검증자가 그 등급까지 인정한 것으로 읽지 않는다. 건수는 지적 수이며, 관련 위치가 겹친다고 독립 결함 수나 중복 제거 수를 만들어 내지 않는다.
 
-**`active-deletion`은 플래그 하나로 켜지지 않는다.** 한때 이 phase를 막는 것은 "기본은 `rollout-shadow`"라는 이 절의 문장뿐이었고, 렌더러는 `--phase-low active-deletion` 한 단어를 그대로 받았다(#47). 지금은 `render-findings.mjs`가 `--phase-high`·`--phase-low` 중 하나라도 `active-deletion`이면 `--deletion-approval <승인 파일>`을 요구하고, 없으면 멈춘다(exit 2). **플러그인은 승인 파일을 싣고 오지 않는다** — 전환은 아래 조건을 사람이 잰 기록으로만 한다(`승인 파일`). 두 플래그에는 여전히 기본값이 없고, full SKILL의 명령 틀은 둘 다 `rollout-shadow`로 적는다.
+**`active-deletion`은 플래그 하나로 켜지지 않는다.** 한때 이 phase를 막는 것은 "기본은 `rollout-shadow`"라는 이 절의 문장뿐이었고, 렌더러는 `--phase-low active-deletion` 한 단어를 그대로 받았다(#47). 지금은 `render-findings.mjs`가 `--phase-high`·`--phase-low` 중 하나라도 `active-deletion`이면 `--deletion-approval <승인 파일>`을 요구하고, 없으면 멈춘다(exit 2). **플러그인은 승인 파일을 싣고 오지 않는다** — 전환은 아래 조건을 사람이 잰 기록으로만 한다(`승인 파일`). 두 플래그에는 여전히 기본값이 없고, full 스킬의 렌더 단계(`steps/render.md`)와 `review-flow.mjs`가 내는 명령은 둘 다 `rollout-shadow`다.
 
 
 #### 오케스트레이터가 다시 적어야 하는 규칙
@@ -2194,7 +2194,7 @@ C-9에서 시작 기록을 모델이 출력을 필요로 하는 자리로 옮긴
 full의 모듈 시도도 같다(`<모듈>.retry.md`).
 
 **full의 모듈 시도에는 대장이 프롬프트 파일(`prompt`)을 낸다.** preflight가 `run.start.modulePrompts: script`를 남긴
-실행에서, `next`가 띄울 시도마다 `.timing/<run>.prompts/<모듈>.md`를 쓴다 — full SKILL의 `MODULE_PROMPT` 지시에
+실행에서, `next`가 띄울 시도마다 `.timing/<run>.prompts/<모듈>.md`를 쓴다 — full 스킬 `module-prompt.md`의 `MODULE_PROMPT` 지시에
 결과 manifest 전문, 범위(`scope.json`), diff 파일(`.timing/<run>.diff`, 첫 디스패치 때 merge-base..preflight가 잰 HEAD로
 한 번 뜬다), `modules.planned`의 `profile`, (정확성 패스와 의도 모듈 19면) 변경 의도 원문, (`05`면) 그 순간의 기존 구현
 검색 결과, `00-rule.md`와 담당 규칙 전문을 붙인 것이다. 재료를 못 읽으면 시작을 기록하지 않고 멈춘다 — 프롬프트 없는

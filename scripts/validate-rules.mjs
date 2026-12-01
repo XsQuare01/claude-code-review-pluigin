@@ -10,8 +10,9 @@
 
 import { readFileSync, readdirSync, existsSync } from 'node:fs'
 import { checkProducerWriteAccess, checkStopsWithoutReviewer, parseAgentTools } from './lib/producer-tools.mjs'
+import { FULL_SKILL_FILE, fullSkillBundle } from './lib/full-skill.mjs'
 import { checkFastReview } from './lib/fast-review-contract.mjs'
-import { join, dirname } from 'node:path'
+import { join, dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { validateEffectiveCommonContext } from './lib/effective-common-context-validator.mjs'
 import { markedBlock, CROSS_VERIFICATION_TOKEN_KEYS } from './lib/contract-blocks.mjs'
@@ -26,7 +27,10 @@ const problems = []
 const fail = (check, message) => problems.push({ check, message })
 const failCode = (check, code, message) => fail(check, `${code}: ${message}`)
 
-const read = p => readFileSync(p, 'utf8')
+// full 스킬은 2.30.0부터 SKILL · 단계 파일 · 모듈 리뷰어 지시로 나뉘었다(lib/full-skill.mjs). 그 SKILL을 읽는 검사는
+// 셋을 이은 텍스트를 본다 — 지시가 어느 파일로 옮겨 갔든 full 스킬이 갖춰야 할 문장이 빠지면 잡힌다. 그래서 그 검사가
+// 짚는 줄 번호는 SKILL.md의 줄이 아닐 수 있다.
+const read = p => (resolve(p) === resolve(FULL_SKILL_FILE) ? fullSkillBundle() : readFileSync(p, 'utf8'))
 const rulesFile = name => read(join(RULES, name))
 
 function walkFiles(dir) {

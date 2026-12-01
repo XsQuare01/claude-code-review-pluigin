@@ -8,7 +8,7 @@ import { markedBlock } from '../scripts/lib/contract-blocks.mjs'
 import { MODULE_PROMPT_LABEL, RESULT_MANIFEST_PLACEHOLDER, buildModulePrompt, moduleInstructions, ruleIdGuide, withReadNotice } from '../scripts/lib/module-prompt.mjs'
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
-const SKILL = join(ROOT, 'skills', 'code-review-full', 'SKILL.md')
+const SKILL = join(ROOT, 'skills', 'code-review-full', 'module-prompt.md')
 const CONTRACT = join(ROOT, 'review-rules', 'workflow-contract.md')
 
 // 2026-11-10 full 실행의 웨이브 하나(약 300초) 중 60~90초는 오케스트레이터가 모듈 프롬프트 넷을 쓰는 데 갔다. 그렇게 쓴
@@ -122,7 +122,7 @@ test('지적 ID 안내는 패스마다 다르다', () => {
   assert.match(ruleIdGuide({ kind: 'pass', task: 'exception' }), /`EX-\{n\}`/)
 })
 
-test('full SKILL의 MODULE_PROMPT 블록은 결과 manifest 자리를 정확히 한 번 갖고, 끼우면 manifest 전문이 들어간다', () => {
+test('full 스킬의 MODULE_PROMPT 블록(module-prompt.md)은 결과 manifest 자리를 정확히 한 번 갖고, 끼우면 manifest 전문이 들어간다', () => {
   const block = markedBlock(readFileSync(SKILL, 'utf8'), MODULE_PROMPT_LABEL)
   assert.equal(block.error, undefined)
   assert.equal(block.value.split(RESULT_MANIFEST_PLACEHOLDER).length - 1, 1)
