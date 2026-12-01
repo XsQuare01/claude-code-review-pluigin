@@ -27,12 +27,12 @@
 // `path`와 `lines`를 남긴다. 거부하면(종료 코드 2) 아무것도 쓰지 않은 것이다.
 
 import { existsSync, readFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 
 import { writeOutFile } from './lib/atomic-write.mjs'
 import { readEvents, requireStartedTimeline } from './lib/run-record.mjs'
 import { endState, segmentOf } from './lib/task-ledger.mjs'
-import { codeSpan } from './render-findings.mjs'
+import { partProblem, reportParts } from './lib/report-parts.mjs'
 
 const die = message => {
   process.stderr.write(`${message}\n`)
@@ -83,12 +83,7 @@ if (typeof runId !== 'string' || !runId) die(`run.start에 runId가 없다 — �
 // full은 공통 원인 묶음(`{{synthesis}}`, `요약` 안)도 조각으로 받는다 — SKILL이 따로 보이라고 한 종합 결과가 틀에 자리가
 // 없어, 2026-11-30 한 실행은 한 문장으로 옮기고 다른 실행은 빠뜨렸다. fast는 종합을 돌리지 않는다.
 const workflow = events.find(event => event?.phase === 'run.start')?.workflow
-const PARTS = [
-  { name: 'plan', from: 'review-snapshot.mjs --out' },
-  { name: 'findings', from: 'render-findings.mjs --out' },
-  ...(workflow === 'full' ? [{ name: 'synthesis', from: 'render-findings.mjs --dir … --run … --out' }] : []),
-  { name: 'timeline', from: 'review-timeline.mjs --summary --out' },
-]
+const PARTS = reportParts(workflow)
 const partPath = name => join(dir, '.timing', `${run}.${name}.md`)
 
 let template
@@ -117,33 +112,10 @@ for (const { name, from } of PARTS) {
   parts.set(name, readFileSync(path, 'utf8').replace(/\r\n?/g, '\n').replace(/\n+$/, ''))
 }
 
-// 같은 실행의 조각인지 본다. 스냅숏 블록과 상세 지적은 실행 ID를, 타임라인 표는 자기 사이드카 경로와 그때의 이벤트 수를
-// 적는다. 이름이나 개수 하나만 보면 다른 실행의 조각이 지나간다 — 이벤트 수가 같은 두 실행의 표를 바꿔 넣으니
-// 조립이 통과해 다른 브랜치의 기록이 리포트에 실렸다(PR #105 리뷰에서 재현).
-const runIdMark = `실행 ID ${codeSpan(runId)}`
-if (!parts.get('plan').includes(`.timing/${run}.snapshot.json`) || !parts.get('plan').includes(runIdMark)) {
-  die(`${partPath('plan')}은 이 실행(${run}, ${runIdMark})의 스냅숏 블록이 아니다 — review-snapshot.mjs --dir … --run ${run} --out으로 다시 쓴다`)
-}
-if (parts.has('synthesis') && !parts.get('synthesis').includes(runIdMark)) {
-  die(`${partPath('synthesis')}은 이 실행(${runIdMark})의 공통 원인 묶음이 아니다 — render-findings.mjs --dir … --run ${run} --out을 다시 돌린다`)
-}
-if (!parts.get('findings').includes(runIdMark)) {
-  die(`${partPath('findings')}은 이 실행(${runIdMark})의 상세 지적이 아니다 — 이 실행의 routed 출력(.timing/${run}.routed.json)으로 render-findings.mjs --out을 다시 돌린다`)
-}
-{
-  const source = parts.get('timeline').match(/> 출처: `([^`]+)` · 이벤트 (\d+)개 · 마지막 `([^`]+)`/)
-  if (!source) die(`${partPath('timeline')}에 출처 줄이 없다 — review-timeline.mjs --summary --out이 쓴 표가 아니다`)
-  // 사이드카 경로는 `--dir`을 준 모양 그대로 적힌다. 같은 자리를 다르게 쓴 것(상대·절대, 구분자, Windows의 대소문자)은 같은 것으로 본다.
-  const same = (a, b) => (process.platform === 'win32' ? resolve(a).toLowerCase() === resolve(b).toLowerCase() : resolve(a) === resolve(b))
-  if (!same(source[1], sidecar)) {
-    die(`${partPath('timeline')}은 다른 기록에서 뽑은 표다(${source[1]}) — 이 실행의 기록은 ${sidecar}다. review-timeline.mjs --dir … --run ${run} --summary --out을 다시 돌린다`)
-  }
-  // `--summary`는 `render.start`를 남긴 뒤에 뽑는다(C-7). 그 뒤로 기록이 늘었거나 줄었으면 다른 시점의 표다 — 2026-09
-  // 한 리포트가 교차검증 직후에 뽑은 4줄짜리 표를 실었고, 빠진 9줄에 두 번째로 긴 구간이 있었다. 기록은 덧붙이기만
-  // 하므로 경로와 개수가 같으면 같은 기록이다.
-  if (Number(source[2]) !== events.length) {
-    die(`${partPath('timeline')}은 이벤트 ${source[2]}개일 때 뽑은 표인데 지금 기록은 ${events.length}개다 — render.start를 남긴 뒤 review-timeline.mjs --summary --out을 다시 돌린다`)
-  }
+// 같은 실행의 조각인지 본다 — 검사는 흐름(review-flow.mjs)과 같은 것을 쓴다(lib/report-parts.mjs).
+for (const { name } of PARTS) {
+  const problem = partProblem(name, parts.get(name), { run, runId, sidecar, eventCount: events.length, path: partPath(name) })
+  if (problem) die(problem)
 }
 
 const report = `${lines.map(line => {
