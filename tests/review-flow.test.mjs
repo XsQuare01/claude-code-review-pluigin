@@ -317,3 +317,11 @@ test('도구가 일찍 끝났어도 결과를 받기 전에는 렌더로 가지 
   assert.deepEqual(stale.uncollected, ['c-test-2'])
 })
 
+test('검증을 끈 실행(run.start.verify: off)은 대상이 있어도 준비 뒤 검증 없이 종합으로 간다', () => {
+  const prepared = [start({ verify: 'off' }), ...tools(), ev('modules.planned'), ev('dispatch.start'), ev('dispatch.end'),
+    ev('script.start', { script: 'prepare-verification' }), ev('script.done')]
+  assert.equal(decide(prepared, { ledger: { module: { complete: true } }, verifyTargets: 1 }).step, 'synthesis')
+  // 끄지 않은 실행은 대상이 있는데 crossverify.start가 없으면 준비에 머문다
+  const on = [start({ verify: 'selective' }), ...prepared.slice(1)]
+  assert.equal(decide(on, { ledger: { module: { complete: true } }, verifyTargets: 1 }).step, 'verify-prepare')
+})

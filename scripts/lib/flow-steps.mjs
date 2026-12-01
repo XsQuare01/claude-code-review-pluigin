@@ -169,7 +169,9 @@ export function decideStep(ctx) {
     && events.slice(at + 1).some(later => later?.phase === 'script.done'))
   // 검증 준비는 `script.done` 뒤에 `crossverify.start`를 남긴다. 그 줄이 없으면 검증 대상이 없었는지(routed 출력의
   // `counts.verify`가 0) 확인될 때만 검증을 건너뛴다 — 모르면 준비 단계에 머문다.
-  const verifyMissing = prepared && !has('crossverify.start', segment) && ctx.verifyTargets !== 0
+  // 사용자가 검증을 끈 실행(`run.start.verify: off`)은 준비가 끝나면 검증 없이 넘어간다 — 대상 수가 0이 아니어도 그렇다
+  const verifyOff = start.verify === 'off'
+  const verifyMissing = prepared && !has('crossverify.start', segment) && ctx.verifyTargets !== 0 && !verifyOff
   if (!prepared || verifyMissing) {
     return result('verify-prepare', {
       ...(verifyMissing ? { note: '검증 준비는 돌았는데 crossverify.start가 없고, routed 출력의 counts.verify가 0인지도 확인되지 않았다 — 준비 출력을 보고 다시 돌린다' } : {}),

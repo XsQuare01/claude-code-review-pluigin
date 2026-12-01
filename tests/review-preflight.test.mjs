@@ -255,6 +255,25 @@ test('선택 패스가 없는 워크플로우에서 켜면 거부한다', t => {
   assert.equal(preflight(freshDir(t), ['--correctness', 'maybe']).status, 2)
 })
 
+// 검증 준비와 흐름(review-flow)이 같은 값을 읽도록 교차검증 모드를 기록에 남긴다(PR #117 리뷰: 다시 낸 명령에서 off가 빠졌다)
+test('full은 교차검증 모드를 run.start에 남긴다 — 기본은 selective, 다른 워크플로우에는 줄 수 없다', t => {
+  const plain = freshDir(t)
+  assert.equal(preflight(plain).status, 0)
+  assert.equal(linesOf(plain)[0].verify, 'selective')
+  const off = freshDir(t)
+  const outOff = preflight(off, ['--verify', 'off'])
+  assert.equal(outOff.status, 0, outOff.stderr)
+  assert.equal(linesOf(off)[0].verify, 'off')
+  assert.equal(preflight(freshDir(t), ['--verify', 'none']).status, 2)
+  const repo = scratchRepo()
+  const props = spawnSync(process.execPath, [
+    SCRIPT, '--dir', freshDir(t), '--run', RUN, '--rules', RULES, '--workflow', 'props',
+    '--repo', repo.dir, '--base', repo.base, '--host', 'test', '--verify', 'off',
+  ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+  assert.equal(props.status, 2)
+  assert.match(props.stderr, /--verify/)
+})
+
 test('--dry-run은 계산만 하고 쓰지 않는다', t => {
   const dir = freshDir(t)
   const out = preflight(dir, ['--dry-run'])

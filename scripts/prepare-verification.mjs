@@ -821,8 +821,9 @@ async function main() {
     process.exit(2)
   }
   const verifyIndex = argv.indexOf('--verify')
-  const verifyMode = verifyIndex === -1 ? 'selective' : argv[verifyIndex + 1]
-  if (!['selective', 'exhaustive', 'off'].includes(verifyMode)) {
+  // 플래그를 주지 않으면 preflight가 run.start에 남긴 검증 모드를 쓴다(아래). 사용자의 선택이 다시 부른 명령에서 빠지지 않게 한다.
+  let verifyMode = verifyIndex === -1 ? null : argv[verifyIndex + 1]
+  if (verifyMode !== null && !['selective', 'exhaustive', 'off'].includes(verifyMode)) {
     process.stderr.write(`--verify는 selective, exhaustive, off 중 하나다 (받은 값: ${JSON.stringify(verifyMode)})\n`)
     process.exit(2)
   }
@@ -873,6 +874,13 @@ async function main() {
   const passes = optInPasses(catalog, start.workflow)
   const optIn = Object.fromEntries(passes.map(pass => [pass.id, start[pass.id] === 'on' ? 'on' : 'off']))
   const notRequested = new Set(passes.filter(pass => optIn[pass.id] !== 'on').map(pass => pass.name))
+  // 검증 모드는 preflight가 run.start에 남긴 것이 정본이다(`--verify`). 2.30.0 리뷰(PR #117)에서 `--verify off`로 준비한
+  // 실행을 흐름이 준비 미완료로 읽었고, 흐름이 다시 낸 명령에는 off가 빠져 검증 작업이 생겼다.
+  if (typeof start.verify === 'string') {
+    if (verifyMode !== null && verifyMode !== start.verify) fail(`--verify ${verifyMode}는 이 실행의 검증 모드(run.start의 verify: ${start.verify})와 다르다 — 모드는 preflight에서 정한다. 플래그를 빼고 다시 부른다`)
+    verifyMode = start.verify
+  }
+  verifyMode ??= 'selective'
 
   let source
   let payload
