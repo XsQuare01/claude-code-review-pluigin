@@ -605,6 +605,12 @@ The first full run on 2.29.2 (OpenCode on Windows) read everything: all 21 revie
 
 This is PATCH. No review was run with these changes.
 
+## The full skill follows the record (2.30.0)
+
+The full review SKILL went from 129 KB to under 8 KB. It now holds only the orchestrator's role, how to dispatch reviewers (`rule-module-reviewer`, `load_skills=[]`, stop when the agent is missing), and one loop: call `review-flow.mjs next`, read the step's instructions file when the step changes, do what `do` says, call `next` again. Each step's instructions live in `skills/code-review-full/steps/<step>.md` and `next` returns that path as `instructions`. The module reviewer prompt block moved to `skills/code-review-full/module-prompt.md`; the task ledger reads it from there. The dated incidents that explained each rule are gone from the instructions; they remain in this README and the git history. There is no fallback to the old SKILL path — pin 2.29.5 to go back.
+
+`validate-rules.mjs` reads the SKILL, the step files and the module prompt as one text, so a required sentence that moved between them is still checked. `review-flow` also passes `--evidence` and `--rechecks` to the renderer when those files exist, and `--discard-verdicts` to verification prep in a segment opened by `resume`. Not measured yet: the per-run context totals in the plan (15M tokens on 2026-11-30) need a real run on this version.
+
 ## Next step from the record (2.29.5)
 
 `scripts/review-flow.mjs next --dir <report dir> --run <basename>` reads the run record, the ledger status and a few sidecar files and prints the step the full review is at, with the commands for that step only. It writes nothing, so calling it again after context compaction lands on the same step. The 2026-11-30 runs re-read a 129 KB SKILL two or three times and sent 15M tokens of context per run; one also skipped the last ledger call, so `dispatch.end` was never written — the flow stays on `dispatch` until it is. Rendering is done only when every report part (plan, findings, synthesis, timeline) passes the same check `assemble-report.mjs` runs and was written after this segment's `render.start`; otherwise the flow repeats only the commands for the missing parts. The skill does not use it yet; the next release moves the procedure out of the SKILL and onto this command. Step table and tests: `scripts/lib/flow-steps.mjs`, `tests/review-flow.test.mjs` (replays the two 2026-11-30 records).
