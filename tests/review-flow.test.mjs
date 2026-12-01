@@ -2,12 +2,13 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { STEP_IDS, decideStep } from '../scripts/lib/flow-steps.mjs'
+import { FULL_SKILL_FILE, stepFile } from '../scripts/lib/full-skill.mjs'
 import { inspectParts } from '../scripts/lib/report-parts.mjs'
 import { segmentOf } from '../scripts/lib/task-ledger.mjs'
 
@@ -259,4 +260,36 @@ test('렌더 단계가 내는 스냅숏 명령은 인자 검사를 지나간다 
   // routed 출력이 없는 임시 실행이라 그 자리에서 멈춘다 — 그 앞의 인자 검사는 모두 지나갔다
   assert.doesNotMatch(ran.stderr, /--rules|--verification-state|unknown flag|needs a value/)
   assert.match(ran.stderr, /routed 출력이 없다/)
+})
+
+test('단계마다 지시 파일이 있고, SKILL은 역할과 반복만 남겨 15KB 아래다', () => {
+  for (const step of STEP_IDS.filter(id => id !== 'finished')) {
+    const path = stepFile(step)
+    assert.ok(path && existsSync(path), `${step}의 지시 파일이 없다`)
+  }
+  assert.equal(stepFile('finished'), null)
+  assert.ok(statSync(FULL_SKILL_FILE).size < 15 * 1024, `SKILL.md가 ${statSync(FULL_SKILL_FILE).size}바이트다`)
+  // 모듈 리뷰어 지시는 오케스트레이터의 SKILL에 싣지 않는다 — 대장이 module-prompt.md에서 읽는다
+  assert.doesNotMatch(readFileSync(FULL_SKILL_FILE, 'utf8'), /MODULE_PROMPT:BEGIN/)
+  // 결정마다 그 단계의 지시 파일 경로가 붙는다
+  assert.equal(decide(null).instructions, stepFile('preflight'))
+  assert.equal(decide([start()]).instructions, stepFile('tools'))
+})
+
+test('resume으로 연 구간의 검증 준비는 앞 구간 판정을 버리고, 근거·재확인 파일이 있으면 렌더러에 넘긴다', () => {
+  const first = [start(), ...tools(), ev('modules.planned'), ev('dispatch.start'), ev('dispatch.end'), ev('run.end'), ev('run.resume')]
+  const resumed = [...first, ev('dispatch.start'), ev('dispatch.end')]
+  const prepare = decideStep({ dir: '/r', run: 'code-review-full-x-2026-11-30', events: resumed, segmentIndex: segmentOf(resumed).index,
+    files: { intent: true }, scope: null, ledger: { perTaskNotification: false, halted: null, module: { complete: true } } })
+  assert.equal(prepare.step, 'verify-prepare')
+  assert.ok(prepare.do[0].argv.includes('--discard-verdicts'))
+  const fresh = decide([start(), ...tools(), ev('modules.planned'), ev('dispatch.start'), ev('dispatch.end')], { ledger: { module: { complete: true } } })
+  assert.ok(!fresh.do[0].argv.includes('--discard-verdicts'))
+
+  const ready = [start(), ...tools(), ev('modules.planned'), ev('dispatch.start'), ev('dispatch.end'),
+    ev('script.start', { script: 'prepare-verification' }), ev('script.done'), ev('synthesis.start'), ev('synthesis.end'), ...toolsDone()]
+  const render = decideStep({ dir: '/r', run: 'code-review-full-x-2026-11-30', events: ready, segmentIndex: 0, verifyTargets: 0,
+    files: { intent: true, evidence: true, rechecks: true }, scope: null, ledger: { perTaskNotification: false, halted: null, module: { complete: true } } })
+  const renderer = render.do.find(one => one.argv?.some(arg => String(arg).endsWith('render-findings.mjs'))).argv
+  assert.ok(renderer.includes('--evidence') && renderer.includes('--rechecks'))
 })

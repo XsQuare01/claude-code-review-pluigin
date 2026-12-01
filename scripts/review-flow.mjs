@@ -102,6 +102,6 @@ const parts = events?.length ? inspectParts({ dir, run, events, segmentIndex, si
 
 const decision = decideStep({
   dir, run, events, segmentIndex, ledger, scope, verifyTargets, parts,
-  files: { intent: existsSync(timing('intent.md')) },
+  files: { intent: existsSync(timing('intent.md')), evidence: existsSync(timing('evidence.json')), rechecks: existsSync(timing('rechecks.json')) },
 })
 process.stdout.write(`${JSON.stringify(decision, null, 2)}\n`)
