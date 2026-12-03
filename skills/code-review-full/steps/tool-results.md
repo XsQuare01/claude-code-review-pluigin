@@ -20,6 +20,27 @@
 - `failures.parsed`가 거짓이면 로그를 직접 읽는다
 - 도구가 본체(ESLint · TypeScript · Vitest)에 닿기 전에 준비 단계(npm `pre*` 훅 · 코드 생성 · 의존성 확인)에서 멈췄으면, 그 사실과 **로그 끝에 준비 단계가 남긴 복구 안내를 그대로** 옮긴다(예: 「`apps/backend`에서 `uv sync`를 먼저 돌리세요」). 안내가 없으면 없다고 적는다
 
+## 비교하거나, 비교하지 않은 이유를 남긴다
+
+**실패한 도구가 있으면 `review-flow`는 둘 중 하나가 기록에 있어야 다음 단계로 간다.**
+
+- 같은 도구를 다른 트리에서 돌린 결과(아래 「baseline과 비교한다」)
+- 비교하지 않은 이유:
+
+  ```bash
+  node "$RULES_DIR/../scripts/review-timeline.mjs" --dir "$REPORT_DIR" --run "$REPORT_BASENAME" --phase tool.uncompared --set name=test --set reasonCode=no-comparison-tree --set "reason=merge-base worktree에 node_modules를 설치하지 못했다"
+  ```
+
+| `reasonCode` | 뜻 |
+|---|---|
+| `untracked-only` | 실패한 자리가 모두 저장소가 추적하지 않는 파일이다 |
+| `prep-stage` | 도구가 본체에 닿기 전 준비 단계에서 멈췄다 — 복구 안내를 리포트에 옮긴다 |
+| `rerun-passed` | 시간 초과로 실패한 파일만 다시 돌려 통과했다 |
+| `no-comparison-tree` | 비교할 트리를 만들지 못했거나 그 트리의 의존성을 설치하지 못했다 |
+| `user-request` | 사용자가 비교하지 말라고 했다 |
+
+시간이 걸린다는 것은 이유가 아니다. 이유를 남겼으면 리포트의 `도구 실행 결과`에 「baseline 미측정」과 같은 이유를 적고, `미해결 / 후속 확인`에 다시 잴 방법을 적는다.
+
 ## baseline과 비교한다
 
 남은 실패(`inChange` · `outsideChange`)가 이 변경의 것인지는 baseline과 비교해야 안다. baseline 트리(merge-base를 꺼낸 worktree 등)를 `--repo`로 주고 같은 `--name`으로 돌린다. 실패한 파일만 다시 돌려도 된다(typecheck는 전체).

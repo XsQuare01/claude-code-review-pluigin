@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { STEP_IDS, decideStep } from '../scripts/lib/flow-steps.mjs'
+import { STEP_IDS, decideStep, failedToolsNotCompared } from '../scripts/lib/flow-steps.mjs'
 import { FULL_SKILL_FILE, stepFile } from '../scripts/lib/full-skill.mjs'
 import { inspectParts } from '../scripts/lib/report-parts.mjs'
 import { segmentOf } from '../scripts/lib/task-ledger.mjs'
@@ -327,6 +327,59 @@ test('검증을 끈 실행(run.start.verify: off)은 대상이 있어도 준비 
 })
 
 // 2026-12-02 실행(2.30.0, michelo.studio PR #642)에서 본 것 넷.
+
+test('실패한 도구는 다른 트리에서 돌린 결과나 비교하지 않은 이유가 있어야 렌더로 간다', () => {
+  const events = [start(), ...tools(), ev('modules.planned'), ev('dispatch.start'), ev('dispatch.end'),
+    ev('script.start', { script: 'prepare-verification' }), ev('script.done'), ev('synthesis.start'), ev('synthesis.end'), ...toolsDone()]
+  const HEAD = 'a'.repeat(40)
+  const call = (name, exit, extra = {}) => ({ name, callId: `c-${name}`, exit, treeSha: HEAD, log: `/r/.timing/x.tool.${name}.log`, ...extra })
+  const decideWith = (results, list = events) => decideStep({ dir: '/r', run: 'code-review-full-x-2026-11-30', events: list, segmentIndex: 0, verifyTargets: 0,
+    files: { intent: true }, scope: null, ledger: { perTaskNotification: false, halted: null, module: { complete: true } }, toolResults: { done: results, lost: [], running: [] } })
+  // test만 실패했다 — 받았어도 넘어가지 않고, 실패한 도구와 할 일 셋(판단 · 비교 실행 · 이유 기록)을 낸다
+  const failed = decideWith([call('lint', 0), call('typecheck', 0), call('test', 1)])
+  assert.equal(failed.step, 'tools-wait')
+  assert.deepEqual(failed.failed.map(one => [one.name, one.exit]), [['test', 1]])
+  assert.deepEqual(failed.do.map(one => one.kind), ['judge', 'shell', 'shell'])
+  assert.ok(failed.do[1].argv.includes('--repo') && failed.do[1].argv.includes('test'))
+  assert.ok(failed.do[2].argv.includes('tool.uncompared') && failed.do[2].argv.includes('name=test'))
+  assert.ok(failed.do[0].materials.includes('/r/.timing/x.tool.test.log'))
+  // 시간 초과처럼 종료 코드가 없는 끝도 실패다
+  assert.equal(decideWith([call('lint', 0), call('typecheck', 0), call('test', null)]).step, 'tools-wait')
+  // 다 통과했으면 그대로 렌더
+  assert.equal(decideWith([call('lint', 0), call('typecheck', 0), call('test', 0)]).step, 'render')
+  // 같은 트리에서 다시 돌려 통과했으면 실패가 아니다
+  const rerunStart = ev('tool.start', { name: 'test', callId: 'c-test-2' })
+  assert.equal(decideWith([call('lint', 0), call('typecheck', 0), call('test', 1), call('test', 0, { callId: 'c-test-2' })], [...events, rerunStart, ev('tool.done', { name: 'test', callId: 'c-test-2' })]).step, 'render')
+  // 다른 트리(baseline)에서 돌린 결과가 있으면 넘어간다 — 그 결과가 실패여도 비교는 한 것이다
+  const baseStart = ev('tool.start', { name: 'test', callId: 'c-test-base' })
+  const compared = [...events, baseStart, ev('tool.done', { name: 'test', callId: 'c-test-base' })]
+  assert.equal(decideWith([call('lint', 0), call('typecheck', 0), call('test', 1), call('test', 1, { callId: 'c-test-base', treeSha: 'b'.repeat(40) })], compared).step, 'render')
+  // 비교 실행을 띄웠지만 아직 받지 않았으면 먼저 받는다
+  assert.deepEqual(decideWith([call('lint', 0), call('typecheck', 0), call('test', 1)], compared).uncollected, ['c-test-base'])
+  // 비교하지 않은 이유를 남겼으면 넘어간다 — 그 도구만
+  const excused = [...events, ev('tool.uncompared', { name: 'test', reasonCode: 'no-comparison-tree' })]
+  assert.equal(decideWith([call('lint', 0), call('typecheck', 0), call('test', 1)], excused).step, 'render')
+  assert.deepEqual(decideWith([call('lint', 1), call('typecheck', 0), call('test', 1)], excused).failed.map(one => one.name), ['lint'])
+  // test-rerun처럼 이름이 다른 호출은 도구로 세지 않는다
+  assert.equal(decideWith([call('lint', 0), call('typecheck', 0), call('test', 0), { name: 'test-rerun', callId: 'c-r', exit: 1, treeSha: HEAD }]).step, 'render')
+})
+
+test('tool.uncompared는 표에 있고 reasonCode는 닫힌 목록이다 — 시간이 걸린다는 이유는 받지 않는다', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'review-flow-uncompared-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const run = 'code-review-full-x-2026-12-02'
+  mkdirSync(join(dir, '.timing'), { recursive: true })
+  writeFileSync(join(dir, '.timing', `${run}.jsonl`), `${JSON.stringify({ at: new Date().toISOString(), seq: 1, phase: 'run.start', host: 'opencode', rules: '/p/review-rules', version: 't', branch: 'b', changedFiles: 1 })}\n`, 'utf8')
+  const log = (...sets) => spawnSync(process.execPath, [TIMELINE, '--dir', dir, '--run', run, '--phase', 'tool.uncompared', ...sets.flatMap(set => ['--set', set])], { encoding: 'utf8' })
+  const ok = log('name=test', 'reasonCode=no-comparison-tree', 'reason=merge-base worktree에 의존성을 설치하지 못했다')
+  assert.equal(ok.status, 0, ok.stderr)
+  // 목록 밖의 이유는 기록 스크립트가 경고하고, 흐름은 이유로 치지 않는다
+  const slow = log('name=test', 'reasonCode=slow')
+  assert.match(slow.stderr, /reasonCode "slow"는 C-9의 닫힌 목록에 없다/)
+  const failedTest = { done: [{ name: 'test', callId: 'c-test', exit: 1, treeSha: 'a'.repeat(40) }] }
+  assert.deepEqual(failedToolsNotCompared([ev('tool.uncompared', { name: 'test', reasonCode: 'slow' })], failedTest).map(one => one.name), ['test'])
+  assert.deepEqual(failedToolsNotCompared([ev('tool.uncompared', { name: 'test', reasonCode: 'no-comparison-tree' })], failedTest), [])
+})
 
 test('리포트를 조립한 뒤에는 조각이 낡았다고 render로 돌아가지 않는다', () => {
   const events = [start(), ...tools(), ev('modules.planned'), ev('dispatch.start'), ev('dispatch.end'),
