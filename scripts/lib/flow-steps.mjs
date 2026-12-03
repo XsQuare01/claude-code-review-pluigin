@@ -235,6 +235,10 @@ export function decideStep(ctx) {
 
   // 렌더는 조각 넷(full)이 모두 이 구간의 것으로 맞아야 끝난다. `render.start`만 보고 넘기면 스냅숏 생성이 실패했거나
   // 문맥 압축으로 중간에 끊긴 실행이 조각 없이 조립으로 간다(PR #116 리뷰에서 재현).
+  // 리포트를 조립한 뒤(`render.wrote`)에는 조각을 다시 보지 않는다. 타임라인 조각은 만든 뒤에 기록이 한 줄이라도 늘면
+  // 낡은 것으로 판정되는데, `render.wrote` 자신이 그 한 줄이다 — 2026-12-02 실행은 그래서 조립 뒤에 render 단계가
+  // 한 번 더 나와, 리포트에 들어가지 않는 타임라인을 다시 만들었다.
+  const assembled = has('render.wrote', segment)
   const renderStarted = has('render.start', segment)
   const renderState = verifyStarted ? 'ran' : 'disabled'
   const timing = name => join(dir, '.timing', `${run}.${name}`)
@@ -249,7 +253,7 @@ export function decideStep(ctx) {
     timeline: () => shell(node('review-timeline.mjs', ...base, '--summary', '--out', timing('timeline.md')), '조각 가운데 마지막에 — 그 뒤로 기록을 남기면 표가 낡는다'),
   }
   const partNames = ['plan', 'findings', 'synthesis', 'timeline']
-  const badParts = renderStarted ? partNames.filter(name => ctx.parts?.[name]?.ok !== true) : partNames
+  const badParts = assembled ? [] : renderStarted ? partNames.filter(name => ctx.parts?.[name]?.ok !== true) : partNames
   if (badParts.length) {
     const commands = []
     if (badParts.includes('plan')) commands.push(PART_COMMANDS.plan())

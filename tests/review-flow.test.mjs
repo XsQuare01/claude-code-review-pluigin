@@ -325,3 +325,16 @@ test('검증을 끈 실행(run.start.verify: off)은 대상이 있어도 준비 
   const on = [start({ verify: 'selective' }), ...prepared.slice(1)]
   assert.equal(decide(on, { ledger: { module: { complete: true } }, verifyTargets: 1 }).step, 'verify-prepare')
 })
+
+// 2026-12-02 실행(2.30.0, michelo.studio PR #642)에서 본 것 넷.
+
+test('리포트를 조립한 뒤에는 조각이 낡았다고 render로 돌아가지 않는다', () => {
+  const events = [start(), ...tools(), ev('modules.planned'), ev('dispatch.start'), ev('dispatch.end'),
+    ev('script.start', { script: 'prepare-verification' }), ev('script.done'), ev('synthesis.start'), ev('synthesis.end'), ...toolsDone(), ev('render.start')]
+  const opts = { ledger: { module: { complete: true } }, verifyTargets: 0 }
+  // render.wrote를 남기면 타임라인 조각은 기록보다 한 줄 낡는다(조각 검사가 그렇게 본다)
+  const staleTimeline = { ...ALL_PARTS_OK, timeline: { ok: false, problem: '타임라인 조각이 기록보다 낡았다' } }
+  assert.equal(decide(events, { ...opts, parts: staleTimeline }).step, 'render')
+  assert.equal(decide([...events, ev('render.wrote')], { ...opts, parts: staleTimeline }).step, 'end')
+})
+
