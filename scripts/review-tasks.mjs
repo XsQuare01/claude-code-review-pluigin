@@ -18,6 +18,10 @@
 //   review-tasks.mjs next   --dir D --run R --stage module|verify [--rules RULES_DIR] [--targets routed.json] [--inflight 4]
 //   review-tasks.mjs bind   --dir D --run R --task T --attempt N --host-task ID
 //   review-tasks.mjs done   --dir D --run R (--host-task ID | --task T --attempt N) --status ok|failed [--failure-class C] [--result 파일] [--note 사유]
+//   review-tasks.mjs collect --dir D --run R --stage module|verify [--items "T#N=ID,T#N=ID"] [--failed "T#N=클래스"] [--rules RULES_DIR] [--targets routed.json] [--inflight 4]
+//       한 묶음의 bind · done · next를 한 번에 한다. 2026-12-02 실행은 묶음 하나에 모델 호출이 다섯 번(띄우기 · 결과 쓰기 ·
+//       bind · done · next) 나갔고, 호출마다 그때까지의 문맥 15만~25만 토큰을 다시 보냈다. 응답을 resultPath에 쓴 뒤
+//       이 명령 하나를 부르면 세 번이 된다. 항목마다의 답(`collected`)과 다음에 띄울 시도(`next`)를 함께 낸다
 //   review-tasks.mjs cancel --dir D --run R (--task T | --all) --reason user|agent-unavailable
 //       agent-unavailable: 리뷰 에이전트를 띄울 수 없어 리뷰를 멈춘다(C-6) — 띄우기 전이면 시도 없이 디스패치만 멈춘다
 //   review-tasks.mjs status --dir D --run R [--rules RULES_DIR] [--targets routed.json] [--json]
@@ -26,7 +30,7 @@
 // 종료 코드: 0 처리함 · 1 받은 결과가 계약에 맞지 않아 실패로 기록함(교정 차례) · 2 사용법·읽기 실패 ·
 // 3 받지 않음(늦은 응답, 이 실행의 작업이 아님, 대상이 바뀜).
 
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -57,10 +61,10 @@ class LedgerError extends Error {
   }
 }
 
-const COMMANDS = new Set(['next', 'bind', 'done', 'cancel', 'status', 'resume'])
+const COMMANDS = new Set(['next', 'bind', 'done', 'collect', 'cancel', 'status', 'resume'])
 const VALUE_FLAGS = new Set([
   'dir', 'run', 'rules', 'targets', 'stage', 'inflight', 'task', 'attempt', 'host-task', 'status',
-  'failure-class', 'result', 'note', 'reason', 'repo', 'max-tasks', 'max-duration', 'stale-after',
+  'failure-class', 'result', 'note', 'reason', 'repo', 'max-tasks', 'max-duration', 'stale-after', 'items', 'failed',
 ])
 const BOOL_FLAGS = new Set(['all', 'json'])
 
@@ -712,6 +716,84 @@ const done = () => {
   })
 }
 
+// ------------------------------------------------------------------ collect
+
+/** `T#N=값,T#N=값` → [{ task, attempt, value }]. 값이 없는 항목(`T#N`)은 value가 undefined다. */
+const parseItems = (text, name) => (text ?? '').split(',').map(one => one.trim()).filter(Boolean).map(one => {
+  const match = /^(.+)#(\d+)(?:=(.+))?$/.exec(one)
+  if (!match) throw new LedgerError(`--${name}의 항목 ${JSON.stringify(one)}을 읽지 못했다 — <task>#<attempt>=<값> 꼴로, 쉼표로 잇는다`)
+  return { task: match[1], attempt: Number(match[2]), value: match[3] }
+})
+
+/**
+ * 한 묶음을 받는다 — 항목마다 bind · done을 하고, 끝에 next를 한 번 부른다.
+ *
+ * 각 단계는 이 스크립트를 따로 띄워 돌린다. bind · done · next가 저마다 잠금을 잡고 기록을 다시 읽으므로, 한 프로세스
+ * 안에서 이어 부르는 것보다 따로 부른 것과 정확히 같은 기록이 남는다. 한 항목이 거부(종료 코드 1 · 3)돼도 나머지를
+ * 받고 next를 부른다 — 거부는 교정 차례로 이어지는 정상 경로다. 사용법 · 읽기 실패(종료 코드 2)가 하나라도 있으면
+ * next를 부르지 않는다. 고친 뒤 같은 명령을 다시 부르면 이미 받은 항목은 `duplicate`로 지나간다.
+ */
+const collect = () => {
+  const stage = flag('stage')
+  if (!STAGES.includes(stage)) throw new LedgerError(`collect에는 --stage ${STAGES.join('|')}가 필요하다`)
+  const ok = parseItems(flag('items'), 'items')
+  const failed = parseItems(flag('failed'), 'failed')
+  for (const one of failed) {
+    if (!FAILURE_CLASSES.has(one.value)) throw new LedgerError(`--failed의 ${one.task}#${one.attempt}에는 실패 클래스가 필요하다: ${[...FAILURE_CLASSES].join(', ')}`)
+  }
+  const self = (...args) => {
+    const out = spawnSync(process.execPath, [process.argv[1], ...args, '--dir', dir, '--run', run], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+    let parsed = null
+    try {
+      parsed = out.stdout ? JSON.parse(out.stdout) : null
+    } catch {
+      parsed = null
+    }
+    return { code: out.status ?? 2, parsed, message: (out.stderr || '').trim() }
+  }
+  const pass = [...(flag('rules') ? ['--rules', flag('rules')] : []), ...(flag('targets') ? ['--targets', flag('targets')] : [])]
+  const collected = []
+  let broken = false
+  for (const one of ok) {
+    const attemptArgs = ['--task', one.task, '--attempt', String(one.attempt)]
+    const item = { task: one.task, attempt: one.attempt }
+    if (one.value !== undefined) {
+      const bound = self('bind', ...attemptArgs, '--host-task', one.value)
+      // 이미 끝난 시도에 다시 묶으려 한 것(종료 코드 3)은 done이 `duplicate`나 `late`로 답한다 — 여기서 멈추지 않는다
+      if (bound.code !== 0) item.bind = bound.message || `종료 코드 ${bound.code}`
+      if (bound.code === 2) {
+        broken = true
+        collected.push({ ...item, outcome: 'error' })
+        continue
+      }
+    }
+    const settled = self('done', ...attemptArgs, '--status', 'ok', ...pass)
+    if (settled.code === 2 || !settled.parsed) {
+      broken = true
+      collected.push({ ...item, outcome: 'error', message: settled.message || `종료 코드 ${settled.code}` })
+      continue
+    }
+    collected.push({ ...item, ...settled.parsed })
+  }
+  for (const one of failed) {
+    const settled = self('done', '--task', one.task, '--attempt', String(one.attempt), '--status', 'failed', '--failure-class', one.value, ...pass)
+    if (settled.code === 2 || !settled.parsed) {
+      broken = true
+      collected.push({ task: one.task, attempt: one.attempt, outcome: 'error', message: settled.message || `종료 코드 ${settled.code}` })
+      continue
+    }
+    collected.push({ task: one.task, attempt: one.attempt, ...settled.parsed })
+  }
+  if (broken) {
+    return { code: 2, out: { collected, next: null, note: '받지 못한 항목이 있어 next를 부르지 않았다 — message대로 고쳐 같은 명령을 다시 부른다. 이미 받은 항목은 duplicate로 지나간다' } }
+  }
+  const upcoming = self('next', '--stage', stage, ...pass, ...(flag('inflight') ? ['--inflight', flag('inflight')] : []))
+  if (upcoming.code !== 0 || !upcoming.parsed) {
+    return { code: upcoming.code || 2, out: { collected, next: upcoming.parsed, message: upcoming.message || `next가 종료 코드 ${upcoming.code}로 끝났다` } }
+  }
+  return { code: 0, out: { collected, next: upcoming.parsed } }
+}
+
 // ------------------------------------------------------------------ cancel
 
 const cancel = () => {
@@ -896,7 +978,7 @@ const resume = () => {
 
 // ------------------------------------------------------------------ main
 
-const handlers = { next, bind, done, cancel, status, resume }
+const handlers = { next, bind, done, collect, cancel, status, resume }
 let result
 try {
   result = handlers[command]()

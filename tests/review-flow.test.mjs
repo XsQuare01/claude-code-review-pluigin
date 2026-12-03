@@ -391,3 +391,15 @@ test('리포트를 조립한 뒤에는 조각이 낡았다고 render로 돌아�
   assert.equal(decide([...events, ev('render.wrote')], { ...opts, parts: staleTimeline }).step, 'end')
 })
 
+test('디스패치와 검증 단계는 묶음을 받는 명령 하나(collect)를 낸다 — bind · done을 따로 내지 않는다', () => {
+  const dispatching = decide([start(), ...tools(), ev('modules.planned')], { ledger: { module: { complete: false } } })
+  assert.equal(dispatching.step, 'dispatch')
+  assert.deepEqual(dispatching.do.map(one => one.argv[2]), ['next', 'collect'])
+  assert.ok(dispatching.do[1].argv.includes('--items') && dispatching.do[1].argv.includes('module'))
+  const verifying = decide([start(), ...tools(), ev('modules.planned'), ev('dispatch.start'), ev('dispatch.end'),
+    ev('script.start', { script: 'prepare-verification' }), ev('script.done'), ev('crossverify.start')], { ledger: { module: { complete: true }, verify: { complete: false } }, verifyTargets: 2 })
+  assert.equal(verifying.step, 'verify')
+  assert.deepEqual(verifying.do.map(one => one.argv[2]), ['next', 'collect'])
+  assert.ok(verifying.do[1].argv.includes('verify'))
+})
+

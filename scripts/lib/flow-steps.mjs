@@ -154,6 +154,12 @@ export function decideStep(ctx) {
   if (registered && !searchStarted && (planBeforeDispatch || has('dispatch.start', segment))) return reusePlanStep()
   if (reusePlanned) done.push('reuse-register')
 
+  // 묶음 하나를 받는 명령. bind · done · next를 따로 부르면 묶음마다 모델 호출이 셋 더 나가고, 호출마다 그때까지의
+  // 문맥 전체가 다시 간다(2026-12-02 실행: 묶음 12개, 호출 137회). `collect`가 셋을 한 번에 하고 다음 시도까지 낸다.
+  const collectCommand = stage => shell(
+    node('review-tasks.mjs', 'collect', '--stage', stage, ...base, '--rules', rules ?? '<RULES_DIR>', '--items', '<task>#<attempt>=<작업 ID>,…'),
+    '돌아온 응답을 한 글자도 고치지 않고 저마다의 resultPath에 쓴 뒤, 묶음 전체를 한 번에 넘긴다. 답의 next.dispatch가 다음에 띄울 시도다 — next를 따로 부르지 않는다. 응답이 없는 실패는 --failed "<task>#<attempt>=<클래스>"로 준다')
+
   const halted = ctx.ledger?.halted ?? null
   const moduleComplete = ctx.ledger?.module?.complete === true
   if (!halted && !(moduleComplete && has('dispatch.end', segment))) {
@@ -162,10 +168,7 @@ export function decideStep(ctx) {
       do: [
         shell(node('review-tasks.mjs', 'next', '--stage', 'module', ...base, '--rules', rules ?? '<RULES_DIR>'),
           moduleComplete ? '모듈은 다 받았다 — 한 번 더 불러 dispatch.end를 남긴다' : 'dispatch 항목마다 prompt 파일 경로를 그대로 rule-module-reviewer에게 넘긴다(load_skills=[])'),
-        ...(moduleComplete ? [] : [
-          shell(node('review-tasks.mjs', 'bind', ...base, '--task', '<task>', '--attempt', '<attempt>', '--host-task', '<작업 ID>'), '띄운 작업마다'),
-          shell(node('review-tasks.mjs', 'done', ...base, '--host-task', '<작업 ID>', '--status', 'ok'), '응답을 한 글자도 고치지 않고 resultPath에 쓴 뒤. 응답이 없는 실패만 --status failed --failure-class <클래스>'),
-        ]),
+        ...(moduleComplete ? [] : [collectCommand('module')]),
       ],
       then: 'review-flow.mjs next',
     })
@@ -198,8 +201,7 @@ export function decideStep(ctx) {
     return result('verify', {
       do: [
         shell(node('review-tasks.mjs', 'next', '--stage', 'verify', ...base, '--rules', rules ?? '<RULES_DIR>'), 'dispatch 항목마다 prompt 파일 내용을 그대로 rule-module-reviewer에게(load_skills=[])'),
-        shell(node('review-tasks.mjs', 'bind', ...base, '--task', '<task>', '--attempt', '<attempt>', '--host-task', '<작업 ID>')),
-        shell(node('review-tasks.mjs', 'done', ...base, '--host-task', '<작업 ID>', '--status', 'ok'), '응답을 고치지 않고 resultPath에 쓴 뒤'),
+        collectCommand('verify'),
       ],
       then: 'review-flow.mjs next',
     })
