@@ -15,6 +15,16 @@ import { stepFile } from './full-skill.mjs'
 /** 도구 셋 — 각각 돌린 기록(`tool.start`)이나 돌리지 않은 이유(`tool.skipped`)가 있어야 한다(C-6). */
 export const TOOL_NAMES = ['lint', 'typecheck', 'test']
 
+/**
+ * 실패한 도구를 비교하지 않은 이유(`tool.uncompared`의 `reasonCode`) — 닫힌 목록. 시간이 걸린다는 것은 이유가 아니다.
+ * - `untracked-only`: 실패한 자리가 모두 저장소가 추적하지 않는 파일이다
+ * - `prep-stage`: 도구가 본체에 닿기 전 준비 단계(npm `pre*` 훅 · 코드 생성 · 의존성 확인)에서 멈췄다
+ * - `rerun-passed`: 시간 초과로 실패한 파일만 다시 돌려 통과했다
+ * - `no-comparison-tree`: 비교할 트리를 만들지 못했거나 그 트리의 의존성을 설치하지 못했다
+ * - `user-request`: 사용자가 비교하지 말라고 했다
+ */
+export const TOOL_UNCOMPARED_REASONS = ['untracked-only', 'prep-stage', 'rerun-passed', 'no-comparison-tree', 'user-request']
+
 /** 단계 순서. 앞 단계가 끝나지 않으면 뒤 단계를 내주지 않는다. */
 export const STEP_IDS = [
   'preflight', 'intent', 'tools', 'plan-modules', 'reuse-register', 'reuse-plan', 'dispatch',
@@ -144,6 +154,12 @@ export function decideStep(ctx) {
   if (registered && !searchStarted && (planBeforeDispatch || has('dispatch.start', segment))) return reusePlanStep()
   if (reusePlanned) done.push('reuse-register')
 
+  // 묶음 하나를 받는 명령. bind · done · next를 따로 부르면 묶음마다 모델 호출이 셋 더 나가고, 호출마다 그때까지의
+  // 문맥 전체가 다시 간다(2026-12-02 실행: 묶음 12개, 호출 137회). `collect`가 셋을 한 번에 하고 다음 시도까지 낸다.
+  const collectCommand = stage => shell(
+    node('review-tasks.mjs', 'collect', '--stage', stage, ...base, '--rules', rules ?? '<RULES_DIR>', '--items', '<task>#<attempt>=<작업 ID>,…'),
+    '돌아온 응답을 한 글자도 고치지 않고 저마다의 resultPath에 쓴 뒤, 묶음 전체를 한 번에 넘긴다. 답의 next.dispatch가 다음에 띄울 시도다 — next를 따로 부르지 않는다. 응답이 없는 실패는 --failed "<task>#<attempt>=<클래스>"로 준다')
+
   const halted = ctx.ledger?.halted ?? null
   const moduleComplete = ctx.ledger?.module?.complete === true
   if (!halted && !(moduleComplete && has('dispatch.end', segment))) {
@@ -152,10 +168,7 @@ export function decideStep(ctx) {
       do: [
         shell(node('review-tasks.mjs', 'next', '--stage', 'module', ...base, '--rules', rules ?? '<RULES_DIR>'),
           moduleComplete ? '모듈은 다 받았다 — 한 번 더 불러 dispatch.end를 남긴다' : 'dispatch 항목마다 prompt 파일 경로를 그대로 rule-module-reviewer에게 넘긴다(load_skills=[])'),
-        ...(moduleComplete ? [] : [
-          shell(node('review-tasks.mjs', 'bind', ...base, '--task', '<task>', '--attempt', '<attempt>', '--host-task', '<작업 ID>'), '띄운 작업마다'),
-          shell(node('review-tasks.mjs', 'done', ...base, '--host-task', '<작업 ID>', '--status', 'ok'), '응답을 한 글자도 고치지 않고 resultPath에 쓴 뒤. 응답이 없는 실패만 --status failed --failure-class <클래스>'),
-        ]),
+        ...(moduleComplete ? [] : [collectCommand('module')]),
       ],
       then: 'review-flow.mjs next',
     })
@@ -188,8 +201,7 @@ export function decideStep(ctx) {
     return result('verify', {
       do: [
         shell(node('review-tasks.mjs', 'next', '--stage', 'verify', ...base, '--rules', rules ?? '<RULES_DIR>'), 'dispatch 항목마다 prompt 파일 내용을 그대로 rule-module-reviewer에게(load_skills=[])'),
-        shell(node('review-tasks.mjs', 'bind', ...base, '--task', '<task>', '--attempt', '<attempt>', '--host-task', '<작업 ID>')),
-        shell(node('review-tasks.mjs', 'done', ...base, '--host-task', '<작업 ID>', '--status', 'ok'), '응답을 고치지 않고 resultPath에 쓴 뒤'),
+        collectCommand('verify'),
       ],
       then: 'review-flow.mjs next',
     })
@@ -231,10 +243,33 @@ export function decideStep(ctx) {
       then: 'review-flow.mjs next',
     })
   }
+  // 결과를 받았어도, 실패한 도구를 비교하지 않았으면 여기 머문다. 2026-12-02 실행은 test가 4개 파일에서 실패했는데
+  // 오케스트레이터가 이 단계의 지시 파일을 읽지 않고 넘어가, 리포트에 "baseline 비교는 실행하지 않았다"만 남았다 —
+  // 실패가 이 변경의 것인지 리포트로는 알 수 없었다. 지시를 읽었는지가 아니라 한 일을 본다: 다른 트리에서 같은 도구를
+  // 돌린 기록이나, 비교하지 않은 이유(`tool.uncompared`)가 있어야 다음으로 간다.
+  const uncompared = failedToolsNotCompared(events, ctx.toolResults)
+  if (uncompared.length) {
+    return result('tools-wait', {
+      failed: uncompared,
+      do: uncompared.flatMap(one => [
+        judge(`${one.name}이 실패했다(종료 코드 ${one.exit ?? '없음'}). 이 변경이 만든 실패인지 가린다 — 결과의 failures가 가른 무리(inChange · outsideChange · untracked)와 로그를 보고, 비교할 트리에서 같은 도구를 다시 돌린다. 비교할 트리는 merge-base를 꺼낸 worktree이고, preflight가 「base 앞섬」이 같은 파일을 바꿨다고 했으면 지금 base에 리뷰한 HEAD를 합친 worktree다`,
+          null, [one.log, join(dir, '.timing', `${run}.tools.json`)].filter(Boolean)),
+        shell([...node('review-tool.mjs', ...base, '--repo', '<비교할 트리>', '--name', one.name, '--shell', '--'), `<처음과 같은 ${one.name} 명령>`],
+          '끝나면 review-flow.mjs next가 결과를 다시 받게 한다. 두 결과를 리포트의 도구 실행 결과에 함께 적는다'),
+        shell(node('review-timeline.mjs', ...base, '--phase', 'tool.uncompared', '--set', `name=${one.name}`, '--set', `reasonCode=<${TOOL_UNCOMPARED_REASONS.join('|')}>`, '--set', 'reason=<확인한 내용>'),
+          '비교하지 않을 때만 — 이유는 닫힌 목록에서 고르고 리포트에 「baseline 미측정」과 같은 이유를 적는다. 시간이 걸린다는 것은 이유가 아니다'),
+      ]),
+      then: 'review-flow.mjs next',
+    })
+  }
   done.push('tools-wait')
 
   // 렌더는 조각 넷(full)이 모두 이 구간의 것으로 맞아야 끝난다. `render.start`만 보고 넘기면 스냅숏 생성이 실패했거나
   // 문맥 압축으로 중간에 끊긴 실행이 조각 없이 조립으로 간다(PR #116 리뷰에서 재현).
+  // 리포트를 조립한 뒤(`render.wrote`)에는 조각을 다시 보지 않는다. 타임라인 조각은 만든 뒤에 기록이 한 줄이라도 늘면
+  // 낡은 것으로 판정되는데, `render.wrote` 자신이 그 한 줄이다 — 2026-12-02 실행은 그래서 조립 뒤에 render 단계가
+  // 한 번 더 나와, 리포트에 들어가지 않는 타임라인을 다시 만들었다.
+  const assembled = has('render.wrote', segment)
   const renderStarted = has('render.start', segment)
   const renderState = verifyStarted ? 'ran' : 'disabled'
   const timing = name => join(dir, '.timing', `${run}.${name}`)
@@ -249,7 +284,7 @@ export function decideStep(ctx) {
     timeline: () => shell(node('review-timeline.mjs', ...base, '--summary', '--out', timing('timeline.md')), '조각 가운데 마지막에 — 그 뒤로 기록을 남기면 표가 낡는다'),
   }
   const partNames = ['plan', 'findings', 'synthesis', 'timeline']
-  const badParts = renderStarted ? partNames.filter(name => ctx.parts?.[name]?.ok !== true) : partNames
+  const badParts = assembled ? [] : renderStarted ? partNames.filter(name => ctx.parts?.[name]?.ok !== true) : partNames
   if (badParts.length) {
     const commands = []
     if (badParts.includes('plan')) commands.push(PART_COMMANDS.plan())
@@ -282,6 +317,32 @@ export function decideStep(ctx) {
     do: [shell(node('review-timeline.mjs', ...base, '--phase', 'run.end', '--set', 'verdict=<partial|blocking|no-high-impact>'), '마지막 줄이다 — 뒤에 아무것도 덧붙이지 않는다')],
     then: '사용자에게 리포트 경로와 판정을 알린다',
   })
+}
+
+/**
+ * 실패했는데 비교하지 않은 도구.
+ *
+ * 도구(`lint` · `typecheck` · `test`)마다 처음 돌린 트리를 리뷰한 트리로 본다. 그 트리에서의 마지막 호출이 0이 아닌
+ * 코드로 끝났으면 실패다(시간 초과 · 신호로 끝나 코드가 없는 것 포함). 실패는 둘 중 하나로 풀린다.
+ *   - 같은 이름을 다른 트리(`treeSha`가 다르다)에서 돌린 결과가 있다 — baseline이나 base를 합친 트리
+ *   - 비교하지 않은 이유를 `tool.uncompared`로 남겼다(`reasonCode`가 닫힌 목록의 값일 때만)
+ * `test-rerun`처럼 이름이 다른 호출은 도구로 세지 않는다(C-6).
+ */
+export function failedToolsNotCompared(events, toolResults) {
+  const calls = (toolResults?.done ?? []).filter(call => TOOL_NAMES.includes(call?.name))
+  // 목록에 없는 이유(예: 시간이 걸린다)는 기록 스크립트가 경고만 하고 남긴다 — 여기서는 이유로 치지 않는다
+  const excused = new Set(events.filter(event => event?.phase === 'tool.uncompared' && TOOL_UNCOMPARED_REASONS.includes(event.reasonCode)).map(event => event.name))
+  const open = []
+  for (const name of TOOL_NAMES) {
+    const mine = calls.filter(call => call.name === name)
+    if (!mine.length || excused.has(name)) continue
+    const reviewed = mine[0].treeSha
+    const last = mine.filter(call => call.treeSha === reviewed).at(-1)
+    if (last.exit === 0 || last.exit === undefined) continue
+    if (mine.some(call => call.treeSha !== reviewed)) continue
+    open.push({ name, callId: last.callId, exit: last.exit, ...(last.log ? { log: last.log } : {}) })
+  }
+  return open
 }
 
 /** 시작한 도구 호출 가운데 `--wait --out` 결과에 들지 않은 것(기존 구현 검색은 도구가 아니므로 뺀다). */

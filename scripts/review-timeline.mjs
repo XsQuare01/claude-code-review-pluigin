@@ -31,6 +31,7 @@ import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path
 
 import { writeOutFile } from './lib/atomic-write.mjs'
 import { withFileLock } from './lib/file-lock.mjs'
+import { TOOL_UNCOMPARED_REASONS } from './lib/flow-steps.mjs'
 import { readJsonFile, readTextFile } from './lib/read-text.mjs'
 import { REUSE_MODULE, REUSE_STATUSES, reuseState, reuseStateBefore } from './lib/reuse-state.mjs'
 import { moduleOutcomes } from './lib/run-record.mjs'
@@ -191,6 +192,9 @@ const PHASES = new Map([
   // `failureFiles`: 실패한 자리가 이 변경의 파일·바꾸지 않은 파일·추적하지 않는 파일·자리를 정하지 못한 파일에 몇 개씩인지(C-6).
   // 돌리지 않은 도구와 그 이유(C-6). `reasonCode`는 닫힌 목록(`TOOL_SKIP_REASONS`), `reason`은 확인한 내용이다.
   ['tool.skipped', { required: ['name', 'reasonCode'], structured: [], allowed: ['reason'] }],
+  // 실패한 도구를 다른 트리와 비교하지 않은 이유(C-6). `reasonCode`는 닫힌 목록(`TOOL_UNCOMPARED_REASONS`)이다.
+  // 흐름(review-flow)은 실패한 도구마다 비교 실행이나 이 줄이 있어야 렌더로 간다.
+  ['tool.uncompared', { required: ['name', 'reasonCode'], structured: [], allowed: ['reason'] }],
   ['tool.done', { required: ['name', 'exit', 'treeSha'], structured: ['failing', 'failureFiles'], allowed: ['failedNow', 'failedBaseline', 'attempt', 'callId', 'candidateId', 'evidenceId'] }],
   ['crossverify.start', { required: ['targets'], structured: [], allowed: ['round'] }],
   ['crossverify.end', { required: ['upheld', 'rejected'], structured: [], allowed: ['needsContext', 'noVerdict', 'malformedTasksCorrected', 'countsFrom'] }],
@@ -266,6 +270,7 @@ const GATE_TOOLS = ['lint', 'typecheck', 'test']
 const CLOSED_VALUES = new Map([
   ['run.start', { reuseSearch: ['planned'], toolRun: ['required'], modulePrompts: ['script'], verify: ['selective', 'exhaustive', 'off'] }],
   ['tool.skipped', { reasonCode: TOOL_SKIP_REASONS }],
+  ['tool.uncompared', { reasonCode: TOOL_UNCOMPARED_REASONS }],
   ['module.done', { status: ['ok', 'failed'], cancelReason: CANCEL_REASONS }],
   ['verify.done', { status: ['ok', 'failed'], cancelReason: CANCEL_REASONS }],
   ['task.bind', { stage: STAGES }],

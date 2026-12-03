@@ -1,6 +1,6 @@
 # 단계: 검증자 띄우고 받기
 
-모듈 단계와 같은 고리다 — `review-tasks.mjs next --stage verify`가 낸 작업만 띄우고, 응답을 `resultPath`에 그대로 쓰고 `done`, 다시 `next`. 호스트별 띄우는 법(foreground 묶음 / background)도 모듈 단계와 같다. 대장이 판정의 계약을 검사해 맞는 판정만 `<taskId>.verdict.json`에 쓴다 — 그 자리에 직접 쓰지 않는다.
+모듈 단계와 같은 고리다 — `review-tasks.mjs next --stage verify`가 낸 작업만 띄우고, 응답을 `resultPath`에 그대로 쓰고, 묶음 전체를 `review-tasks.mjs collect --stage verify … --items "<task>#<attempt>=<작업 ID>,…"` 한 번으로 넘긴다. 답의 `next.dispatch`가 다음 묶음이다. 호스트별 띄우는 법(foreground 묶음 / background)도 모듈 단계와 같다. 대장이 판정의 계약을 검사해 맞는 판정만 `<taskId>.verdict.json`에 쓴다 — 그 자리에 직접 쓰지 않는다.
 
 - **프롬프트는 `prepare-verification.mjs`가 만들었다.** 지시문의 정본은 `review-rules/verifier-prompt.md`이고 1차의 `impact` · `confidence` · 모듈 라벨은 빠져 있다. 파일 경로를 그대로 넘기고 자기 말로 다시 쓰지 않는다. 판정 근거를 요약해 불러 주지 않는다
 - 검증자도 `rule-module-reviewer`, `load_skills=[]`다. 이름이 검증처럼 들리는 다른 에이전트로 띄우지 않는다

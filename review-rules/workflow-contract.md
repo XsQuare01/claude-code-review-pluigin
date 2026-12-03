@@ -142,6 +142,7 @@ node "$RULES_DIR/../scripts/review-base.mjs" --repo .   # 사용자가 base를 �
 
 - 리뷰는 기본 read-only. lint/typecheck/test는 수정 옵션 없이 실행
 - **`full`은 lint/typecheck/test를 기본으로 돌린다.** 돌리지 않는 도구는 이유를 닫힌 목록(`user-request`·`no-script`·`deps-missing`·`no-package-root`)에서 골라 `tool.skipped`로 남긴다(C-9). preflight가 `run.start`에 `toolRun: required`를 남기고, `--check`는 렌더에 닿은 실행에서 **도구마다**(`lint`·`typecheck`·`test`, `review-tool.mjs --name` 그대로) 돌린 기록이나 건너뛴 이유가 있는지 보고, 빠진 도구의 이름을 댄다 — 하나의 기록으로 셋을 통과시키면 test만 건너뛴 이유를 남긴 실행도 통과했다(PR #112 리뷰). 다시 돌린 것(`test-rerun` 등)은 그 도구로 세지 않는다. 2026-11-10의 full 실행 둘 중 하나는 도구를 돌리지 않았고 이유도 없었다. `fast`는 돌리지 않는 것이 기본이다
+- **실패한 도구는 비교하거나, 비교하지 않은 이유를 남긴다.** `full`에서 `lint`·`typecheck`·`test`가 0이 아닌 코드로 끝났으면, 같은 도구를 다른 트리(merge-base, 또는 base에 리뷰한 HEAD를 합친 트리)에서 돌린 결과나 `tool.uncompared`(이유는 닫힌 목록 `untracked-only`·`prep-stage`·`rerun-passed`·`no-comparison-tree`·`user-request`)가 있어야 `review-flow`가 렌더 단계를 낸다. 2026-12-02의 full 실행은 test가 4개 파일에서 실패했는데 비교 없이 "baseline 비교는 실행하지 않았다"만 적어, 실패가 그 변경의 것인지 리포트로 알 수 없었다. 시간이 걸린다는 것은 이유가 아니다
 - **read-only는 프롬프트가 아니라 도구로 강제한다.** 지적을 만드는 sub-agent(producer)는
   파일을 쓸 수 있는 도구 없이 띄운다. 편집 도구뿐 아니라 셸도 제외한다 — 셸이 있으면
   리다이렉션이나 `sed -i`로 쓸 수 있어 편집 도구만 빼는 것은 절반짜리다.
@@ -1510,6 +1511,7 @@ UTF-16 파일도 읽는다 — PowerShell 5.1의 `Set-Content -Encoding UTF8`은
 | `reuse.done` | 검색을 마쳤거나 처리할 수 있는 오류로 멈춘 직후 — 검색 스크립트가 **직접** 남긴다. 오케스트레이터가 지어 남기지 않는다 | `searchId`, `status`(`complete`/`partial`/`failed`/`not-applicable`), `targets`(중첩 — 상태별 대상 수) · `reason` · `out`, `outSha256`, `planSha256`, `durationSec` |
 | `tool.start` | **도구 하나를 돌리기 직전** — `review-tool.mjs`가 남긴다 | `name`, `callId`(`review-tool.mjs`, 로그 이름) · (`--detach`로 띄웠으면) `detached` · (재시도면) `attempt` · 재현 명령이면 `candidateId`·`evidenceId`(C-11, `review-evidence.mjs`가 쓴다) |
 | `tool.skipped` | 도구를 돌리지 않기로 정했을 때 — 오케스트레이터가 남긴다(C-6) | `name`, `reasonCode`(`user-request`/`no-script`/`deps-missing`/`no-package-root`) · `reason`(확인한 내용) |
+| `tool.uncompared` | 실패한 도구를 다른 트리와 비교하지 않기로 정했을 때 — 오케스트레이터가 남긴다(C-6) | `name`, `reasonCode`(`untracked-only`/`prep-stage`/`rerun-passed`/`no-comparison-tree`/`user-request`) · `reason`(확인한 내용) |
 | `tool.done` | lint/typecheck/test를 돌린 직후 — `review-tool.mjs`가 남긴다 | `name`, `exit`(시간 상한으로 끊었으면 `null`), `treeSha`, `callId` · (실패했으면, C-6) `failureFiles`(중첩 — `inChange`·`outsideChange`·`untracked`, 변경 목록이 없으면 `tracked`·`untracked`, 자리를 정하지 못한 파일이 있으면 `unlocated`) · `failedNow`, `failedBaseline`(재지 못했으면 `null`) · `failing`(중첩, `--data-file`) · (재시도면) `attempt` · 재현 명령이면 `candidateId`·`evidenceId` |
 | `crossverify.start` / `.end` | 교차검증 패스 — 시작은 `prepare-verification.mjs`가 검증 작업을 만든 직후, 끝은 `tally-verdicts.mjs`가 **직접 남긴다** | `targets`, `round`(이 교차검증 라운드의 이름 — C-12) / `upheld`, `rejected`, `needsContext`, `noVerdict`, `countsFrom`, (있으면) `malformedTasksCorrected`·`tokensIn`·`tokensOut` |
 | `synthesis.start` / `.end` | synthesis 패스 | `findings` / `clusters`, (있으면) `tokensIn`·`tokensOut` |
