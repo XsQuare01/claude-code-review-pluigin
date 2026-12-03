@@ -9,7 +9,9 @@ description: Use when the user invokes /code-review-full or asks for a full code
 
 ## 공통 계약
 
-`RULES_DIR` 해석, 모듈 탐색, 적용 조건, 범위, 제외 경로, 실행 안전, 리포트 저장, 실행 타임라인(C-9), 실패 보고는 **`$RULES_DIR/workflow-contract.md`** 를 따른다. 이 스킬은 아래 차이만 선언한다.
+모듈 탐색, 적용 조건, 범위, 제외 경로, 실행 안전, 리포트 저장, 실행 타임라인(C-9), 실패 보고의 정본은 `$RULES_DIR/workflow-contract.md`다. **오케스트레이터는 이 문서를 읽지 않는다** — 필요한 부분은 스크립트가 지키고, 단계 지시 파일과 리뷰어 프롬프트에 이미 들어 있다. 읽으면 그 분량이 이후 모든 호출에 다시 실린다.
+
+`RULES_DIR`은 `${CLAUDE_PLUGIN_ROOT}/review-rules/`다. 변수가 없으면 이 스킬의 Base directory에서 두 단계 위의 `review-rules/`가 같은 자리다. 거기 없으면 `./review-rules/`를 본다(C-1). 이 스킬은 아래 차이만 선언한다.
 
 | 항목 | 이 워크플로우 |
 |------|---------------|

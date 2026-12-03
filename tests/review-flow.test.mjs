@@ -403,3 +403,8 @@ test('디스패치와 검증 단계는 묶음을 받는 명령 하나(collect)�
   assert.ok(verifying.do[1].argv.includes('verify'))
 })
 
+test('SKILL은 계약 문서를 읽으라고 하지 않는다', () => {
+  const skill = readFileSync(FULL_SKILL_FILE, 'utf8')
+  assert.match(skill, /오케스트레이터는 이 문서를 읽지 않는다/)
+  assert.doesNotMatch(skill, /workflow-contract\.md`\*\* 를 따른다/)
+})
