@@ -9,6 +9,9 @@
 // Usage:
 //   review-tool.mjs --dir D --run R --name <lint|typecheck|test|…> [--repo .] [--timeout 1800] [--attempt N] -- <명령> [인자…]
 //   review-tool.mjs … --shell -- "<셸 명령 문자열 하나>"     (Windows의 npm처럼 셸이 필요한 명령)
+//   review-tool.mjs … --repo <비교할 트리> --compares <실패한 호출의 callId> --tree <merge-base|merged|base-tip> -- <명령>
+//       실패한 호출을 다른 트리에서 다시 돌리는 비교 호출이다. 어느 실패의 비교인지와 어떤 트리인지를 기록에 남긴다 —
+//       흐름(review-flow)은 이 둘이 있는 호출만 비교로 센다. `treeSha`로는 합친 트리와 base 끝을 가를 수 없다
 //
 // 명령은 수정 옵션 없이 준다(C-6, 00-9) — 이 스크립트는 명령을 고치지 않는다. 출력은 호출마다
 // `.timing/<run>.tool.<name>.<callId>.log`에 남기고, 표준 출력에는 callId·종료 코드·걸린 시간·로그 경로·끝부분
@@ -40,6 +43,7 @@ import { fileURLToPath } from 'node:url'
 
 import { writeTextAtomic } from './lib/atomic-write.mjs'
 import { readJsonFile } from './lib/read-text.mjs'
+import { TOOL_COMPARISON_TREES } from './lib/flow-steps.mjs'
 import { REUSE_TOOL_NAME } from './lib/reuse-state.mjs'
 import { logPhase, readEvents, requireStartedTimeline } from './lib/run-record.mjs'
 import { classifyFailures, failureCounts, failureLocations } from './lib/tool-failures.mjs'
@@ -56,7 +60,7 @@ const flags = separator === -1 ? argv : argv.slice(0, separator)
 const command = separator === -1 ? [] : argv.slice(separator + 1)
 
 // `call-id`는 `--detach`가 띄운 프로세스에 넘기는 값이다 — 부모가 이미 잡아 둔 로그와 `tool.start`를 이어 쓴다.
-const VALUE_FLAGS = new Set(['dir', 'run', 'name', 'repo', 'timeout', 'attempt', 'call-id', 'out'])
+const VALUE_FLAGS = new Set(['dir', 'run', 'name', 'repo', 'timeout', 'attempt', 'call-id', 'out', 'compares', 'tree'])
 const BOOL_FLAGS = new Set(['shell', 'detach', 'wait'])
 const values = new Map()
 for (let at = 0; at < flags.length; at += 1) {
@@ -170,6 +174,21 @@ if (timeoutSec * 1000 > 2 ** 31 - 1) die('--timeout은 2147483초(약 24일)보�
 const attempt = values.has('attempt') ? Number(values.get('attempt')) : 1
 if (!Number.isInteger(attempt) || attempt < 1) die('--attempt는 1 이상의 정수다')
 const repo = values.get('repo') ?? process.cwd()
+
+// 비교 호출: 어느 실패한 호출을, 어떤 트리에서 다시 돌리는가. 둘은 함께 온다.
+const compares = values.get('compares')
+const tree = values.get('tree')
+if ((compares === undefined) !== (tree === undefined)) die('--compares <실패한 호출의 callId>와 --tree <' + TOOL_COMPARISON_TREES.join('|') + '>는 함께 준다')
+if (compares !== undefined) {
+  if (!TOOL_COMPARISON_TREES.includes(tree)) die(`--tree는 ${TOOL_COMPARISON_TREES.join(' · ')} 중 하나다(받은 값 ${JSON.stringify(tree)})`)
+  const target = readEvents(sidecar).find(event => event?.phase === 'tool.start' && event.callId === compares)
+  if (!target) die(`--compares ${compares}: 이 실행에 그 callId로 시작한 도구가 없다`)
+  if (target.name !== name) die(`--compares ${compares}는 ${target.name} 호출이다 — 비교는 같은 --name으로 돌린다(받은 이름 ${name})`)
+  if (target.compares !== undefined) die(`--compares ${compares}는 그 자신이 비교 호출이다 — 처음 실패한 호출의 callId를 준다`)
+}
+// 돌린 명령. 같은 이름의 호출이 여럿일 때(패키지 루트마다 test) 어느 범위의 결과인지 가른다.
+const commandText = shell ? command[0] : command.join(' ')
+const comparison = compares === undefined ? {} : { compares, tree }
 
 // 어느 트리에서 잰 결과인지(C-9 `treeSha`). 재지 못하면 돌리지 않는다 — 출처 없는 수치가 된다.
 let treeSha
@@ -314,18 +333,18 @@ function launchDetached(args, cwd) {
 // 앞에 오지 않는다. 끝(`tool.done`)과 로그·결과 파일은 띄운 프로세스가 남긴다.
 if (values.get('detach') === true) {
   if (childCall !== undefined) die('--detach와 --call-id는 함께 쓰지 않는다')
-  logPhase(dir, run, 'tool.start', { name, callId, detached: true, ...extra })
+  logPhase(dir, run, 'tool.start', { name, callId, detached: true, command: commandText, ...comparison, ...extra })
   const forwarded = flags.filter(arg => arg !== '--detach')
   const pid = launchDetached([fileURLToPath(import.meta.url), ...forwarded, '--call-id', callId, '--', ...command], process.cwd())
   if (pid === undefined) {
-    logPhase(dir, run, 'tool.done', { name, exit: null, treeSha, callId, ...extra })
+    logPhase(dir, run, 'tool.done', { name, exit: null, treeSha, callId, ...comparison, ...extra })
     die(`${name}을 띄우지 못했다 — --detach 없이 다시 돌린다`)
   }
   process.stdout.write(`${JSON.stringify({ name, callId, detached: true, pid, log: logPath, result: resultPath }, null, 2)}\n`)
   process.exit(0)
 }
 
-if (childCall === undefined) logPhase(dir, run, 'tool.start', { name, callId, ...extra })
+if (childCall === undefined) logPhase(dir, run, 'tool.start', { name, callId, command: commandText, ...comparison, ...extra })
 // 도는 동안의 결과 파일 — `--wait`가 이 pid로 살아 있는지 본다.
 writeTextAtomic(resultPath, `${JSON.stringify({ status: 'running', name, callId, pid: process.pid })}\n`)
 const startedAt = Date.now()
@@ -353,7 +372,7 @@ if (exit !== 0 && name !== REUSE_TOOL_NAME) {
   failures = classifyFailures(failureLocations(`${stdout.toString('utf8')}\n${stderr.toString('utf8')}`), { repo, changed, packageRoots })
 }
 const failureFiles = failureCounts(failures)
-logPhase(dir, run, 'tool.done', { name, exit, treeSha, callId, ...extra, ...(failureFiles ? { failureFiles } : {}) })
+logPhase(dir, run, 'tool.done', { name, exit, treeSha, callId, ...comparison, ...extra, ...(failureFiles ? { failureFiles } : {}) })
 
 const header = [
   shell ? `$ ${command[0]}` : `$ ${JSON.stringify(command)}`,
@@ -366,7 +385,7 @@ writeFileSync(logPath, Buffer.concat([Buffer.from(header, 'utf8'), stdout, Buffe
 
 const tail = `${stdout.toString('utf8')}\n${stderr.toString('utf8')}`.split(/\r?\n/).filter(line => line.trim() !== '').slice(-30)
 const output = {
-  name, callId, exit, timedOut, signal: result.signal ?? null, ...(spawnError ? { spawnError } : {}), durationSec, treeSha, log: logPath,
+  name, callId, command: commandText, ...comparison, exit, timedOut, signal: result.signal ?? null, ...(spawnError ? { spawnError } : {}), durationSec, treeSha, log: logPath,
   ...(failures ? { failures } : {}), tail,
 }
 writeTextAtomic(resultPath, `${JSON.stringify({ status: 'done', output })}\n`)
