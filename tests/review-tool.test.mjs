@@ -361,3 +361,41 @@ test('실패한 기존 구현 검색은 실패한 자리를 세지 않는다 —
   const done = linesOf(ctx).find(line => line.phase === 'tool.done')
   assert.deepEqual([done.name, done.exit, 'failureFiles' in done], ['reuse-search', 2, false])
 })
+
+// PR #118 리뷰: 흐름이 「treeSha가 다른 호출이 있다」만 보고 비교가 끝났다고 판정했다. 비교 호출은 어느 실패의
+// 비교인지(compares)와 어떤 트리인지(tree)를 기록에 남긴다 — 합친 트리와 base 끝은 sha가 같아 treeSha로 가를 수 없다.
+test('비교 호출은 실패한 호출의 callId와 트리 종류를 시작·끝·결과에 남기고, 돌린 명령도 남긴다', t => {
+  const ctx = setup(t)
+  const fail = [process.execPath, '-e', 'process.exit(1)']
+  const first = JSON.parse(tool(ctx, '--name', 'test', '--', ...fail).stdout)
+  assert.equal(first.command, fail.join(' '))
+  assert.equal(first.compares, undefined)
+  const compared = tool(ctx, '--name', 'test', '--compares', first.callId, '--tree', 'merge-base', '--', ...fail)
+  assert.equal(compared.status, 0, compared.stderr)
+  const result = JSON.parse(compared.stdout)
+  assert.deepEqual([result.compares, result.tree], [first.callId, 'merge-base'])
+  const [, , , start, done] = linesOf(ctx)
+  assert.deepEqual([start.phase, start.compares, start.tree, start.command], ['tool.start', first.callId, 'merge-base', fail.join(' ')])
+  assert.deepEqual([done.phase, done.compares, done.tree, done.exit], ['tool.done', first.callId, 'merge-base', 1])
+})
+
+test('--compares와 --tree는 함께 오고, 이 실행의 같은 이름 호출만 가리킨다', t => {
+  const ctx = setup(t)
+  const ok = [process.execPath, '-e', '']
+  const first = JSON.parse(tool(ctx, '--name', 'test', '--', ...ok).stdout)
+  const refused = (...args) => {
+    const out = tool(ctx, ...args, '--', ...ok)
+    assert.equal(out.status, 2, out.stdout)
+    return out.stderr
+  }
+  assert.match(refused('--name', 'test', '--compares', first.callId), /함께 준다/)
+  assert.match(refused('--name', 'test', '--tree', 'merged'), /함께 준다/)
+  assert.match(refused('--name', 'test', '--compares', first.callId, '--tree', 'main'), /merge-base · merged · base-tip/)
+  assert.match(refused('--name', 'test', '--compares', 'deadbeef', '--tree', 'merged'), /그 callId로 시작한 도구가 없다/)
+  assert.match(refused('--name', 'lint', '--compares', first.callId, '--tree', 'merged'), /같은 --name/)
+  // 비교 호출을 다시 비교 대상으로 삼지 않는다 — 처음 실패한 호출을 가리킨다
+  const second = JSON.parse(tool(ctx, '--name', 'test', '--compares', first.callId, '--tree', 'merged', '--', ...ok).stdout)
+  assert.match(refused('--name', 'test', '--compares', second.callId, '--tree', 'base-tip'), /처음 실패한 호출/)
+  // 거부된 호출은 기록에 아무것도 남기지 않는다
+  assert.deepEqual(linesOf(ctx).map(line => line.phase), ['run.start', 'tool.start', 'tool.done', 'tool.start', 'tool.done'])
+})

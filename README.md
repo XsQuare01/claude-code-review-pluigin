@@ -605,6 +605,23 @@ The first full run on 2.29.2 (OpenCode on Windows) read everything: all 21 revie
 
 This is PATCH. No review was run with these changes.
 
+## What the first 2.30.0 run showed (2.31.0)
+
+One full run on 2.30.0 (2026-12-02, OpenCode, 22 modules, 24 verifier dispatches) was measured from the OpenCode session database, the same way as the 2026-11-30 baseline. The first orchestrator call fell from about 120K tokens to 58K. No step was skipped. The sum of context over all calls did not fall: 20.8M tokens over 137 calls, against 15.7M over 60 and 14.9M over 101. Per dispatched sub-agent it was 0.44M, against 0.58M and 0.41M. The fixed part shrank; the number of calls and what piles up between them did not. Four fixes follow from that run.
+
+- **A failed tool must be compared, or the reason recorded.** `test` failed in four files and the report said only that no baseline comparison was run. The orchestrator had not read the step's instructions file — the step's only command was a shell command, so it ran the command and moved on. `review-flow` no longer hands out the render step while a `lint`, `typecheck` or `test` call ended non-zero, unless that call is resolved in one of two ways.
+  - *A comparison run that names it.* `review-tool.mjs --compares <callId of the failed call> --tree <merge-base|merged|base-tip>` records which failure the run compares and which tree it ran on. A result on `merge-base` or `base-tip` resolves the failure, and so does a pass on `merged` (the branch merged into the current base). A failure on `merged` does not: C-6 then asks for the base tip, and so does the flow. `treeSha` cannot tell these apart, because a tree merged without a commit has the base tip's sha.
+  - *A `tool.uncompared` line that names it*, with a reason code from a closed list (`untracked-only`, `prep-stage`, `rerun-passed`, `no-comparison-tree`, `user-request`) and a `reason` saying what was tried and what error came back. A code alone is not accepted. "It takes long" is not on the list.
+
+  Each failed call is judged on its own. With several package roots `test` runs several times, and only a rerun of the same command replaces an earlier call, so one package passing does not hide another failing. A comparison whose exit code or tree is missing from the record does not count. The PR #118 review reproduced all three of these against the first version of this check.
+- **One command receives a batch.** Each batch of four reviewers cost five model calls: dispatch, write the results, four `bind`, four `done`, `next`. `review-tasks.mjs collect --stage <module|verify> --items "<task>#<attempt>=<host task id>,…"` does the last three in one call and returns the next dispatch in the same answer. It runs `bind`, `done` and `next` as separate processes, so the record is the same as before. An item that is rejected does not stop the rest; a missing result file stops before `next` and a second call skips what was already received.
+- **The SKILL no longer points the orchestrator at `workflow-contract.md`.** Both runs read it early: on 12-02 in the third and fifth calls (31,284 and 8,724 characters returned; the first attempt failed), on 12-03 in the second call (31,284 characters). The file is 123,906 characters, so the host returned part of it. That text was then re-sent with every later call until compaction. The saving in tokens is an estimate, not a measurement.
+- **`render` is not handed out again after the report is assembled.** `render.wrote` is itself a new line in the record, which made the timeline fragment look stale; the flow sent the orchestrator back to rebuild a fragment the report no longer reads.
+
+Not changed here: the orchestrator still writes each reviewer response to its result file, because the script cannot see the response on OpenCode. Also outside the plugin: on OpenCode with oh-my-openagent's Atlas agent, about 5,400 of the 6,000 characters returned per reviewer were a verification reminder appended by that host plugin, not the reviewer's JSON (52 to 2,354 characters).
+
+This is MINOR: the full workflow gains a gate it did not have (a failed tool blocks rendering until it is compared or excused), the timeline's closed phase list gains `tool.uncompared`, and the orchestrator's batch procedure changes from `bind` · `done` · `next` to `collect`. Rule IDs and past reports keep their meaning. No review was run with these changes; the call count and context totals need a real run on this version.
+
 ## The full skill follows the record (2.30.0)
 
 The full review SKILL went from 129 KB to under 8 KB. It now holds only the orchestrator's role, how to dispatch reviewers (`rule-module-reviewer`, `load_skills=[]`, stop when the agent is missing), and one loop: call `review-flow.mjs next`, read the step's instructions file when the step changes, do what `do` says, call `next` again. Each step's instructions live in `skills/code-review-full/steps/<step>.md` and `next` returns that path as `instructions`. The module reviewer prompt block moved to `skills/code-review-full/module-prompt.md`; the task ledger reads it from there. The dated incidents that explained each rule are gone from the instructions; they remain in this README and the git history. There is no fallback to the old SKILL path — pin 2.29.5 to go back.
@@ -680,7 +697,7 @@ Read-only is enforced by tools, not by the prompt (`workflow-contract.md` C-6). 
 
 Skills resolve the rules directory in this order and use the first that exists:
 
-1. `${CLAUDE_PLUGIN_ROOT}/review-rules/` — installed as a plugin
+1. `${CLAUDE_PLUGIN_ROOT}/review-rules/` — installed as a plugin. On a host that does not set the variable (OpenCode), the plugin root is two levels above the skill's base directory; that is the same directory found another way, and it is still the first entry
 2. `./review-rules/` — vendored into the repository
 3. `~/.claude/review-rules/` — copied into the home configuration
 

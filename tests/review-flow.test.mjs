@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { STEP_IDS, decideStep } from '../scripts/lib/flow-steps.mjs'
+import { STEP_IDS, decideStep, failedToolsNotCompared } from '../scripts/lib/flow-steps.mjs'
 import { FULL_SKILL_FILE, stepFile } from '../scripts/lib/full-skill.mjs'
 import { inspectParts } from '../scripts/lib/report-parts.mjs'
 import { segmentOf } from '../scripts/lib/task-ledger.mjs'
@@ -324,4 +324,167 @@ test('검증을 끈 실행(run.start.verify: off)은 대상이 있어도 준비 
   // 끄지 않은 실행은 대상이 있는데 crossverify.start가 없으면 준비에 머문다
   const on = [start({ verify: 'selective' }), ...prepared.slice(1)]
   assert.equal(decide(on, { ledger: { module: { complete: true } }, verifyTargets: 1 }).step, 'verify-prepare')
+})
+
+// 2026-12-02 실행(2.30.0, michelo.studio PR #642)에서 본 것 넷.
+
+// 실패 비교 판정. 기록은 review-tool.mjs가 남기는 모양 그대로 만든다: tool.start(name · callId · command · compares · tree),
+// tool.done(exit · treeSha).
+const HEAD_SHA = 'a'.repeat(40)
+const BASE_SHA = 'b'.repeat(40)
+const MB_SHA = 'c'.repeat(40)
+const ran = (name, callId, exit, extra = {}) => {
+  const { treeSha = HEAD_SHA, command = `npm --prefix apps/frontend run ${name}`, compares, tree, noResult = false } = extra
+  return [
+    ev('tool.start', { name, callId, command, ...(compares ? { compares, tree } : {}) }),
+    ev('tool.done', { name, callId, ...(noResult ? {} : { exit, treeSha }), ...(compares ? { compares, tree } : {}) }),
+  ]
+}
+const untilTools = () => [start(), ev('modules.planned'), ev('dispatch.start'), ev('dispatch.end'),
+  ev('script.start', { script: 'prepare-verification' }), ev('script.done'), ev('synthesis.start'), ev('synthesis.end')]
+const afterTools = (...calls) => {
+  const events = [...untilTools(), ...calls.flat()]
+  return decideStep({ dir: '/r', run: 'code-review-full-x-2026-11-30', events, segmentIndex: 0, verifyTargets: 0, files: { intent: true }, scope: null,
+    ledger: { perTaskNotification: false, halted: null, module: { complete: true } }, toolResults: collectedAll(events) })
+}
+const passing = () => [ran('lint', 'c-lint', 0), ran('typecheck', 'c-type', 0)]
+
+test('실패한 도구 호출은 그 호출을 가리키는 비교나 이유가 있어야 렌더로 간다', () => {
+  // test만 실패했다 — 받았어도 넘어가지 않고, 실패한 호출과 할 일 셋(판단 · 비교 실행 · 이유 기록)을 낸다
+  const failed = afterTools(...passing(), ran('test', 'c-test', 1))
+  assert.equal(failed.step, 'tools-wait')
+  assert.deepEqual(failed.failed.map(one => [one.name, one.callId, one.exit, one.need]), [['test', 'c-test', 1, 'compare']])
+  assert.deepEqual(failed.do.map(one => one.kind), ['judge', 'shell', 'shell'])
+  const compare = failed.do[1].argv
+  assert.equal(compare[compare.indexOf('--compares') + 1], 'c-test')
+  assert.ok(compare.includes('--tree') && compare.includes('--repo'))
+  assert.ok(failed.do[2].argv.includes('tool.uncompared') && failed.do[2].argv.includes('callId=c-test'))
+  assert.ok(failed.do[0].materials.some(file => file.includes('.tool.test.c-test.log')))
+  // 시간 초과처럼 종료 코드가 없는 끝도 실패다
+  assert.equal(afterTools(...passing(), ran('test', 'c-test', null)).step, 'tools-wait')
+  // 다 통과했으면 그대로 렌더
+  assert.equal(afterTools(...passing(), ran('test', 'c-test', 0)).step, 'render')
+  // 같은 명령을 다시 돌려 통과했으면 실패가 아니다
+  assert.equal(afterTools(...passing(), ran('test', 'c-test', 1), ran('test', 'c-test-2', 0)).step, 'render')
+  // merge-base에서 돌린 비교가 있으면 넘어간다 — 그 결과가 실패여도 답은 나온 것이다(원래 있던 실패)
+  const onMergeBase = exit => ran('test', 'c-mb', exit, { treeSha: MB_SHA, compares: 'c-test', tree: 'merge-base' })
+  assert.equal(afterTools(...passing(), ran('test', 'c-test', 1), onMergeBase(1)).step, 'render')
+  assert.equal(afterTools(...passing(), ran('test', 'c-test', 1), onMergeBase(0)).step, 'render')
+  // --compares 없이 다른 트리에서 돌린 것은 비교로 세지 않는다 — 어느 실패의 비교인지 기록에 없다
+  assert.equal(afterTools(...passing(), ran('test', 'c-test', 1), ran('test', 'c-other', 0, { treeSha: MB_SHA, command: 'npx vitest run a.test.ts' })).step, 'tools-wait')
+  // 같은 명령이어도 마찬가지다 — baseline의 통과가 리뷰한 트리의 실패를 지우지 않고, baseline의 실패가 새 실패로 늘지도 않는다
+  for (const exit of [0, 1]) {
+    const unlinked = afterTools(...passing(), ran('test', 'c-test', 1), ran('test', 'c-base', exit, { treeSha: MB_SHA }))
+    assert.deepEqual(unlinked.failed.map(one => [one.callId, one.unlinked]), [['c-test', ['c-base']]])
+    assert.match(unlinked.do.at(-1).what, /--compares c-test/)
+  }
+  // test-rerun처럼 이름이 다른 호출은 도구로 세지 않는다
+  assert.equal(afterTools(...passing(), ran('test', 'c-test', 0), ran('test-rerun', 'c-r', 1)).step, 'render')
+})
+
+// PR #118 리뷰가 재현한 셋. 처음 판정은 셋 모두 render를 냈다.
+test('한 패키지의 test 통과가 다른 패키지의 test 실패를 가리지 않는다', () => {
+  const frontend = ran('test', 'c-fe', 1, { command: 'npm --prefix apps/frontend test' })
+  const backend = ran('test', 'c-be', 0, { command: 'npm --prefix apps/desktop test' })
+  const out = afterTools(...passing(), frontend, backend)
+  assert.equal(out.step, 'tools-wait')
+  assert.deepEqual(out.failed.map(one => [one.callId, one.command]), [['c-fe', 'npm --prefix apps/frontend test']])
+  // 두 패키지가 다 실패했으면 둘 다 따로 풀어야 한다 — 하나의 비교가 다른 하나를 풀지 않는다
+  const both = afterTools(...passing(), frontend, ran('test', 'c-be', 1, { command: 'npm --prefix apps/desktop test' }),
+    ran('test', 'c-mb', 1, { treeSha: MB_SHA, compares: 'c-fe', tree: 'merge-base' }))
+  assert.deepEqual(both.failed.map(one => one.callId), ['c-be'])
+})
+
+test('base에 합친 트리에서도 실패하면 base 끝 결과나 이유가 더 있어야 한다(C-6)', () => {
+  const merged = exit => ran('test', 'c-merged', exit, { treeSha: BASE_SHA, compares: 'c-test', tree: 'merged' })
+  // 합친 트리에서 통과 — base를 따라잡지 않아 난 실패다. 풀린다
+  assert.equal(afterTools(...passing(), ran('test', 'c-test', 1), merged(0)).step, 'render')
+  // 합친 트리에서도 실패 — 이 변경이 만든 것인지 아직 모른다
+  const still = afterTools(...passing(), ran('test', 'c-test', 1), merged(1))
+  assert.equal(still.step, 'tools-wait')
+  assert.equal(still.failed[0].need, 'base-tip')
+  assert.deepEqual(still.failed[0].comparisons, [{ callId: 'c-merged', tree: 'merged', exit: 1 }])
+  const again = still.do[1].argv
+  assert.equal(again[again.indexOf('--tree') + 1], 'base-tip')
+  assert.match(still.do[0].what ?? JSON.stringify(still.do[0]), /base 끝/)
+  // base 끝은 합친 트리와 sha가 같다 — tree로 가른다. 결과가 있으면 풀린다
+  const tip = ran('test', 'c-tip', 0, { treeSha: BASE_SHA, compares: 'c-test', tree: 'base-tip' })
+  assert.equal(afterTools(...passing(), ran('test', 'c-test', 1), merged(1), tip).step, 'render')
+  // 또는 base 끝을 재지 못한 이유
+  const excuse = ev('tool.uncompared', { name: 'test', callId: 'c-test', reasonCode: 'no-comparison-tree', reason: 'base 끝 worktree에서 npm ci가 EPERM으로 실패했다' })
+  assert.equal(afterTools(...passing(), ran('test', 'c-test', 1), merged(1), [excuse]).step, 'render')
+})
+
+test('결과를 읽지 못한 비교 호출은 비교로 세지 않는다', () => {
+  // 종료 기록은 있지만 어느 트리에서 어떤 코드로 끝났는지 없다(--wait가 「결과 파일이 없다」만 돌려준 경우)
+  const lostResult = ran('test', 'c-mb', undefined, { compares: 'c-test', tree: 'merge-base', noResult: true })
+  const out = afterTools(...passing(), ran('test', 'c-test', 1), lostResult)
+  assert.equal(out.step, 'tools-wait')
+  assert.deepEqual(out.failed[0].unreadable, ['c-mb'])
+  assert.equal(out.do.at(-1).kind, 'judge')
+  assert.ok(out.do.at(-1).materials.some(file => file.includes('.tool.test.c-mb.log')))
+  // 시간 초과로 끊긴 비교(코드 없음)도 답이 아니다
+  assert.equal(afterTools(...passing(), ran('test', 'c-test', 1), ran('test', 'c-mb', null, { treeSha: MB_SHA, compares: 'c-test', tree: 'merge-base' })).step, 'tools-wait')
+  // 실패한 호출 자신의 결과 파일이 유실돼도 종료 기록의 코드로 실패를 안다
+  const events = [...untilTools(), ...passing().flat(), ...ran('test', 'c-test', 1)]
+  const noFile = { done: [{ callId: 'c-lint' }, { callId: 'c-type' }, { name: 'test', callId: 'c-test', note: '결과 파일이 없다 — 로그를 본다' }], lost: [], running: [] }
+  assert.deepEqual(failedToolsNotCompared(events, noFile).map(one => one.callId), ['c-test'])
+})
+
+test('비교하지 않은 이유는 실패한 호출을 가리키고 확인한 내용이 있어야 받는다', () => {
+  const failing = ran('test', 'c-test', 1)
+  const excuse = extra => [ev('tool.uncompared', { name: 'test', reasonCode: 'no-comparison-tree', ...extra })]
+  // 이름과 코드만으로는 넘어가지 않는다 — 처음 판정은 이것을 받았다
+  assert.equal(afterTools(...passing(), failing, excuse({})).step, 'tools-wait')
+  assert.equal(afterTools(...passing(), failing, excuse({ callId: 'c-test' })).step, 'tools-wait')
+  assert.equal(afterTools(...passing(), failing, excuse({ callId: 'c-test', reason: '   ' })).step, 'tools-wait')
+  assert.equal(afterTools(...passing(), failing, excuse({ reason: 'merge-base worktree에서 npm ci가 실패했다' })).step, 'tools-wait')
+  // 다른 호출을 가리키는 이유는 이 실패를 풀지 않는다
+  assert.equal(afterTools(...passing(), failing, excuse({ callId: 'c-lint', reason: 'merge-base worktree에서 npm ci가 실패했다' })).step, 'tools-wait')
+  // 목록에 없는 코드는 받지 않는다
+  assert.equal(afterTools(...passing(), failing, [ev('tool.uncompared', { name: 'test', callId: 'c-test', reasonCode: 'slow', reason: '20분이 걸린다' })]).step, 'tools-wait')
+  assert.equal(afterTools(...passing(), failing, excuse({ callId: 'c-test', reason: 'merge-base worktree에서 npm ci가 ERESOLVE로 실패했다' })).step, 'render')
+})
+
+test('tool.uncompared는 표에 있고 reasonCode는 닫힌 목록이다 — 빠진 필드와 목록 밖 값을 알린다', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'review-flow-uncompared-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const run = 'code-review-full-x-2026-12-02'
+  mkdirSync(join(dir, '.timing'), { recursive: true })
+  writeFileSync(join(dir, '.timing', `${run}.jsonl`), `${JSON.stringify({ at: new Date().toISOString(), seq: 1, phase: 'run.start', host: 'opencode', rules: '/p/review-rules', version: 't', branch: 'b', changedFiles: 1 })}\n`, 'utf8')
+  const log = (...sets) => spawnSync(process.execPath, [TIMELINE, '--dir', dir, '--run', run, '--phase', 'tool.uncompared', ...sets.flatMap(set => ['--set', set])], { encoding: 'utf8' })
+  const ok = log('name=test', 'callId=e559c9fd', 'reasonCode=no-comparison-tree', 'reason=merge-base worktree에 의존성을 설치하지 못했다')
+  assert.equal(ok.status, 0, ok.stderr)
+  assert.equal(ok.stderr.trim(), '')
+  // 목록 밖 값과 빠진 필드는 기록 스크립트가 경고한다(줄은 남는다) — 흐름은 그런 줄을 이유로 치지 않는다(위 테스트)
+  assert.match(log('name=test', 'callId=e559c9fd', 'reasonCode=slow', 'reason=오래 걸린다').stderr, /no-comparison-tree/)
+  assert.match(log('name=test', 'reasonCode=no-comparison-tree').stderr, /callId|reason/)
+})
+
+test('리포트를 조립한 뒤에는 조각이 낡았다고 render로 돌아가지 않는다', () => {
+  const events = [start(), ...tools(), ev('modules.planned'), ev('dispatch.start'), ev('dispatch.end'),
+    ev('script.start', { script: 'prepare-verification' }), ev('script.done'), ev('synthesis.start'), ev('synthesis.end'), ...toolsDone(), ev('render.start')]
+  const opts = { ledger: { module: { complete: true } }, verifyTargets: 0 }
+  // render.wrote를 남기면 타임라인 조각은 기록보다 한 줄 낡는다(조각 검사가 그렇게 본다)
+  const staleTimeline = { ...ALL_PARTS_OK, timeline: { ok: false, problem: '타임라인 조각이 기록보다 낡았다' } }
+  assert.equal(decide(events, { ...opts, parts: staleTimeline }).step, 'render')
+  assert.equal(decide([...events, ev('render.wrote')], { ...opts, parts: staleTimeline }).step, 'end')
+})
+
+test('디스패치와 검증 단계는 묶음을 받는 명령 하나(collect)를 낸다 — bind · done을 따로 내지 않는다', () => {
+  const dispatching = decide([start(), ...tools(), ev('modules.planned')], { ledger: { module: { complete: false } } })
+  assert.equal(dispatching.step, 'dispatch')
+  assert.deepEqual(dispatching.do.map(one => one.argv[2]), ['next', 'collect'])
+  assert.ok(dispatching.do[1].argv.includes('--items') && dispatching.do[1].argv.includes('module'))
+  const verifying = decide([start(), ...tools(), ev('modules.planned'), ev('dispatch.start'), ev('dispatch.end'),
+    ev('script.start', { script: 'prepare-verification' }), ev('script.done'), ev('crossverify.start')], { ledger: { module: { complete: true }, verify: { complete: false } }, verifyTargets: 2 })
+  assert.equal(verifying.step, 'verify')
+  assert.deepEqual(verifying.do.map(one => one.argv[2]), ['next', 'collect'])
+  assert.ok(verifying.do[1].argv.includes('verify'))
+})
+
+test('SKILL은 계약 문서를 읽으라고 하지 않는다', () => {
+  const skill = readFileSync(FULL_SKILL_FILE, 'utf8')
+  assert.match(skill, /오케스트레이터는 이 문서를 읽지 않는다/)
+  assert.doesNotMatch(skill, /workflow-contract\.md`\*\* 를 따른다/)
 })

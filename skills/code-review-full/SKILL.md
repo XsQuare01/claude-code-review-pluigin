@@ -9,7 +9,9 @@ description: Use when the user invokes /code-review-full or asks for a full code
 
 ## 공통 계약
 
-`RULES_DIR` 해석, 모듈 탐색, 적용 조건, 범위, 제외 경로, 실행 안전, 리포트 저장, 실행 타임라인(C-9), 실패 보고는 **`$RULES_DIR/workflow-contract.md`** 를 따른다. 이 스킬은 아래 차이만 선언한다.
+모듈 탐색, 적용 조건, 범위, 제외 경로, 실행 안전, 리포트 저장, 실행 타임라인(C-9), 실패 보고의 정본은 `$RULES_DIR/workflow-contract.md`다. **오케스트레이터는 이 문서를 읽지 않는다** — 필요한 부분은 스크립트가 지키고, 단계 지시 파일과 리뷰어 프롬프트에 이미 들어 있다. 읽으면 그 분량이 이후 모든 호출에 다시 실린다.
+
+`RULES_DIR`은 C-1의 순서로, 있는 첫 디렉터리다. ① 플러그인의 `review-rules/` — `${CLAUDE_PLUGIN_ROOT}/review-rules/`이고, 변수가 없는 호스트에서는 이 스킬의 Base directory에서 두 단계 위가 같은 자리다 ② `./review-rules/` ③ 홈 폴더 `.claude` 아래의 `review-rules/`. 고른 경로를 리포트에 적는다. 이 스킬은 아래 차이만 선언한다.
 
 | 항목 | 이 워크플로우 |
 |------|---------------|
@@ -65,14 +67,14 @@ task(
 ```
 
 - **프롬프트는 스크립트가 파일로 만든다.** 경로를 그대로 넘긴다. 내용을 요약하거나 다시 쓰지 않고, 배경이나 판단("테스트가 덮는다" 같은 것)을 덧붙이지 않는다
-- **응답은 한 글자도 고치지 않고** `next`가 준 `resultPath`에 파일 쓰기 도구로 쓰고 `review-tasks.mjs done`을 부른다. 형식이 틀려 보여도 `--status ok`로 넘긴다 — 검사와 교정 프롬프트는 `done`이 만든다
+- **응답은 한 글자도 고치지 않고** 대장이 준 `resultPath`에 파일 쓰기 도구로 쓴다. 한 묶음을 다 썼으면 `review-tasks.mjs collect`를 한 번 부른다 — 묶음 전체를 받고 다음에 띄울 시도까지 낸다. 형식이 틀려 보여도 그대로 넘긴다 — 검사와 교정 프롬프트는 대장이 만든다
 
 ### 리뷰 에이전트가 없으면 멈춘다
 
 작업 도구의 에이전트 목록에 `react-code-review-plugin:rule-module-reviewer`가 없거나, 띄운 작업이 알 수 없는 에이전트로 실패하거나, 런타임이 그 도구를 제한하지 못하면(어느 단계에서 알게 돼도 같다):
 
 1. `node "$RULES_DIR/../scripts/review-tasks.mjs" cancel --all --reason agent-unavailable --dir "$REPORT_DIR" --run "$REPORT_BASENAME"`
-2. **결과 파일 · 검증 판정 · 종합을 직접 쓰지 않는다.** 직접 리뷰하거나 `explore` · `general` · `build` 같은 다른 에이전트로 대신하지 않는다. `done`에 직접 만든 결과를 넘기지 않는다
+2. **결과 파일 · 검증 판정 · 종합을 직접 쓰지 않는다.** 직접 리뷰하거나 `explore` · `general` · `build` 같은 다른 에이전트로 대신하지 않는다. `collect` · `done`에 직접 만든 결과를 넘기지 않는다
 3. 받은 결과가 없으면 리포트를 쓰지 않고 `review-timeline.mjs --phase run.end --set verdict=not-reviewed`로 닫는다. 받은 결과가 있으면 `next`를 따라 부분 보고를 쓴다
 4. 사용자에게 무엇을 띄울 수 없었는지와 확인할 곳(호스트의 플러그인 · 에이전트 설정)을 알린다
 

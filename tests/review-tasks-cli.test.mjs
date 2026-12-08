@@ -784,3 +784,77 @@ test('modulePrompts 표시가 없는 예전 기록은 프롬프트를 만들지 
   assert.equal('prompt' in claim, false)
   assert.equal(existsSync(join(dir, '.timing', `${RUN}.prompts`)), false)
 })
+
+// 2026-12-02 실행은 묶음 하나에 bind 4번 · done 4번 · next 1번을 모델 호출 셋으로 나눠 불렀다. collect가 한 번에 한다.
+test('collect는 한 묶음의 bind · done · next를 한 번에 하고, 따로 부른 것과 같은 기록을 남긴다', t => {
+  const dir = fresh(t)
+  plant(dir, [startEvent(), planned(['01-fsd', '02-type', '03-react-rules', '04-state', '05-structure'])])
+  const first = json(next(dir)).dispatch
+  assert.equal(first.length, 4)
+  for (const claim of first) writeFileSync(claim.resultPath, RESULT, 'utf8')
+  const out = tasks(dir, 'collect', '--stage', 'module', '--rules', RULES, '--items', first.map(claim => `${claim.task}#${claim.attempt}=ses_${claim.task}`).join(','))
+  assert.equal(out.status, 0, out.stderr)
+  const answer = json(out)
+  assert.deepEqual(answer.collected.map(one => one.outcome), ['accepted', 'accepted', 'accepted', 'accepted'])
+  // 다음에 띄울 시도가 같은 답에 있다 — next를 따로 부르지 않는다
+  assert.equal(answer.next.dispatch.length, 1)
+  const events = eventsOf(dir)
+  assert.equal(events.filter(event => event.phase === 'task.bind').length, 4)
+  assert.deepEqual(events.filter(event => event.phase === 'module.done').map(event => [event.status, event.taskId]), first.map(claim => ['ok', `ses_${claim.task}`]))
+  assert.ok(existsSync(join(dir, '.timing', `${RUN}.${first[0].task}.json`)))
+  // 마지막 묶음까지 받으면 같은 답의 next가 완료를 알리고 dispatch.end가 남는다
+  const [last] = answer.next.dispatch
+  writeFileSync(last.resultPath, RESULT, 'utf8')
+  const closing = json(tasks(dir, 'collect', '--stage', 'module', '--rules', RULES, '--items', `${last.task}#${last.attempt}=ses_last`))
+  assert.equal(closing.next.complete, true)
+  assert.ok(eventsOf(dir).some(event => event.phase === 'dispatch.end'))
+})
+
+test('collect는 한 항목이 거부돼도 나머지를 받고, 응답 없는 실패는 --failed로 받는다', t => {
+  const dir = fresh(t)
+  plant(dir, [startEvent(), planned(['01-fsd', '02-type', '03-react-rules'])])
+  const [a, b, c] = json(next(dir)).dispatch
+  writeFileSync(a.resultPath, RESULT, 'utf8')
+  writeFileSync(b.resultPath, '여기는 JSON이 아니다', 'utf8')
+  const out = tasks(dir, 'collect', '--stage', 'module', '--rules', RULES, '--items', `${a.task}#1=ses_a,${b.task}#1=ses_b`, '--failed', `${c.task}#1=inactivity-timeout`)
+  assert.equal(out.status, 0, out.stderr)
+  const answer = json(out)
+  assert.deepEqual(answer.collected.map(one => [one.task, one.outcome]), [[a.task, 'accepted'], [b.task, 'rejected'], [c.task, 'recorded']])
+  // 거부된 항목과 응답 없는 실패는 다음 시도로 다시 나온다
+  assert.deepEqual(answer.next.dispatch.map(one => one.label).sort(), [`${b.task}#2`, `${c.task}#2`].sort())
+})
+
+test('collect는 결과 파일이 없으면 next를 부르지 않고 무엇이 빠졌는지 알린다 — 고쳐 다시 부르면 받은 항목은 지나간다', t => {
+  const dir = fresh(t)
+  plant(dir, [startEvent(), planned(['01-fsd', '02-type'])])
+  const [a, b] = json(next(dir)).dispatch
+  writeFileSync(a.resultPath, RESULT, 'utf8')
+  const items = `${a.task}#1=ses_a,${b.task}#1=ses_b`
+  const broken = tasks(dir, 'collect', '--stage', 'module', '--rules', RULES, '--items', items)
+  assert.equal(broken.status, 2)
+  const answer = json(broken)
+  assert.equal(answer.next, null)
+  assert.deepEqual(answer.collected.map(one => one.outcome), ['accepted', 'error'])
+  assert.match(answer.collected[1].message, /받은 결과 파일이 없다/)
+  writeFileSync(b.resultPath, RESULT, 'utf8')
+  const again = json(tasks(dir, 'collect', '--stage', 'module', '--rules', RULES, '--items', items))
+  assert.deepEqual(again.collected.map(one => one.outcome), ['duplicate', 'accepted'])
+  assert.equal(again.next.complete, true)
+  // 잘못 적은 항목은 아무것도 하기 전에 거부한다
+  assert.equal(tasks(dir, 'collect', '--stage', 'module', '--items', '01-fsd=ses_a').status, 2)
+  assert.equal(tasks(dir, 'collect', '--items', '01-fsd#1=ses_a').status, 2)
+})
+
+// PR #118 리뷰: collect는 다음 시도의 시작을 같은 호출에서 기록한다. 상한을 내리려면 그 collect에 --inflight를 줘야 한다 —
+// 뒤에 next --inflight 2를 따로 부르면 이미 기본 상한(4)으로 시작된 뒤다.
+test('collect에 준 --inflight가 같은 호출에서 내는 다음 시도에 적용된다', t => {
+  const dir = fresh(t)
+  plant(dir, [startEvent(), planned(['01-fsd', '02-type', '03-react-rules', '04-state', '05-structure', '06-jsx', '07-naming', '08-constants'])])
+  const first = json(next(dir)).dispatch
+  assert.equal(first.length, 4)
+  for (const claim of first) writeFileSync(claim.resultPath, RESULT, 'utf8')
+  const items = first.map(claim => `${claim.task}#${claim.attempt}=ses_${claim.task}`).join(',')
+  const answer = json(tasks(dir, 'collect', '--stage', 'module', '--rules', RULES, '--inflight', '2', '--items', items))
+  assert.equal(answer.next.dispatch.length, 2)
+  assert.equal(eventsOf(dir).filter(event => event.phase === 'module.start').length, 6)
+})
