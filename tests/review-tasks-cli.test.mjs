@@ -844,3 +844,17 @@ test('collect는 결과 파일이 없으면 next를 부르지 않고 무엇이 �
   assert.equal(tasks(dir, 'collect', '--stage', 'module', '--items', '01-fsd=ses_a').status, 2)
   assert.equal(tasks(dir, 'collect', '--items', '01-fsd#1=ses_a').status, 2)
 })
+
+// PR #118 리뷰: collect는 다음 시도의 시작을 같은 호출에서 기록한다. 상한을 내리려면 그 collect에 --inflight를 줘야 한다 —
+// 뒤에 next --inflight 2를 따로 부르면 이미 기본 상한(4)으로 시작된 뒤다.
+test('collect에 준 --inflight가 같은 호출에서 내는 다음 시도에 적용된다', t => {
+  const dir = fresh(t)
+  plant(dir, [startEvent(), planned(['01-fsd', '02-type', '03-react-rules', '04-state', '05-structure', '06-jsx', '07-naming', '08-constants'])])
+  const first = json(next(dir)).dispatch
+  assert.equal(first.length, 4)
+  for (const claim of first) writeFileSync(claim.resultPath, RESULT, 'utf8')
+  const items = first.map(claim => `${claim.task}#${claim.attempt}=ses_${claim.task}`).join(',')
+  const answer = json(tasks(dir, 'collect', '--stage', 'module', '--rules', RULES, '--inflight', '2', '--items', items))
+  assert.equal(answer.next.dispatch.length, 2)
+  assert.equal(eventsOf(dir).filter(event => event.phase === 'module.start').length, 6)
+})

@@ -40,7 +40,7 @@
 | `halted` | 더 띄우지 않는다. 받은 결과로 다음 단계로 간다 — 띄우지 못한 모듈은 스냅숏이 미검토 범위로 그린다 |
 | `held`에 `05` | 기존 구현 검색을 기다린다. 슬롯을 쓰지 않으므로 다른 모듈이 먼저 나간다. 남은 일이 `05`뿐이라고 하면 `review-reuse.mjs wait --dir … --run …`로 기다린 뒤 `next` — `review-tool.mjs --wait`는 lint · test까지 기다리므로 쓰지 않는다 |
 
-- 시간 초과 · inactivity timeout · queue expiry가 한 실행에서 두 건 이상 나오면 `next --inflight 2`로 상한을 내린다
+- 시간 초과 · inactivity timeout · queue expiry가 한 실행에서 두 건 이상 나오면 상한을 2로 내린다. **두 번째 건을 넘기는 그 `collect`부터 `--inflight 2`를 주고, 이후의 `collect` · `next`에도 계속 준다** — `collect`가 다음 시도의 시작을 같은 호출에서 기록하므로, 뒤에 `next --inflight 2`를 따로 부르면 이미 4개가 시작된 뒤다
 - 재시도는 모듈마다 한 번(응답 없는 실패), 교정은 한 번(형식 위반)이다. 대장이 낸다. 둘 다 실패한 모듈은 `FAILED_ORCHESTRATION`이고 받은 다른 모듈의 결과는 그대로 둔다
 - 죽은 세션을 `session_id`로 이어 가지 않는다. 대장이 낸 새 시도로 띄운다
 
