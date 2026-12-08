@@ -693,7 +693,7 @@ Read-only is enforced by tools, not by the prompt (`workflow-contract.md` C-6). 
 
 Skills resolve the rules directory in this order and use the first that exists:
 
-1. `${CLAUDE_PLUGIN_ROOT}/review-rules/` — installed as a plugin
+1. `${CLAUDE_PLUGIN_ROOT}/review-rules/` — installed as a plugin. On a host that does not set the variable (OpenCode), the plugin root is two levels above the skill's base directory; that is the same directory found another way, and it is still the first entry
 2. `./review-rules/` — vendored into the repository
 3. `~/.claude/review-rules/` — copied into the home configuration
 

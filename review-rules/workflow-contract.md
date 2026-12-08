@@ -12,7 +12,7 @@
 
 다음 순서로 존재하는 첫 번째 디렉터리를 `RULES_DIR`로 사용한다.
 
-1. `${CLAUDE_PLUGIN_ROOT}/review-rules/` — 플러그인으로 설치된 경우
+1. `${CLAUDE_PLUGIN_ROOT}/review-rules/` — 플러그인으로 설치된 경우. 이 변수를 주지 않는 호스트(OpenCode)에서는 스킬의 Base directory에서 두 단계 위가 플러그인 루트다 — 같은 디렉터리를 찾는 다른 방법이고, 순서는 그대로 첫 번째다
 2. `./review-rules/` — 저장소에 직접 포함된 경우
 3. `~/.claude/review-rules/` — 홈 디렉터리에 복사해 쓰는 경우
 
