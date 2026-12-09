@@ -605,6 +605,15 @@ The first full run on 2.29.2 (OpenCode on Windows) read everything: all 21 revie
 
 This is PATCH. No review was run with these changes.
 
+## Tools run one at a time without holding up reviewers (2.31.1)
+
+Two full runs on 2.31.0 (2026-12-09, OpenCode, michelo.studio) dispatched the first reviewer 1,567 and 631 seconds after the run started. The target repository's `AGENTS.md` says to run one local check at a time, because several together run the PC out of memory. The orchestrator followed it the only way it could: start one tool, wait for it, start the next. The waits were 203 + 91 + 989 seconds in one run and 137 + 74 + 26 in the other.
+
+- **`review-tool.mjs --detach --queue` keeps the order itself.** A queued call returns at once and starts its tool only after every tool launched earlier in the run has ended or disappeared. Launching records `tool.queued`; the real start records `tool.start` with the same `callId`, so a tool's duration does not include the time it waited. The tools step now hands out `--detach --queue` for lint, typecheck and test, and the flow counts `tool.queued` as launched, so the orchestrator goes straight to module review. `--wait` and the wait-before-render step treat a queued call like a running one.
+- **The tools step named package roots as `[object Object]`.** `scope.json` stores each package root as `{ root, files }` and the note joined the objects. It now prints the folder names.
+
+Not measured: no review was run with this change. The order is covered by a test that launches three queued tools and checks that each starts after the previous one ends. This is PATCH.
+
 ## What the first 2.30.0 run showed (2.31.0)
 
 One full run on 2.30.0 (2026-12-02, OpenCode, 22 modules, 24 verifier dispatches) was measured from the OpenCode session database, the same way as the 2026-11-30 baseline. The first orchestrator call fell from about 120K tokens to 58K. No step was skipped. The sum of context over all calls did not fall: 20.8M tokens over 137 calls, against 15.7M over 60 and 14.9M over 101. Per dispatched sub-agent it was 0.44M, against 0.58M and 0.41M. The fixed part shrank; the number of calls and what piles up between them did not. Four fixes follow from that run.

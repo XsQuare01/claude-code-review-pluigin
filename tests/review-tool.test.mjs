@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -398,4 +398,60 @@ test('--compares와 --tree는 함께 오고, 이 실행의 같은 이름 호출�
   assert.match(refused('--name', 'test', '--compares', second.callId, '--tree', 'base-tip'), /처음 실패한 호출/)
   // 거부된 호출은 기록에 아무것도 남기지 않는다
   assert.deepEqual(linesOf(ctx).map(line => line.phase), ['run.start', 'tool.start', 'tool.done', 'tool.start', 'tool.done'])
+})
+
+// 2026-12-09의 두 실행(michelo.studio)은 저장소 규칙이 로컬 검사를 한 번에 하나만 돌리라고 해서, 오케스트레이터가
+// 도구를 하나 띄우고 끝나기를 기다린 뒤 다음을 띄웠다 — 첫 리뷰어가 1,567초와 631초에 떴다. `--queue`는 그 차례를
+// 스크립트가 지킨다: 셋을 연달아 띄워도 하나씩 돈다.
+test('--detach --queue로 연달아 띄운 도구는 띄운 순서대로 하나씩 돌고, 걸린 시간에 기다린 시간이 섞이지 않는다', t => {
+  const ctx = setup(t)
+  const launch = (name, ms, code) => {
+    const out = tool(ctx, '--name', name, '--detach', '--queue', '--', process.execPath, '-e', `setTimeout(() => process.exit(${code}), ${ms})`)
+    assert.equal(out.status, 0, out.stderr)
+    return JSON.parse(out.stdout)
+  }
+  const started = Date.now()
+  const lint = launch('lint', 2500, 0)
+  const typecheck = launch('typecheck', 1500, 1)
+  const unit = launch('test', 500, 0)
+  assert.ok(Date.now() - started < 20000, '띄우는 호출은 도구를 기다리지 않는다')
+  assert.equal(lint.queued, true)
+  // 띄운 직후에는 셋 다 `tool.queued`가 있다 — 흐름은 이것으로 "띄웠다"를 안다
+  assert.deepEqual(linesOf(ctx).filter(line => line.phase === 'tool.queued').map(line => line.name), ['lint', 'typecheck', 'test'])
+
+  const waited = tool(ctx, '--wait', '--timeout', '120')
+  assert.equal(waited.status, 0, waited.stderr)
+  const outcome = JSON.parse(waited.stdout)
+  assert.deepEqual(outcome.done.map(one => [one.name, one.exit]), [['lint', 0], ['typecheck', 1], ['test', 0]])
+  assert.deepEqual(outcome.lost, [])
+
+  const lines = linesOf(ctx).filter(line => line.phase === 'tool.start' || line.phase === 'tool.done')
+  assert.deepEqual(lines.map(line => [line.phase, line.callId]), [
+    ['tool.start', lint.callId], ['tool.done', lint.callId],
+    ['tool.start', typecheck.callId], ['tool.done', typecheck.callId],
+    ['tool.start', unit.callId], ['tool.done', unit.callId],
+  ], '앞 도구가 끝난 뒤에 다음 도구가 시작한다')
+  assert.ok(lines.filter(line => line.phase === 'tool.start').every(line => line.queued === true && line.detached === true))
+  // 마지막 도구는 앞의 둘(약 4초)을 기다렸지만 제 걸린 시간은 제가 돈 시간이다
+  assert.ok(outcome.done[2].durationSec < 3, `test durationSec ${outcome.done[2].durationSec}`)
+})
+
+test('--queue는 --detach와 함께만 받고, 차례를 기다리는 도구도 --wait가 기다린다', t => {
+  const ctx = setup(t)
+  const alone = tool(ctx, '--name', 'lint', '--queue', '--', process.execPath, '-e', '0')
+  assert.equal(alone.status, 2)
+  assert.match(alone.stderr, /--queue는 --detach와 함께 준다/)
+  const withWait = tool(ctx, '--wait', '--queue')
+  assert.equal(withWait.status, 2)
+
+  // 앞 도구가 끝을 남기지 못하고 사라졌으면 그 뒤 도구는 기다리지 않고 시작한다
+  const sidecar = join(ctx.dir, '.timing', `${RUN}.jsonl`)
+  const seq = linesOf(ctx).length + 1
+  appendFileSync(sidecar, `${JSON.stringify({ at: new Date(Date.now() - 120000).toISOString(), seq, phase: 'tool.start', name: 'lint', callId: 'deadbeef', detached: true })}\n`)
+  const next = tool(ctx, '--name', 'typecheck', '--detach', '--queue', '--', process.execPath, '-e', 'process.exit(0)')
+  assert.equal(next.status, 0, next.stderr)
+  const waited = tool(ctx, '--wait', '--timeout', '60')
+  const outcome = JSON.parse(waited.stdout)
+  assert.deepEqual(outcome.done.map(one => one.name), ['typecheck'])
+  assert.deepEqual(outcome.lost.map(one => one.callId), ['deadbeef'])
 })

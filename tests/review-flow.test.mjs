@@ -27,7 +27,7 @@ const tools = () => ['lint', 'typecheck', 'test'].map(name => ev('tool.start', {
 const toolsDone = () => ['lint', 'typecheck', 'test'].map(name => ev('tool.done', { name, callId: `c-${name}` }))
 const ALL_PARTS_OK = { plan: { ok: true }, findings: { ok: true }, synthesis: { ok: true }, timeline: { ok: true } }
 /** 기록의 도구 호출을 모두 받았다는 `--wait --out` 결과 */
-const collectedAll = events => ({ done: (events ?? []).filter(event => event?.phase === 'tool.start').map(event => ({ callId: event.callId ?? event.name })), lost: [], running: [] })
+const collectedAll = events => ({ done: (events ?? []).filter(event => event?.phase === 'tool.start' || event?.phase === 'tool.queued').map(event => ({ callId: event.callId ?? event.name })), lost: [], running: [] })
 const decide = (events, { ledger = {}, intent = true, verifyTargets = null, parts = null, collected = true, scope = { packageRoots: ['apps/frontend'] } } = {}) => decideStep({
   dir: '/r', run: 'code-review-full-x-2026-11-30', events, segmentIndex: events ? segmentOf(events)?.index ?? 0 : 0, verifyTargets, parts,
   toolResults: collected ? collectedAll(events) : null,
@@ -94,6 +94,9 @@ test('기록이 없으면 preflight, 의도 파일이 없으면 의도 수집, �
   const objects = decide([start()], { scope: { packageRoots: [{ root: 'apps/frontend', files: 3 }, { root: 'apps/admin', files: 1 }] } })
   assert.match(objects.do[0].note, /패키지 루트\(apps\/frontend, apps\/admin\)/)
   assert.doesNotMatch(JSON.stringify(objects.do), /object Object/)
+  assert.ok(objects.do[0].argv.includes('--queue'), '도구는 차례로 돌도록 --queue로 띄운다')
+  // 차례를 기다리는 도구(tool.queued)도 띄운 것이다 — 시작하기를 기다리지 않고 다음 단계로 간다
+  assert.equal(decide([start(), ...['lint', 'typecheck', 'test'].map(name => ev('tool.queued', { name, callId: `q-${name}` }))]).step, 'plan-modules')
   const partial = decide([start(), ev('tool.start', { name: 'lint' }), ev('tool.skipped', { name: 'test', reasonCode: 'no-script' })])
   assert.deepEqual(partial.missing, ['typecheck'])
   assert.equal(decide([start(), ...tools()]).step, 'plan-modules')

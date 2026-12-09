@@ -103,7 +103,7 @@ export function decideStep(ctx) {
   }
   done.push('intent')
 
-  const toolSeen = name => events.some(event => (event?.phase === 'tool.start' || event?.phase === 'tool.skipped') && event.name === name)
+  const toolSeen = name => events.some(event => (event?.phase === 'tool.start' || event?.phase === 'tool.queued' || event?.phase === 'tool.skipped') && event.name === name)
   const missingTools = TOOL_NAMES.filter(name => !toolSeen(name))
   if (missingTools.length) {
     // scope.json의 packageRoots는 `{ root, files }`다 — 안내문에는 폴더 이름만 쓴다(2.31.0까지 `[object Object]`로 나갔다).
@@ -114,13 +114,13 @@ export function decideStep(ctx) {
       packageRoots: roots,
       do: [
         ...missingTools.map(name => shell(
-          [...node('review-tool.mjs', ...base, '--name', name, '--shell', '--detach', '--'), `<패키지 루트의 ${name} 명령>`],
+          [...node('review-tool.mjs', ...base, '--name', name, '--shell', '--detach', '--queue', '--'), `<패키지 루트의 ${name} 명령>`],
           `패키지 루트(${rootNames})의 package.json에 ${name} 스크립트가 있으면 수정 옵션 없이 그 명령을 준다`)),
         ...missingTools.map(name => shell(
           node('review-timeline.mjs', ...base, '--phase', 'tool.skipped', '--set', `name=${name}`, '--set', 'reasonCode=<user-request|no-script|deps-missing|no-package-root>', '--set', 'reason=<확인한 내용>'),
           `${name}을 돌리지 않을 때만 — 이유는 닫힌 목록에서 고른다. 시간이 걸린다는 것은 이유가 아니다`)),
       ],
-      then: '--detach로 띄우고 바로 review-flow.mjs next — 끝나기를 기다리지 않는다',
+      then: '--detach --queue로 연달아 띄우고 바로 review-flow.mjs next — 끝나기를 기다리지 않는다. 한 번에 하나씩 도는 차례는 스크립트가 지킨다',
     })
   }
   done.push('tools')
@@ -403,9 +403,9 @@ export function failedToolsNotCompared(events, toolResults) {
 export function toolCallsNotCollected(events, toolResults) {
   const collected = new Set([...(toolResults?.done ?? []), ...(toolResults?.lost ?? [])].map(call => call?.callId).filter(Boolean))
   return events
-    .filter(event => event?.phase === 'tool.start' && event.name !== 'reuse-search')
-    .filter(event => !collected.has(event.callId ?? event.name))
+    .filter(event => (event?.phase === 'tool.start' || event?.phase === 'tool.queued') && event.name !== 'reuse-search')
     .map(event => event.callId ?? event.name)
+    .filter((id, at, all) => all.indexOf(id) === at && !collected.has(id))
 }
 
 /** 시작했는데 끝이 없는 도구(기존 구현 검색은 도구가 아니므로 뺀다). */
@@ -413,7 +413,7 @@ export function toolsRunning(events) {
   const open = new Map()
   for (const event of events) {
     if (event?.name === 'reuse-search') continue
-    if (event?.phase === 'tool.start') open.set(event.callId ?? event.name, event.name)
+    if (event?.phase === 'tool.start' || event?.phase === 'tool.queued') open.set(event.callId ?? event.name, event.name)
     if (event?.phase === 'tool.done') open.delete(event.callId ?? event.name)
   }
   return [...new Set(open.values())]
