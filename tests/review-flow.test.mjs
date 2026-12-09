@@ -27,11 +27,11 @@ const tools = () => ['lint', 'typecheck', 'test'].map(name => ev('tool.start', {
 const toolsDone = () => ['lint', 'typecheck', 'test'].map(name => ev('tool.done', { name, callId: `c-${name}` }))
 const ALL_PARTS_OK = { plan: { ok: true }, findings: { ok: true }, synthesis: { ok: true }, timeline: { ok: true } }
 /** 기록의 도구 호출을 모두 받았다는 `--wait --out` 결과 */
-const collectedAll = events => ({ done: (events ?? []).filter(event => event?.phase === 'tool.start').map(event => ({ callId: event.callId ?? event.name })), lost: [], running: [] })
-const decide = (events, { ledger = {}, intent = true, verifyTargets = null, parts = null, collected = true } = {}) => decideStep({
+const collectedAll = events => ({ done: (events ?? []).filter(event => event?.phase === 'tool.start' || event?.phase === 'tool.queued').map(event => ({ callId: event.callId ?? event.name })), lost: [], running: [] })
+const decide = (events, { ledger = {}, intent = true, verifyTargets = null, parts = null, collected = true, scope = { packageRoots: ['apps/frontend'] } } = {}) => decideStep({
   dir: '/r', run: 'code-review-full-x-2026-11-30', events, segmentIndex: events ? segmentOf(events)?.index ?? 0 : 0, verifyTargets, parts,
   toolResults: collected ? collectedAll(events) : null,
-  files: { intent }, scope: { packageRoots: ['apps/frontend'] },
+  files: { intent }, scope,
   ledger: { perTaskNotification: false, halted: null, ...ledger },
 })
 
@@ -90,6 +90,13 @@ test('기록이 없으면 preflight, 의도 파일이 없으면 의도 수집, �
   assert.equal(first.step, 'tools')
   assert.deepEqual(first.missing, ['lint', 'typecheck', 'test'])
   assert.deepEqual(first.packageRoots, ['apps/frontend'])
+  // scope.json의 packageRoots는 { root, files }다 — 안내문에 폴더 이름이 나가야 한다(2.31.0은 [object Object]였다)
+  const objects = decide([start()], { scope: { packageRoots: [{ root: 'apps/frontend', files: 3 }, { root: 'apps/admin', files: 1 }] } })
+  assert.match(objects.do[0].note, /패키지 루트\(apps\/frontend, apps\/admin\)/)
+  assert.doesNotMatch(JSON.stringify(objects.do), /object Object/)
+  assert.ok(objects.do[0].argv.includes('--queue'), '도구는 차례로 돌도록 --queue로 띄운다')
+  // 차례를 기다리는 도구(tool.queued)도 띄운 것이다 — 시작하기를 기다리지 않고 다음 단계로 간다
+  assert.equal(decide([start(), ...['lint', 'typecheck', 'test'].map(name => ev('tool.queued', { name, callId: `q-${name}` }))]).step, 'plan-modules')
   const partial = decide([start(), ev('tool.start', { name: 'lint' }), ev('tool.skipped', { name: 'test', reasonCode: 'no-script' })])
   assert.deepEqual(partial.missing, ['typecheck'])
   assert.equal(decide([start(), ...tools()]).step, 'plan-modules')
@@ -487,4 +494,31 @@ test('SKILL은 계약 문서를 읽으라고 하지 않는다', () => {
   const skill = readFileSync(FULL_SKILL_FILE, 'utf8')
   assert.match(skill, /오케스트레이터는 이 문서를 읽지 않는다/)
   assert.doesNotMatch(skill, /workflow-contract\.md`\*\* 를 따른다/)
+})
+
+// PR #119 리뷰: 사라진 호출을 다시 돌리면 새 callId가 붙는다. 원래 callId의 끝만 기다리면 다시 돌려 성공해도 tools-wait가
+// 끝나지 않았다. 반대로 다시 돌리지 않았으면 그 도구의 결과 없이 넘어가면 안 된다.
+test('사라진 도구는 다시 돌리거나 돌리지 않는 이유를 남겨야 넘어가고, 다시 돌렸으면 원래 호출을 기다리지 않는다', () => {
+  const command = 'npm --prefix apps/frontend run test'
+  const queued = ev('tool.queued', { name: 'test', callId: 'q-test', command })
+  const at = (calls, toolResults) => {
+    const events = [...untilTools(), ...passing().flat(), ...calls.flat()]
+    return decideStep({ dir: '/r', run: 'code-review-full-x-2026-11-30', events, segmentIndex: 0, verifyTargets: 0, files: { intent: true }, scope: null,
+      ledger: { perTaskNotification: false, halted: null, module: { complete: true } }, toolResults })
+  }
+  const collected = extra => ({ done: [{ callId: 'c-lint' }, { callId: 'c-type' }, ...extra], lost: [{ name: 'test', callId: 'q-test', reason: '사라졌다' }], running: [] })
+  const lost = at([queued], collected([]))
+  assert.equal(lost.step, 'tools-wait')
+  assert.deepEqual(lost.lost.map(one => [one.name, one.callId, one.command]), [['test', 'q-test', command]])
+  assert.equal(lost.running, undefined, '사라진 호출은 도는 것으로 세지 않는다')
+  assert.ok(lost.do[0].argv.includes(command) && !lost.do[0].argv.includes('--detach'))
+
+  const rerun = at([queued, ran('test', 'c-test2', 0, { command })], collected([{ callId: 'c-test2', exit: 0 }]))
+  assert.notEqual(rerun.step, 'tools-wait', JSON.stringify(rerun))
+  // 다른 패키지의 test를 돌린 것은 대신한 것이 아니다
+  const other = at([queued, ran('test', 'c-other', 0, { command: 'npm --prefix apps/admin run test' })], collected([{ callId: 'c-other', exit: 0 }]))
+  assert.equal(other.step, 'tools-wait')
+  assert.deepEqual(other.lost.map(one => one.callId), ['q-test'])
+  const skipped = at([queued, ev('tool.skipped', { name: 'test', reasonCode: 'deps-missing' })], collected([]))
+  assert.notEqual(skipped.step, 'tools-wait')
 })

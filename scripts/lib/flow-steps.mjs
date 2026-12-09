@@ -60,7 +60,7 @@ const lastIndex = (events, predicate) => {
  * @param {number} ctx.segmentIndex     지금 구간이 시작하는 줄(`run.resume` 뒤면 그 줄)
  * @param {{ intent: boolean, evidence?: boolean, rechecks?: boolean }} ctx.files  사이드카 파일이 있는지
  * @param {{ module?: { complete: boolean }, verify?: { complete: boolean }, halted?: object|null, perTaskNotification?: boolean } | null} ctx.ledger
- * @param {{ packageRoots?: string[] } | null} ctx.scope
+ * @param {{ packageRoots?: Array<{ root: string, files: number }> } | null} ctx.scope
  * @param {number|null} [ctx.verifyTargets]  routed 출력의 `counts.verify`(없으면 null)
  * @param {{ done?: object[], lost?: object[], running?: object[] }|null} [ctx.toolResults]  `review-tool.mjs --wait --out`이 쓴 결과(없으면 null)
  * @param {Record<string, { ok: boolean, problem?: string }>|null} [ctx.parts]  리포트 조각마다 이 구간의 것으로 맞는지
@@ -103,22 +103,24 @@ export function decideStep(ctx) {
   }
   done.push('intent')
 
-  const toolSeen = name => events.some(event => (event?.phase === 'tool.start' || event?.phase === 'tool.skipped') && event.name === name)
+  const toolSeen = name => events.some(event => (event?.phase === 'tool.start' || event?.phase === 'tool.queued' || event?.phase === 'tool.skipped') && event.name === name)
   const missingTools = TOOL_NAMES.filter(name => !toolSeen(name))
   if (missingTools.length) {
-    const roots = ctx.scope?.packageRoots?.length ? ctx.scope.packageRoots : ['.']
+    // scope.json의 packageRoots는 `{ root, files }`다 — 안내문에는 폴더 이름만 쓴다(2.31.0까지 `[object Object]`로 나갔다).
+    const roots = ctx.scope?.packageRoots?.length ? ctx.scope.packageRoots : [{ root: '.' }]
+    const rootNames = roots.map(entry => (typeof entry === 'string' ? entry : entry?.root)).filter(Boolean).join(', ')
     return result('tools', {
       missing: missingTools,
       packageRoots: roots,
       do: [
         ...missingTools.map(name => shell(
-          [...node('review-tool.mjs', ...base, '--name', name, '--shell', '--detach', '--'), `<패키지 루트의 ${name} 명령>`],
-          `패키지 루트(${roots.join(', ')})의 package.json에 ${name} 스크립트가 있으면 수정 옵션 없이 그 명령을 준다`)),
+          [...node('review-tool.mjs', ...base, '--name', name, '--shell', '--detach', '--queue', '--'), `<패키지 루트의 ${name} 명령>`],
+          `패키지 루트(${rootNames})의 package.json에 ${name} 스크립트가 있으면 수정 옵션 없이 그 명령을 준다`)),
         ...missingTools.map(name => shell(
           node('review-timeline.mjs', ...base, '--phase', 'tool.skipped', '--set', `name=${name}`, '--set', 'reasonCode=<user-request|no-script|deps-missing|no-package-root>', '--set', 'reason=<확인한 내용>'),
           `${name}을 돌리지 않을 때만 — 이유는 닫힌 목록에서 고른다. 시간이 걸린다는 것은 이유가 아니다`)),
       ],
-      then: '--detach로 띄우고 바로 review-flow.mjs next — 끝나기를 기다리지 않는다',
+      then: '--detach --queue로 연달아 띄우고 바로 review-flow.mjs next — 끝나기를 기다리지 않는다. 한 번에 하나씩 도는 차례는 스크립트가 지킨다',
     })
   }
   done.push('tools')
@@ -242,13 +244,29 @@ export function decideStep(ctx) {
   // 도구가 끝난 것과 그 결과를 받아 읽은 것은 다르다. 일찍 끝난 도구도 이 단계를 거쳐야 결과 읽기 지시(실패 분류 ·
   // baseline 비교 · 복구 안내)가 실린다(PR #117 리뷰). 받았는지는 `--wait --out`이 쓴 파일이 지금 기록의 도구 호출을
   // 모두 담는지로 본다 — 그 뒤에 도구를 다시 돌렸으면 다시 받는다.
-  const running = toolsRunning(events)
+  const running = toolsRunning(events, ctx.toolResults)
   const uncollected = toolCallsNotCollected(events, ctx.toolResults)
+  const waitAndCollect = shell(node('review-tool.mjs', ...base, '--wait', '--out', join(dir, '.timing', `${run}.tools.json`)), '출력의 done · lost로 instructions대로 결과를 읽는다')
   if (running.length || uncollected.length) {
     return result('tools-wait', {
       running,
       ...(uncollected.length ? { uncollected } : {}),
-      do: [shell(node('review-tool.mjs', ...base, '--wait', '--out', join(dir, '.timing', `${run}.tools.json`)), '출력의 done · lost로 instructions대로 결과를 읽는다')],
+      do: [waitAndCollect],
+      then: 'review-flow.mjs next',
+    })
+  }
+  // 끝을 남기지 못하고 사라졌거나 띄우지 못한 도구는 돌지 않은 것이다. 다시 돌린 호출이나 돌리지 않는 이유가 있어야
+  // 다음으로 간다 — 없으면 그 도구의 결과 없이 리포트가 나간다.
+  const lost = lostToolsNotRerun(events, ctx.toolResults)
+  if (lost.length) {
+    return result('tools-wait', {
+      lost,
+      do: [
+        ...lost.map(one => shell(
+          [...node('review-tool.mjs', ...base, '--name', one.name, '--shell', '--'), one.command ?? `<패키지 루트의 ${one.name} 명령>`],
+          `${one.name}(${one.callId})은 돌지 않았다 — 같은 명령을 --detach 없이 다시 돌린다`)),
+        waitAndCollect,
+      ],
       then: 'review-flow.mjs next',
     })
   }
@@ -401,18 +419,54 @@ export function failedToolsNotCompared(events, toolResults) {
 export function toolCallsNotCollected(events, toolResults) {
   const collected = new Set([...(toolResults?.done ?? []), ...(toolResults?.lost ?? [])].map(call => call?.callId).filter(Boolean))
   return events
-    .filter(event => event?.phase === 'tool.start' && event.name !== 'reuse-search')
-    .filter(event => !collected.has(event.callId ?? event.name))
+    .filter(event => (event?.phase === 'tool.start' || event?.phase === 'tool.queued') && event.name !== 'reuse-search')
     .map(event => event.callId ?? event.name)
+    .filter((id, at, all) => all.indexOf(id) === at && !collected.has(id))
 }
 
-/** 시작했는데 끝이 없는 도구(기존 구현 검색은 도구가 아니므로 뺀다). */
-export function toolsRunning(events) {
+/**
+ * 돌지 않은 호출(`callId`)을 대신한 것 — 그 뒤에 같은 이름(양쪽에 명령이 있으면 같은 명령)으로 띄운 다른 호출의 `callId`,
+ * 또는 그 뒤에 그 도구를 돌리지 않기로 한 기록(`tool.skipped`)이면 `'skipped'`. 없으면 null.
+ */
+export function replacementOf(events, callId) {
+  const at = events.findIndex(event => (event?.phase === 'tool.start' || event?.phase === 'tool.queued') && event.callId === callId)
+  if (at === -1) return null
+  const original = events[at]
+  for (const event of events.slice(at + 1)) {
+    if (event?.name !== original.name) continue
+    if (event.phase === 'tool.skipped') return 'skipped'
+    if ((event.phase !== 'tool.start' && event.phase !== 'tool.queued') || typeof event.callId !== 'string' || event.callId === callId) continue
+    if (event.compares !== original.compares) continue
+    if (original.command !== undefined && event.command !== undefined && event.command !== original.command) continue
+    return event.callId
+  }
+  return null
+}
+
+/** `--wait`가 `lost`로 낸 호출 가운데 다시 돌리지도, 돌리지 않는 이유를 남기지도 않은 것. */
+export function lostToolsNotRerun(events, toolResults) {
+  return (toolResults?.lost ?? [])
+    .filter(call => typeof call?.callId === 'string' && call.name !== 'reuse-search' && replacementOf(events, call.callId) === null)
+    .map(call => {
+      const command = events.find(event => event?.callId === call.callId && typeof event.command === 'string')?.command
+      return { name: call.name, callId: call.callId, ...(command ? { command } : {}), ...(call.reason ? { reason: call.reason } : {}) }
+    })
+}
+
+/**
+ * 시작했는데 끝이 없는 도구(기존 구현 검색은 도구가 아니므로 뺀다).
+ *
+ * `--wait`가 사라졌다고 판정한 호출(`toolResults.lost`)은 도는 것으로 세지 않는다. 그 호출의 끝은 오지 않고, 다시 돌린
+ * 호출에는 새 `callId`가 붙는다 — 같은 `callId`의 끝만 기다리면 다시 돌려 성공해도 이 단계가 끝나지 않는다(PR #119 리뷰).
+ */
+export function toolsRunning(events, toolResults = null) {
+  const gone = new Set((toolResults?.lost ?? []).map(call => call?.callId).filter(Boolean))
   const open = new Map()
   for (const event of events) {
     if (event?.name === 'reuse-search') continue
-    if (event?.phase === 'tool.start') open.set(event.callId ?? event.name, event.name)
+    if (event?.phase === 'tool.start' || event?.phase === 'tool.queued') open.set(event.callId ?? event.name, event.name)
     if (event?.phase === 'tool.done') open.delete(event.callId ?? event.name)
   }
+  for (const id of gone) open.delete(id)
   return [...new Set(open.values())]
 }

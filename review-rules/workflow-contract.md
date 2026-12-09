@@ -206,6 +206,20 @@ SDK 드리프트로 원래부터 그만큼 실패하고 있었고, 그 브랜치
   띄운 프로세스는 부른 셸의 출력 통로를 물려받지 않아야 한다. 통로를 쥐고 있으면 그 통로가 닫히기를 기다리는
   호스트가 결국 도구가 끝날 때까지 돌아오지 못한다 — 2026-11-25 실행(Windows)은 `--detach`로 띄운 셸 호출 하나가
   24분을 쥐어, 그동안 리뷰어를 하나도 띄우지 못했다. Windows에서는 `Start-Process`로 띄워 핸들을 물려주지 않는다
+- 기본 도구 셋은 `--detach --queue`로 띄운다. `--queue`로 띄운 도구는 이 실행에서 앞서 띄운 도구가 끝난 뒤에 시작하므로
+  한 번에 하나씩 돈다. 띄울 때 `tool.queued`를, 실제로 시작할 때 같은 `callId`로 `tool.start`를 남긴다 — 걸린 시간에
+  차례를 기다린 시간이 섞이지 않는다. 오케스트레이터는 도구가 끝나기를 기다렸다가 다음 도구를 띄우지 않는다 —
+  2026-12-09의 두 실행은 대상 저장소 규칙(로컬 검사는 한 번에 하나)을 지키려고 그렇게 해서 첫 리뷰어를 1,567초와
+  631초에 띄웠다
+  - 띄웠다는 줄(`tool.queued` · `--detach`의 `tool.start`)을 남기지 못하면 띄우지 않고 실패로 돌아간다. 이 줄이 차례와
+    `--wait`가 기다릴 호출을 정한다
+  - 앞 호출이 살아 있는지는 시각이 아니라 pid로 본다 — 띄운 쪽이 `.timing/<run>.tool.<name>.<callId>.pid`에 띄운
+    프로세스의 pid를 적는다. 시작하기 직전에는 도는 차례(`.timing/<run>.tool.slot`)를 잡는다. 한 번에 한 호출만 가진다
+  - `treeSha`는 차례를 기다린 뒤, 시작하기 직전에 읽는다
+  - 띄우지 못한 호출은 `tool.done`에 `launched: false`를 남긴다. 돌지 않은 호출이다 — `--wait`는 `lost`로 내고,
+    `--check`는 시작 없는 끝으로 짚지 않는다
+- `--wait`가 `lost`로 낸 호출은 같은 이름 · 같은 명령으로 다시 돌리거나 `tool.skipped`를 남겨야 흐름이 다음으로 간다.
+  다시 돌린 호출에는 새 `callId`가 붙으므로, 원래 `callId`의 끝은 기다리지 않는다
 
 ### 실패한 자리를 먼저 가른다
 
@@ -1513,10 +1527,11 @@ UTF-16 파일도 읽는다 — PowerShell 5.1의 `Set-Content -Encoding UTF8`은
 | `reuse.planned` | **첫 디스패치 전** 기존 구현 검색을 예정할 때 — `review-reuse.mjs register`가 남긴다(C-6C) | `searchId`, `scopeSha256`, `plan`(계획 파일 경로) · `runId`, `head`, `baseHead` · (기다릴 상한을 바꿨으면) `waitSec` |
 | `reuse.start` | 검색 스크립트 시작 직후, 계획 검사 전 — `review-reuse.mjs search`가 **직접** 남긴다 | `searchId`, `plan` · (읽을 수 있으면) `planSha256` |
 | `reuse.done` | 검색을 마쳤거나 처리할 수 있는 오류로 멈춘 직후 — 검색 스크립트가 **직접** 남긴다. 오케스트레이터가 지어 남기지 않는다 | `searchId`, `status`(`complete`/`partial`/`failed`/`not-applicable`), `targets`(중첩 — 상태별 대상 수) · `reason` · `out`, `outSha256`, `planSha256`, `durationSec` |
-| `tool.start` | **도구 하나를 돌리기 직전** — `review-tool.mjs`가 남긴다 | `name`, `callId`(`review-tool.mjs`, 로그 이름) · `command`(돌린 명령) · (비교 호출이면, C-6) `compares`(실패한 호출의 `callId`)·`tree`(`merge-base`/`merged`/`base-tip`) · (`--detach`로 띄웠으면) `detached` · (재시도면) `attempt` · 재현 명령이면 `candidateId`·`evidenceId`(C-11, `review-evidence.mjs`가 쓴다) |
+| `tool.start` | **도구 하나를 돌리기 직전** — `review-tool.mjs`가 남긴다 | `name`, `callId`(`review-tool.mjs`, 로그 이름) · `command`(돌린 명령) · (비교 호출이면, C-6) `compares`(실패한 호출의 `callId`)·`tree`(`merge-base`/`merged`/`base-tip`) · (`--detach`로 띄웠으면) `detached` · (차례를 기다렸다 시작했으면) `queued` · (재시도면) `attempt` · 재현 명령이면 `candidateId`·`evidenceId`(C-11, `review-evidence.mjs`가 쓴다) |
+| `tool.queued` | 도구를 `--detach --queue`로 띄운 직후 — `review-tool.mjs`가 남긴다. 앞서 띄운 도구가 끝나면 같은 `callId`로 `tool.start`가 온다 | `name`, `callId` · `command` · (비교 호출이면) `compares`·`tree` · (재시도면) `attempt` |
 | `tool.skipped` | 도구를 돌리지 않기로 정했을 때 — 오케스트레이터가 남긴다(C-6) | `name`, `reasonCode`(`user-request`/`no-script`/`deps-missing`/`no-package-root`) · `reason`(확인한 내용) |
 | `tool.uncompared` | 실패한 도구를 다른 트리와 비교하지 않기로 정했을 때 — 오케스트레이터가 남긴다(C-6) | `name`, `callId`(실패한 호출), `reasonCode`(`untracked-only`/`prep-stage`/`rerun-passed`/`no-comparison-tree`/`user-request`), `reason`(시도한 작업과 본 오류) |
-| `tool.done` | lint/typecheck/test를 돌린 직후 — `review-tool.mjs`가 남긴다 | `name`, `exit`(시간 상한으로 끊었으면 `null`), `treeSha`, `callId` · (비교 호출이면) `compares`·`tree` · (실패했으면, C-6) `failureFiles`(중첩 — `inChange`·`outsideChange`·`untracked`, 변경 목록이 없으면 `tracked`·`untracked`, 자리를 정하지 못한 파일이 있으면 `unlocated`) · `failedNow`, `failedBaseline`(재지 못했으면 `null`) · `failing`(중첩, `--data-file`) · (재시도면) `attempt` · 재현 명령이면 `candidateId`·`evidenceId` |
+| `tool.done` | lint/typecheck/test를 돌린 직후 — `review-tool.mjs`가 남긴다 | `name`, `exit`(시간 상한으로 끊었으면 `null`), `treeSha`, `callId` · (띄우지 못했으면) `launched: false` · (비교 호출이면) `compares`·`tree` · (실패했으면, C-6) `failureFiles`(중첩 — `inChange`·`outsideChange`·`untracked`, 변경 목록이 없으면 `tracked`·`untracked`, 자리를 정하지 못한 파일이 있으면 `unlocated`) · `failedNow`, `failedBaseline`(재지 못했으면 `null`) · `failing`(중첩, `--data-file`) · (재시도면) `attempt` · 재현 명령이면 `candidateId`·`evidenceId` |
 | `crossverify.start` / `.end` | 교차검증 패스 — 시작은 `prepare-verification.mjs`가 검증 작업을 만든 직후, 끝은 `tally-verdicts.mjs`가 **직접 남긴다** | `targets`, `round`(이 교차검증 라운드의 이름 — C-12) / `upheld`, `rejected`, `needsContext`, `noVerdict`, `countsFrom`, (있으면) `malformedTasksCorrected`·`tokensIn`·`tokensOut` |
 | `synthesis.start` / `.end` | synthesis 패스 | `findings` / `clusters`, (있으면) `tokensIn`·`tokensOut` |
 | `render.start` | **문서를 쓰기 직전** | `findings`(중복 제거 후 — routed 출력의 `counts.total`. 그 파일이 있으면 스크립트가 세고, 넘긴 값이 다르면 알린다. 셀 재료도 넘긴 값도 없으면 거부한다 — 렌더 뒤에는 이 줄을 다시 남길 수 없다) |

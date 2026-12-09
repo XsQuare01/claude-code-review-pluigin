@@ -188,14 +188,17 @@ const PHASES = new Map([
   ['script.done', { required: ['ran'], structured: ['counts'], allowed: [] }],
   // `callId`는 `review-tool.mjs`가 호출마다 시작·끝 양쪽에 적는다 — 그 호출의 로그 이름이고, 짝을 맞추는 값이다.
   // `detached`: 띄워 두고 돌아온 도구(review-tool --detach) — 끝은 띄운 프로세스가 남긴다.
-  ['tool.start', { required: ['name'], structured: [], allowed: ['attempt', 'callId', 'candidateId', 'evidenceId', 'detached', 'command', 'compares', 'tree'] }],
+  // `queued`: 차례를 기다렸다가 시작한 도구(review-tool --detach --queue) — 띄운 시각은 같은 `callId`의 `tool.queued`에 있다.
+  ['tool.start', { required: ['name'], structured: [], allowed: ['attempt', 'callId', 'candidateId', 'evidenceId', 'detached', 'queued', 'command', 'compares', 'tree'] }],
+  // 띄웠지만 앞서 띄운 도구가 끝나기를 기다리는 도구. 실제로 시작하면 같은 `callId`로 `tool.start`가 온다.
+  ['tool.queued', { required: ['name', 'callId'], structured: [], allowed: ['attempt', 'command', 'compares', 'tree'] }],
   // `failureFiles`: 실패한 자리가 이 변경의 파일·바꾸지 않은 파일·추적하지 않는 파일·자리를 정하지 못한 파일에 몇 개씩인지(C-6).
   // 돌리지 않은 도구와 그 이유(C-6). `reasonCode`는 닫힌 목록(`TOOL_SKIP_REASONS`), `reason`은 확인한 내용이다.
   ['tool.skipped', { required: ['name', 'reasonCode'], structured: [], allowed: ['reason'] }],
   // 실패한 도구를 다른 트리와 비교하지 않은 이유(C-6). `reasonCode`는 닫힌 목록(`TOOL_UNCOMPARED_REASONS`)이다.
   // 흐름(review-flow)은 실패한 도구마다 비교 실행이나 이 줄이 있어야 렌더로 간다.
   ['tool.uncompared', { required: ['name', 'callId', 'reasonCode', 'reason'], structured: [], allowed: [] }],
-  ['tool.done', { required: ['name', 'exit', 'treeSha'], structured: ['failing', 'failureFiles'], allowed: ['failedNow', 'failedBaseline', 'attempt', 'callId', 'candidateId', 'evidenceId', 'compares', 'tree'] }],
+  ['tool.done', { required: ['name', 'exit', 'treeSha'], structured: ['failing', 'failureFiles'], allowed: ['failedNow', 'failedBaseline', 'attempt', 'callId', 'candidateId', 'evidenceId', 'compares', 'tree', 'launched'] }],
   ['crossverify.start', { required: ['targets'], structured: [], allowed: ['round'] }],
   ['crossverify.end', { required: ['upheld', 'rejected'], structured: [], allowed: ['needsContext', 'noVerdict', 'malformedTasksCorrected', 'countsFrom'] }],
   ['synthesis.start', { required: [], structured: [], allowed: ['findings'] }],
@@ -505,6 +508,9 @@ const toolRuns = events => {
     const queue = open.get(name) ?? []
     const byCall = event.callId === undefined ? -1 : queue.findIndex(start => start.callId === event.callId)
     const byAttempt = event.attempt === undefined ? -1 : queue.findIndex(start => start.attempt === event.attempt)
+    // 띄우지 못한 호출(review-tool --detach --queue, `launched: false`)은 돌지 않았다 — 시작이 없는 것이 맞고, 잰 구간도 없다.
+    // 같은 이름의 다른 열린 시작을 닫지도 않는다.
+    if (event.launched === false && byCall < 0) continue
     const at_ = byCall >= 0 ? byCall : byAttempt >= 0 ? byAttempt : queue.length - 1
     if (queue.length) {
       const [start] = queue.splice(at_, 1)

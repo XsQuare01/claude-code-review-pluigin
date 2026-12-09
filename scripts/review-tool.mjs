@@ -21,6 +21,9 @@
 // 결과이지 이 스크립트의 실패가 아니다.
 //
 //   review-tool.mjs … --detach -- <명령>          띄우고 바로 돌아온다. 끝(`tool.done`)은 띄운 프로세스가 남긴다
+//   review-tool.mjs … --detach --queue -- <명령>  띄우고 바로 돌아오되, 이 실행에서 앞서 띄운 도구가 끝난 뒤에 시작한다
+//       부른 순서대로 하나씩 돈다. 띄울 때는 `tool.queued`를, 실제로 시작할 때 `tool.start`를 남긴다 — 걸린 시간에
+//       차례를 기다린 시간이 섞이지 않는다
 //   review-tool.mjs --dir D --run R --wait [--timeout 3600] [--out <파일>]   이 실행에서 띄운 도구가 모두 끝나기를 기다린다
 //       `--out`: 같은 결과를 그 파일에도 쓴다. 흐름(review-flow)은 이 파일로 결과를 받았는지 본다 — 도구가 끝난 것과
 //       오케스트레이터가 결과를 받아 읽은 것은 다르다(PR #117 리뷰: 일찍 끝난 도구는 결과 읽기 지시가 통째로 빠졌다)
@@ -30,22 +33,28 @@
 // 리뷰와 같은 차례에 돌리면, 모듈이 끝나도 가장 긴 도구가 끝날 때까지 다음 모듈을 띄우지 못한다. 2026-10-13의
 // 두 실행에서 `npm test`가 그렇게 4분과 6.5분을 막았다. 띄워 두고 돌아오면 그 차례는 모듈만 기다린다.
 //
+// 왜 `--queue`인가: 대상 저장소가 로컬 검사를 한 번에 하나만 돌리라고 정해 두면(michelo.studio `AGENTS.md` —
+// 함께 띄우면 메모리가 모자라 검사가 멈춘다) 오케스트레이터는 도구를 하나 띄우고 끝나기를 기다린 뒤 다음을 띄운다.
+// 2026-12-09의 두 실행이 그렇게 첫 리뷰어를 1,567초와 631초에 띄웠다(도구를 기다린 시간 1,283초 · 237초). 차례를
+// 이 스크립트가 지키면 오케스트레이터는 셋을 연달아 띄우고 바로 모듈 리뷰로 간다.
+//
 // 실패하면 출력에서 실패한 자리를 읽어(`failures`) 이 변경이 바꾼 파일·바꾸지 않은 파일·저장소가 추적하지 않는
 // 파일로 가른다(`scripts/lib/tool-failures.mjs`). 결과는 호출마다 `.timing/<run>.tool.<name>.<callId>.json`에도
 // 남는다 — `--wait`가 거기서 모은다.
 
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { closeSync, existsSync, openSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, openSync, rmSync, writeFileSync } from 'node:fs'
 import { constants } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { writeTextAtomic } from './lib/atomic-write.mjs'
 import { readJsonFile } from './lib/read-text.mjs'
-import { TOOL_COMPARISON_TREES } from './lib/flow-steps.mjs'
+import { withFileLock } from './lib/file-lock.mjs'
+import { TOOL_COMPARISON_TREES, replacementOf } from './lib/flow-steps.mjs'
 import { REUSE_TOOL_NAME } from './lib/reuse-state.mjs'
-import { logPhase, readEvents, requireStartedTimeline } from './lib/run-record.mjs'
+import { logPhase, readEvents, recordPhase, requireStartedTimeline } from './lib/run-record.mjs'
 import { classifyFailures, failureCounts, failureLocations } from './lib/tool-failures.mjs'
 import { windowsCommandLine } from './lib/windows-arg.mjs'
 
@@ -61,7 +70,7 @@ const command = separator === -1 ? [] : argv.slice(separator + 1)
 
 // `call-id`는 `--detach`가 띄운 프로세스에 넘기는 값이다 — 부모가 이미 잡아 둔 로그와 `tool.start`를 이어 쓴다.
 const VALUE_FLAGS = new Set(['dir', 'run', 'name', 'repo', 'timeout', 'attempt', 'call-id', 'out', 'compares', 'tree'])
-const BOOL_FLAGS = new Set(['shell', 'detach', 'wait'])
+const BOOL_FLAGS = new Set(['shell', 'detach', 'wait', 'queue'])
 const values = new Map()
 for (let at = 0; at < flags.length; at += 1) {
   const arg = flags[at]
@@ -85,6 +94,18 @@ const sidecar = requireStartedTimeline(dir, run)
 
 const sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 const resultPathOf = (tool, id) => join(dir, '.timing', `${run}.tool.${tool}.${id}.json`)
+// 띄운 쪽이 적는 pid. 띄우는 동안은 띄우는 프로세스의 것, 띄운 뒤에는 띄워진 프로세스의 것이다 — 띄워진 프로세스가
+// 결과 파일을 쓰기 전에도 살아 있는지 알 수 있다. 띄워진 프로세스는 이 파일을 쓰지 않는다(두 쪽이 쓰면 덮어쓴다).
+const pidPathOf = (tool, id) => join(dir, '.timing', `${run}.tool.${tool}.${id}.pid`)
+// 지금 도는 차례를 가진 호출(`--queue`) — 한 번에 하나만 가진다.
+const slotPath = join(dir, '.timing', `${run}.tool.slot`)
+const readJsonOrNull = path => {
+  try {
+    return readJsonFile(path)
+  } catch {
+    return null
+  }
+}
 const alive = pid => {
   try {
     process.kill(pid, 0)
@@ -94,6 +115,44 @@ const alive = pid => {
   }
 }
 
+/** 결과 파일 — 띄운 프로세스가 차례를 기다리는 동안(`queued`)과 도는 동안(`running`) 제 pid를, 끝나면 결과를 담는다. */
+function readResult(tool, id) {
+  try {
+    return readJsonFile(resultPathOf(tool, id))
+  } catch {
+    return null // 아직 없거나 쓰는 중이다
+  }
+}
+const STARTUP_GRACE_MS = 30000
+/**
+ * 끝나지 않은 호출이 아직 살아 있는가. 결과 파일의 pid, 없으면 띄운 쪽이 적어 둔 pid가 살아 있으면 `alive`다.
+ * 둘 다 없을 때만(`--detach` 없이 돌린 호출이 결과 파일을 쓰기 전) 시작한 지 30초까지 `alive`로 본다.
+ *
+ * 시각만으로 판정하지 않는 이유: 띄워진 프로세스가 30초 넘게 늦게 깨어나면 뒤의 도구가 그것을 사라졌다고 보고 먼저
+ * 시작했고, 늦게 깨어난 도구가 이어서 시작해 둘이 함께 돌았다(PR #119 리뷰 — typecheck 시작 → lint 시작 순으로 기록됐다).
+ */
+function liveness(call, since) {
+  const result = readResult(call.name, call.callId)
+  if ((result?.status === 'running' || result?.status === 'queued') && Number.isInteger(result.pid)) {
+    return alive(result.pid) ? { alive: true } : { alive: false, reason: `프로세스(pid ${result.pid})가 끝을 남기지 못하고 사라졌다` }
+  }
+  const launched = readJsonOrNull(pidPathOf(call.name, call.callId))
+  if (Number.isInteger(launched?.pid)) {
+    return alive(launched.pid) ? { alive: true } : { alive: false, reason: `띄운 프로세스(pid ${launched.pid})가 시작을 남기기 전에 사라졌다` }
+  }
+  if (Date.now() - Date.parse(since) < STARTUP_GRACE_MS) return { alive: true }
+  return { alive: false, reason: '시작은 기록됐지만 도는 흔적(결과 파일)이 없다' }
+}
+/** 이 실행이 띄운 호출 — `tool.queued`(차례를 기다리는 중)와 `tool.start`를 callId로 하나로 본다. 띄운 순서다. */
+function launchedCalls(events) {
+  const calls = new Map()
+  for (const event of events) {
+    if ((event?.phase !== 'tool.start' && event?.phase !== 'tool.queued') || typeof event.callId !== 'string' || typeof event.name !== 'string') continue
+    if (!calls.has(event.callId)) calls.set(event.callId, { name: event.name, callId: event.callId, at: event.at, seq: event.seq })
+  }
+  return [...calls.values()]
+}
+
 /**
  * 이 실행에서 시작한 도구가 모두 끝나기를 기다린다. 끝은 기록의 `tool.done`(같은 `callId`)이다.
  *
@@ -101,16 +160,20 @@ const alive = pid => {
  * 지나도록 결과 파일이 생기지 않았으면 `lost`다. 그 도구는 다시 돌린다.
  */
 function waitForTools(limitSec) {
-  const STARTUP_GRACE_MS = 30000
   const deadline = Date.now() + limitSec * 1000
   for (;;) {
     const events = readEvents(sidecar)
-    const ended = new Set(events.filter(event => event?.phase === 'tool.done' && typeof event.callId === 'string').map(event => event.callId))
+    const ended = new Map(events.filter(event => event?.phase === 'tool.done' && typeof event.callId === 'string').map(event => [event.callId, event]))
+    // 돌지 않은 호출을 다시 돌렸으면(또는 돌리지 않기로 했으면) 무엇이 대신했는지 함께 낸다 — 흐름이 이것으로 기다림을 끝낸다.
+    const gone = (call, reason) => {
+      const replacedBy = replacementOf(events, call.callId)
+      return { ...call, reason, ...(replacedBy ? { replacedBy } : {}) }
+    }
     const done = []
     const running = []
     const lost = []
     const notWaited = []
-    for (const start of events.filter(event => event?.phase === 'tool.start' && typeof event.callId === 'string' && typeof event.name === 'string')) {
+    for (const start of launchedCalls(events)) {
       const call = { name: start.name, callId: start.callId }
       // 기존 구현 검색(C-6C)은 lint·test가 아니다 — 상태는 reuse.* 기록이 말하고, 05를 위한 기다림은 review-reuse.mjs wait가 한다.
       // 여기서 기다리면 도구 결과를 쓰려다 검색까지 기다리고, 유실된 검색을 05가 돈 뒤에 다시 돌리라고 안내하게 된다.
@@ -118,22 +181,25 @@ function waitForTools(limitSec) {
         notWaited.push({ ...call, reason: '기존 구현 검색은 도구가 아니다 — 상태는 reuse.* 기록과 스냅숏이 말하고, 05를 위한 기다림은 review-reuse.mjs wait가 한다' })
         continue
       }
-      let result = null
-      try {
-        result = readJsonFile(resultPathOf(start.name, start.callId))
-      } catch {
-        // 아직 없거나 쓰는 중이다
-      }
       if (ended.has(start.callId)) {
+        // 띄우지 못한 호출의 끝이다 — 돌지 않았으므로 결과가 아니라 다시 돌릴 대상이다.
+        if (ended.get(start.callId).launched === false) {
+          lost.push(gone(call, '프로세스를 띄우지 못했다 — 돌지 않았다'))
+          continue
+        }
+        const result = readResult(start.name, start.callId)
+        // 끝(`tool.done`)을 남긴 직후, 결과 파일을 쓰기 전일 수 있다 — 끝을 남긴 지 5초까지는 결과 파일을 기다린다.
+        // 기다리지 않으면 방금 끝난 도구가 종료 코드 없이 "결과 파일이 없다"로 나간다.
+        if (result?.status !== 'done' && Date.now() - Date.parse(ended.get(start.callId).at) < 5000) {
+          running.push(call)
+          continue
+        }
         done.push(result?.status === 'done' ? result.output : { ...call, note: '결과 파일이 없다 — 로그를 본다' })
-      } else if (result?.status === 'running' && Number.isInteger(result.pid)) {
-        if (alive(result.pid)) running.push(call)
-        else lost.push({ ...call, reason: `프로세스(pid ${result.pid})가 끝을 남기지 못하고 사라졌다` })
-      } else if (Date.now() - Date.parse(start.at) < STARTUP_GRACE_MS) {
-        running.push(call)
-      } else {
-        lost.push({ ...call, reason: '시작은 기록됐지만 도는 흔적(결과 파일)이 없다' })
+        continue
       }
+      const state = liveness(call, start.at)
+      if (state.alive) running.push(call)
+      else lost.push(gone(call, state.reason))
     }
     if (!running.length || Date.now() > deadline) return { done, running, lost, timedOut: running.length > 0, ...(notWaited.length ? { notWaited } : {}) }
     sleep(1000)
@@ -142,7 +208,7 @@ function waitForTools(limitSec) {
 
 // 띄워 둔 도구를 기다린다. 리포트의 `도구 실행 결과`를 쓰기 전에 부른다.
 if (values.get('wait') === true) {
-  if (command.length || values.has('name') || values.has('detach')) die('--wait는 --dir·--run(·--timeout·--out)만 받는다 — 이 실행에서 시작한 도구가 모두 끝나기를 기다린다')
+  if (command.length || values.has('name') || values.has('detach') || values.has('queue')) die('--wait는 --dir·--run(·--timeout·--out)만 받는다 — 이 실행에서 시작한 도구가 모두 끝나기를 기다린다')
   const limitSec = Number(values.get('timeout') ?? 3600)
   if (!Number.isFinite(limitSec) || limitSec <= 0) die('--timeout은 양수(초)다')
   const outcome = waitForTools(limitSec)
@@ -155,9 +221,11 @@ if (values.get('wait') === true) {
     }
   }
   process.stdout.write(text)
-  if (outcome.lost.length) process.stderr.write(`끝을 남기지 못한 도구가 있다: ${outcome.lost.map(call => `${call.name}(${call.callId})`).join(', ')} — 그 도구는 --detach 없이 다시 돌린다\n`)
+  // 다시 돌렸거나 돌리지 않기로 한 호출은 더 할 일이 없다 — 남은 것만 알리고, 남은 것이 있을 때만 실패로 끝난다.
+  const toRerun = outcome.lost.filter(call => !call.replacedBy)
+  if (toRerun.length) process.stderr.write(`끝을 남기지 못한 도구가 있다: ${toRerun.map(call => `${call.name}(${call.callId})`).join(', ')} — 그 도구는 --detach 없이 다시 돌린다\n`)
   if (outcome.timedOut) process.stderr.write(`${limitSec}초 안에 끝나지 않은 도구가 있다: ${outcome.running.map(call => `${call.name}(${call.callId})`).join(', ')}\n`)
-  process.exit(outcome.lost.length || outcome.timedOut ? 1 : 0)
+  process.exit(toRerun.length || outcome.timedOut ? 1 : 0)
 }
 
 const name = values.get('name')
@@ -174,6 +242,9 @@ if (timeoutSec * 1000 > 2 ** 31 - 1) die('--timeout은 2147483초(약 24일)보�
 const attempt = values.has('attempt') ? Number(values.get('attempt')) : 1
 if (!Number.isInteger(attempt) || attempt < 1) die('--attempt는 1 이상의 정수다')
 const repo = values.get('repo') ?? process.cwd()
+// 차례를 기다리는 호출은 띄워 두는 호출이다 — 부른 쪽이 기다리면 차례를 스크립트에 맡기는 뜻이 없다.
+const queue = values.get('queue') === true
+if (queue && values.get('detach') !== true && !values.has('call-id')) die('--queue는 --detach와 함께 준다 — 띄우고 바로 돌아오며, 앞서 띄운 도구가 끝난 뒤에 시작한다')
 
 // 비교 호출: 어느 실패한 호출을, 어떤 트리에서 다시 돌리는가. 둘은 함께 온다.
 const compares = values.get('compares')
@@ -191,12 +262,16 @@ const commandText = shell ? command[0] : command.join(' ')
 const comparison = compares === undefined ? {} : { compares, tree }
 
 // 어느 트리에서 잰 결과인지(C-9 `treeSha`). 재지 못하면 돌리지 않는다 — 출처 없는 수치가 된다.
-let treeSha
-try {
-  treeSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
-} catch (error) {
-  die(`도구를 돌릴 트리를 읽지 못했다(--repo ${repo}): ${String(error.stderr || error.message).trim()}`)
+const readTreeSha = () => {
+  try {
+    return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+  } catch (error) {
+    return die(`도구를 돌릴 트리를 읽지 못했다(--repo ${repo}): ${String(error.stderr || error.message).trim()}`)
+  }
 }
+// 차례를 기다린 호출은 시작하기 직전에 다시 읽는다 — 기다리는 동안 커밋이 바뀌면 도구는 새 커밋에서 도는데 결과는
+// 띄울 때의 커밋으로 적혔다(PR #119 리뷰).
+let treeSha = readTreeSha()
 
 // 시간 상한을 넘기면 **도구가 띄운 프로세스까지** 끊는다. 직접 띄운 프로세스만 끊으면(`spawnSync`의 timeout이
 // 그렇다) `npm test`의 셸이나 러너만 죽고 그 아래 실제 도구는 계속 돈다 — Windows에서 `--shell --timeout 1`로
@@ -333,18 +408,70 @@ function launchDetached(args, cwd) {
 // 앞에 오지 않는다. 끝(`tool.done`)과 로그·결과 파일은 띄운 프로세스가 남긴다.
 if (values.get('detach') === true) {
   if (childCall !== undefined) die('--detach와 --call-id는 함께 쓰지 않는다')
-  logPhase(dir, run, 'tool.start', { name, callId, detached: true, command: commandText, ...comparison, ...extra })
+  const pidPath = pidPathOf(name, callId)
+  writeTextAtomic(pidPath, `${JSON.stringify({ pid: process.pid, role: 'launcher' })}\n`)
+  // 띄웠다는 줄을 남기지 못하면 띄우지 않고 실패로 돌아간다. 이 줄이 차례를 정하고(`tool.queued`), `--wait`가 기다릴 호출을
+  // 정한다 — 줄 없이 띄우면 띄워진 프로세스는 제 자리를 찾지 못해 돌지 않고, `--wait`는 그 도구가 있는 줄 모르고 성공한다.
+  const launchPhase = queue ? 'tool.queued' : 'tool.start'
+  try {
+    recordPhase(dir, run, launchPhase, { name, callId, ...(queue ? {} : { detached: true }), command: commandText, ...comparison, ...extra })
+  } catch (error) {
+    rmSync(pidPath, { force: true })
+    rmSync(logPath, { force: true })
+    die(`${launchPhase}를 남기지 못해 ${name}을 띄우지 않았다 — 다시 부른다: ${String(error.stderr || error.message).trim()}`)
+  }
   const forwarded = flags.filter(arg => arg !== '--detach')
   const pid = launchDetached([fileURLToPath(import.meta.url), ...forwarded, '--call-id', callId, '--', ...command], process.cwd())
   if (pid === undefined) {
-    logPhase(dir, run, 'tool.done', { name, exit: null, treeSha, callId, ...comparison, ...extra })
+    // 돌지 않았다는 끝이다(`launched: false`). `--wait`는 이 호출을 결과가 아니라 다시 돌릴 대상(`lost`)으로 내고,
+    // 타임라인 검사는 시작 없는 끝으로 짚지 않는다.
+    logPhase(dir, run, 'tool.done', { name, exit: null, treeSha, callId, launched: false, ...comparison, ...extra })
+    rmSync(pidPath, { force: true })
     die(`${name}을 띄우지 못했다 — --detach 없이 다시 돌린다`)
   }
-  process.stdout.write(`${JSON.stringify({ name, callId, detached: true, pid, log: logPath, result: resultPath }, null, 2)}\n`)
+  writeTextAtomic(pidPath, `${JSON.stringify({ pid, role: 'runner' })}\n`)
+  process.stdout.write(`${JSON.stringify({ name, callId, detached: true, ...(queue ? { queued: true } : {}), pid, log: logPath, result: resultPath }, null, 2)}\n`)
   process.exit(0)
 }
 
-if (childCall === undefined) logPhase(dir, run, 'tool.start', { name, callId, command: commandText, ...comparison, ...extra })
+// 차례를 기다린다(`--detach --queue`가 띄운 프로세스). 이 호출보다 먼저 띄운 도구가 끝을 남기거나 사라질 때까지다.
+// 앞선 도구마다 제 시간 상한이 있으므로 이 기다림은 끝난다. 기존 구현 검색은 로컬 검사가 아니므로 기다리지 않는다.
+if (queue && childCall !== undefined) {
+  writeTextAtomic(resultPath, `${JSON.stringify({ status: 'queued', name, callId, pid: process.pid })}\n`)
+  for (;;) {
+    const events = readEvents(sidecar)
+    const ended = new Set(events.filter(event => event?.phase === 'tool.done' && typeof event.callId === 'string').map(event => event.callId))
+    const calls = launchedCalls(events)
+    const mine = calls.findIndex(call => call.callId === callId)
+    if (mine === -1) die(`--call-id ${callId}의 tool.queued가 기록에 없다 — --detach --queue가 띄운 자리에서만 이어 쓴다`)
+    const ahead = calls.slice(0, mine).filter(call => call.name !== REUSE_TOOL_NAME && !ended.has(call.callId) && liveness(call, call.at).alive)
+    if (!ahead.length) break
+    sleep(1000)
+  }
+  // 도는 차례를 잡는다. 위의 기다림은 순서를 정하고, 이 자리가 한 번에 하나만 돌게 한다 — 앞 호출을 사라졌다고
+  // 잘못 본 경우에도 그 호출과 이 호출이 함께 돌지 않는다. 차례를 가진 프로세스가 죽었으면 넘겨받는다.
+  for (;;) {
+    const taken = withFileLock(`${slotPath}.lock`, () => {
+      const holder = readJsonOrNull(slotPath)
+      if (holder && holder.callId !== callId && Number.isInteger(holder.pid) && alive(holder.pid)) return false
+      writeTextAtomic(slotPath, `${JSON.stringify({ name, callId, pid: process.pid })}\n`)
+      return true
+    })
+    if (taken) break
+    sleep(1000)
+  }
+  process.on('exit', () => {
+    try {
+      if (readJsonOrNull(slotPath)?.callId === callId) rmSync(slotPath, { force: true })
+    } catch {
+      // 남아도 이 프로세스가 죽은 것을 다음 호출이 pid로 안다
+    }
+  })
+  treeSha = readTreeSha()
+  logPhase(dir, run, 'tool.start', { name, callId, detached: true, queued: true, command: commandText, ...comparison, ...extra })
+} else if (childCall === undefined) {
+  logPhase(dir, run, 'tool.start', { name, callId, command: commandText, ...comparison, ...extra })
+}
 // 도는 동안의 결과 파일 — `--wait`가 이 pid로 살아 있는지 본다.
 writeTextAtomic(resultPath, `${JSON.stringify({ status: 'running', name, callId, pid: process.pid })}\n`)
 const startedAt = Date.now()
