@@ -60,7 +60,7 @@ const lastIndex = (events, predicate) => {
  * @param {number} ctx.segmentIndex     지금 구간이 시작하는 줄(`run.resume` 뒤면 그 줄)
  * @param {{ intent: boolean, evidence?: boolean, rechecks?: boolean }} ctx.files  사이드카 파일이 있는지
  * @param {{ module?: { complete: boolean }, verify?: { complete: boolean }, halted?: object|null, perTaskNotification?: boolean } | null} ctx.ledger
- * @param {{ packageRoots?: string[] } | null} ctx.scope
+ * @param {{ packageRoots?: Array<{ root: string, files: number }> } | null} ctx.scope
  * @param {number|null} [ctx.verifyTargets]  routed 출력의 `counts.verify`(없으면 null)
  * @param {{ done?: object[], lost?: object[], running?: object[] }|null} [ctx.toolResults]  `review-tool.mjs --wait --out`이 쓴 결과(없으면 null)
  * @param {Record<string, { ok: boolean, problem?: string }>|null} [ctx.parts]  리포트 조각마다 이 구간의 것으로 맞는지
@@ -106,14 +106,16 @@ export function decideStep(ctx) {
   const toolSeen = name => events.some(event => (event?.phase === 'tool.start' || event?.phase === 'tool.skipped') && event.name === name)
   const missingTools = TOOL_NAMES.filter(name => !toolSeen(name))
   if (missingTools.length) {
-    const roots = ctx.scope?.packageRoots?.length ? ctx.scope.packageRoots : ['.']
+    // scope.json의 packageRoots는 `{ root, files }`다 — 안내문에는 폴더 이름만 쓴다(2.31.0까지 `[object Object]`로 나갔다).
+    const roots = ctx.scope?.packageRoots?.length ? ctx.scope.packageRoots : [{ root: '.' }]
+    const rootNames = roots.map(entry => (typeof entry === 'string' ? entry : entry?.root)).filter(Boolean).join(', ')
     return result('tools', {
       missing: missingTools,
       packageRoots: roots,
       do: [
         ...missingTools.map(name => shell(
           [...node('review-tool.mjs', ...base, '--name', name, '--shell', '--detach', '--'), `<패키지 루트의 ${name} 명령>`],
-          `패키지 루트(${roots.join(', ')})의 package.json에 ${name} 스크립트가 있으면 수정 옵션 없이 그 명령을 준다`)),
+          `패키지 루트(${rootNames})의 package.json에 ${name} 스크립트가 있으면 수정 옵션 없이 그 명령을 준다`)),
         ...missingTools.map(name => shell(
           node('review-timeline.mjs', ...base, '--phase', 'tool.skipped', '--set', `name=${name}`, '--set', 'reasonCode=<user-request|no-script|deps-missing|no-package-root>', '--set', 'reason=<확인한 내용>'),
           `${name}을 돌리지 않을 때만 — 이유는 닫힌 목록에서 고른다. 시간이 걸린다는 것은 이유가 아니다`)),

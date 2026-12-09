@@ -28,10 +28,10 @@ const toolsDone = () => ['lint', 'typecheck', 'test'].map(name => ev('tool.done'
 const ALL_PARTS_OK = { plan: { ok: true }, findings: { ok: true }, synthesis: { ok: true }, timeline: { ok: true } }
 /** 기록의 도구 호출을 모두 받았다는 `--wait --out` 결과 */
 const collectedAll = events => ({ done: (events ?? []).filter(event => event?.phase === 'tool.start').map(event => ({ callId: event.callId ?? event.name })), lost: [], running: [] })
-const decide = (events, { ledger = {}, intent = true, verifyTargets = null, parts = null, collected = true } = {}) => decideStep({
+const decide = (events, { ledger = {}, intent = true, verifyTargets = null, parts = null, collected = true, scope = { packageRoots: ['apps/frontend'] } } = {}) => decideStep({
   dir: '/r', run: 'code-review-full-x-2026-11-30', events, segmentIndex: events ? segmentOf(events)?.index ?? 0 : 0, verifyTargets, parts,
   toolResults: collected ? collectedAll(events) : null,
-  files: { intent }, scope: { packageRoots: ['apps/frontend'] },
+  files: { intent }, scope,
   ledger: { perTaskNotification: false, halted: null, ...ledger },
 })
 
@@ -90,6 +90,10 @@ test('기록이 없으면 preflight, 의도 파일이 없으면 의도 수집, �
   assert.equal(first.step, 'tools')
   assert.deepEqual(first.missing, ['lint', 'typecheck', 'test'])
   assert.deepEqual(first.packageRoots, ['apps/frontend'])
+  // scope.json의 packageRoots는 { root, files }다 — 안내문에 폴더 이름이 나가야 한다(2.31.0은 [object Object]였다)
+  const objects = decide([start()], { scope: { packageRoots: [{ root: 'apps/frontend', files: 3 }, { root: 'apps/admin', files: 1 }] } })
+  assert.match(objects.do[0].note, /패키지 루트\(apps\/frontend, apps\/admin\)/)
+  assert.doesNotMatch(JSON.stringify(objects.do), /object Object/)
   const partial = decide([start(), ev('tool.start', { name: 'lint' }), ev('tool.skipped', { name: 'test', reasonCode: 'no-script' })])
   assert.deepEqual(partial.missing, ['typecheck'])
   assert.equal(decide([start(), ...tools()]).step, 'plan-modules')
