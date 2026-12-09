@@ -495,3 +495,30 @@ test('SKILL은 계약 문서를 읽으라고 하지 않는다', () => {
   assert.match(skill, /오케스트레이터는 이 문서를 읽지 않는다/)
   assert.doesNotMatch(skill, /workflow-contract\.md`\*\* 를 따른다/)
 })
+
+// PR #119 리뷰: 사라진 호출을 다시 돌리면 새 callId가 붙는다. 원래 callId의 끝만 기다리면 다시 돌려 성공해도 tools-wait가
+// 끝나지 않았다. 반대로 다시 돌리지 않았으면 그 도구의 결과 없이 넘어가면 안 된다.
+test('사라진 도구는 다시 돌리거나 돌리지 않는 이유를 남겨야 넘어가고, 다시 돌렸으면 원래 호출을 기다리지 않는다', () => {
+  const command = 'npm --prefix apps/frontend run test'
+  const queued = ev('tool.queued', { name: 'test', callId: 'q-test', command })
+  const at = (calls, toolResults) => {
+    const events = [...untilTools(), ...passing().flat(), ...calls.flat()]
+    return decideStep({ dir: '/r', run: 'code-review-full-x-2026-11-30', events, segmentIndex: 0, verifyTargets: 0, files: { intent: true }, scope: null,
+      ledger: { perTaskNotification: false, halted: null, module: { complete: true } }, toolResults })
+  }
+  const collected = extra => ({ done: [{ callId: 'c-lint' }, { callId: 'c-type' }, ...extra], lost: [{ name: 'test', callId: 'q-test', reason: '사라졌다' }], running: [] })
+  const lost = at([queued], collected([]))
+  assert.equal(lost.step, 'tools-wait')
+  assert.deepEqual(lost.lost.map(one => [one.name, one.callId, one.command]), [['test', 'q-test', command]])
+  assert.equal(lost.running, undefined, '사라진 호출은 도는 것으로 세지 않는다')
+  assert.ok(lost.do[0].argv.includes(command) && !lost.do[0].argv.includes('--detach'))
+
+  const rerun = at([queued, ran('test', 'c-test2', 0, { command })], collected([{ callId: 'c-test2', exit: 0 }]))
+  assert.notEqual(rerun.step, 'tools-wait', JSON.stringify(rerun))
+  // 다른 패키지의 test를 돌린 것은 대신한 것이 아니다
+  const other = at([queued, ran('test', 'c-other', 0, { command: 'npm --prefix apps/admin run test' })], collected([{ callId: 'c-other', exit: 0 }]))
+  assert.equal(other.step, 'tools-wait')
+  assert.deepEqual(other.lost.map(one => one.callId), ['q-test'])
+  const skipped = at([queued, ev('tool.skipped', { name: 'test', reasonCode: 'deps-missing' })], collected([]))
+  assert.notEqual(skipped.step, 'tools-wait')
+})

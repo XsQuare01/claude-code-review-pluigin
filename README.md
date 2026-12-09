@@ -612,7 +612,17 @@ Two full runs on 2.31.0 (2026-12-09, OpenCode, michelo.studio) dispatched the fi
 - **`review-tool.mjs --detach --queue` keeps the order itself.** A queued call returns at once and starts its tool only after every tool launched earlier in the run has ended or disappeared. Launching records `tool.queued`; the real start records `tool.start` with the same `callId`, so a tool's duration does not include the time it waited. The tools step now hands out `--detach --queue` for lint, typecheck and test, and the flow counts `tool.queued` as launched, so the orchestrator goes straight to module review. `--wait` and the wait-before-render step treat a queued call like a running one.
 - **The tools step named package roots as `[object Object]`.** `scope.json` stores each package root as `{ root, files }` and the note joined the objects. It now prints the folder names.
 
-Not measured: no review was run with this change. The order is covered by a test that launches three queued tools and checks that each starts after the previous one ends. This is PATCH.
+The queue was reviewed before merge (PR #119) and five cases were fixed:
+
+- **A slow starter no longer lets two tools run together.** A queued call judged the call ahead of it gone when 30 seconds passed without a status file. With the first process delayed 34.5 seconds the record read typecheck start → lint start. The launcher now writes the launched process's pid, so liveness is read from the pid and not from elapsed time, and a call takes a run slot (`.timing/<run>.tool.slot`) right before it starts. Only one call holds the slot.
+- **`treeSha` is read when the tool starts**, not when it was launched. A commit made while a tool waited was attributed to the old commit.
+- **A launch that cannot record `tool.queued` fails.** It used to return success; the launched process then found no line for itself and ran nothing, and `--wait` succeeded with an empty result.
+- **A call that could not be launched is recorded as not run** (`tool.done` with `launched: false`). `--wait` lists it under `lost`, and `--check` no longer reports it as a tool that ended without a start.
+- **A rerun ends the wait.** The flow waited for a `tool.done` with the lost call's own `callId`, which never comes, so rerunning the tool as instructed did not release the step. A lost call is now released by a later call with the same name and command, or by `tool.skipped`; without either the flow stays and hands out the rerun command. `--wait` reports the replacement as `replacedBy` and exits 0 once every lost call has one.
+
+Also fixed while here: `--wait` could report a tool that had just ended as "no result file", because the end is recorded before the result file is written. It now waits up to five seconds for the file.
+
+Not measured: no review was run with this change. The order is covered by a test that launches three queued tools and checks that each starts after the previous one ends; the five cases above each have a test. This is PATCH.
 
 ## What the first 2.30.0 run showed (2.31.0)
 

@@ -198,7 +198,7 @@ const PHASES = new Map([
   // 실패한 도구를 다른 트리와 비교하지 않은 이유(C-6). `reasonCode`는 닫힌 목록(`TOOL_UNCOMPARED_REASONS`)이다.
   // 흐름(review-flow)은 실패한 도구마다 비교 실행이나 이 줄이 있어야 렌더로 간다.
   ['tool.uncompared', { required: ['name', 'callId', 'reasonCode', 'reason'], structured: [], allowed: [] }],
-  ['tool.done', { required: ['name', 'exit', 'treeSha'], structured: ['failing', 'failureFiles'], allowed: ['failedNow', 'failedBaseline', 'attempt', 'callId', 'candidateId', 'evidenceId', 'compares', 'tree'] }],
+  ['tool.done', { required: ['name', 'exit', 'treeSha'], structured: ['failing', 'failureFiles'], allowed: ['failedNow', 'failedBaseline', 'attempt', 'callId', 'candidateId', 'evidenceId', 'compares', 'tree', 'launched'] }],
   ['crossverify.start', { required: ['targets'], structured: [], allowed: ['round'] }],
   ['crossverify.end', { required: ['upheld', 'rejected'], structured: [], allowed: ['needsContext', 'noVerdict', 'malformedTasksCorrected', 'countsFrom'] }],
   ['synthesis.start', { required: [], structured: [], allowed: ['findings'] }],
@@ -508,6 +508,9 @@ const toolRuns = events => {
     const queue = open.get(name) ?? []
     const byCall = event.callId === undefined ? -1 : queue.findIndex(start => start.callId === event.callId)
     const byAttempt = event.attempt === undefined ? -1 : queue.findIndex(start => start.attempt === event.attempt)
+    // 띄우지 못한 호출(review-tool --detach --queue, `launched: false`)은 돌지 않았다 — 시작이 없는 것이 맞고, 잰 구간도 없다.
+    // 같은 이름의 다른 열린 시작을 닫지도 않는다.
+    if (event.launched === false && byCall < 0) continue
     const at_ = byCall >= 0 ? byCall : byAttempt >= 0 ? byAttempt : queue.length - 1
     if (queue.length) {
       const [start] = queue.splice(at_, 1)
