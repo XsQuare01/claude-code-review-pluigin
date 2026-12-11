@@ -605,6 +605,19 @@ The first full run on 2.29.2 (OpenCode on Windows) read everything: all 21 revie
 
 This is PATCH. No review was run with these changes.
 
+## The tool script picks the folder and the command (2.31.2)
+
+On 2026-12-09 the same PR was reviewed on 2.31.1 from two hosts. The OpenCode orchestrator wrote its own test command, `npm --prefix apps/frontend exec -- vitest run …`, which ran from the repository root. The path aliases in the app's config did not resolve, the run failed, and the rerun took 17 minutes and left a `node_modules` folder with 17,093 files at the root. A later run on the same version used `npm --prefix apps/frontend run test` and passed. The tools step only said to use "the package root's command"; the folder and the command were chosen by the orchestrator each time.
+
+- **`review-tool.mjs --package-root <folder>` runs the tool in that folder.** With no command after `--`, it reads that folder's `package.json` and runs `npm run <name>` there. If the script is missing it runs nothing and records `tool.skipped` with `no-script` itself. A command may still be given, for arguments the target repository prescribes; it runs in the package root too. The folder is recorded as `packageRoot` on `tool.queued`, `tool.start` and `tool.done`.
+- **The tools step hands out finished lines.** `review-flow.mjs next` used to print a `<패키지 루트의 … 명령>` slot for the orchestrator to fill. It now prints one line per package root and tool, with `--package-root` and no command.
+- **Package roots with only documents are left out** (`toolRoots`). In a monorepo whose root has a `package.json`, three changed `.md` files under `docs/` made the root a package root; running its scripts would repeat the app's checks. A root whose `package.json` has no dependencies is also left out when a package root beneath it runs, since it only forwards to that package (preflight records the dependency count in `scope.json`). If nothing is left, the step prints lines that record `tool.skipped` with `no-package-root`; it no longer falls back to the repository root.
+- **`review-tool.mjs` refuses to run outside those folders.** When the run has a `scope.json`, it compares the folder it is about to run in (`git rev-parse --show-prefix`) with the same list and exits before recording anything if the folder is not on it. `--name reuse-search` is exempt. Comparison calls take `--repo <tree to compare> --package-root <folder>`, and the printed comparison line now carries `--package-root`.
+- **npx cannot download during a review.** Tools run with `npm_config_yes=false`. On 2026-12-09 `npx vitest` at the repository root found no install, downloaded another major version without asking, and left 17,093 cache files; with the setting npx exits with `npx canceled due to missing packages`.
+- **Reruns of timed-out test files use the same folder.** On 2026-12-10 a 2.31.1 run started the tools correctly but then reran three timed-out files with `npm --prefix apps/frontend exec -- vitest run …` from the repository root, twice, before running them in `apps/frontend`. `steps/tool-results.md` now tells the orchestrator to pass the same `--package-root` and paths relative to it. This item is wording only and has no test.
+
+Not measured: no review was run with this change. Each item above except the rerun wording has a test; the npx setting was also tried by hand on npm 11.19.0. This is PATCH.
+
 ## Tools run one at a time without holding up reviewers (2.31.1)
 
 Two full runs on 2.31.0 (2026-12-09, OpenCode, michelo.studio) dispatched the first reviewer 1,567 and 631 seconds after the run started. The target repository's `AGENTS.md` says to run one local check at a time, because several together run the PC out of memory. The orchestrator followed it the only way it could: start one tool, wait for it, start the next. The waits were 203 + 91 + 989 seconds in one run and 137 + 74 + 26 in the other.

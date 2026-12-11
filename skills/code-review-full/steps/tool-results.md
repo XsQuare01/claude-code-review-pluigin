@@ -16,7 +16,7 @@
 | `untracked` | 추적하지 않는 파일(.gitignore · 커밋 안 한 새 파일) | 그 파일과 함께 "이 변경 · 저장소와 무관"이라고 적고 차단 사유에 넣지 않는다 |
 
 - `unlocated`: 경로를 파일 하나로 정하지 못했다. 무관하다고 적지 않는다 — 로그에서 도구가 돈 폴더를 확인해 실제 경로를 찾고 그 무리로 다룬다. 못 찾으면 그 사실을 적고 실패로 둔다
-- 시간 초과(`timeouts` · `timedOutFiles`): 그 파일만 다시 돌린다(예: `--name test-rerun -- npx vitest run <파일…>`). 혼자 통과하면 부하로 난 시간 초과라고 적고 실패로 세지 않는다
+- 시간 초과(`timeouts` · `timedOutFiles`): 그 파일만 다시 돌린다. 처음 호출과 같은 `--package-root`를 주고, 파일 경로는 그 폴더 기준으로 바꿔 넘긴다(예: `--name test-rerun --package-root apps/frontend --shell -- "npx vitest run src/…/A.test.tsx"` — `timedOutFiles`의 `apps/frontend/src/…`에서 앞의 `apps/frontend/`를 뗀다). `npm --prefix … exec`나 `--config`로 저장소 루트에서 돌리지 않는다 — 설정을 읽지 못해 실패하고 루트에 `node_modules`가 생긴다. 혼자 통과하면 부하로 난 시간 초과라고 적고 실패로 세지 않는다
 - `failures.parsed`가 거짓이면 로그를 직접 읽는다
 - 도구가 본체(ESLint · TypeScript · Vitest)에 닿기 전에 준비 단계(npm `pre*` 훅 · 코드 생성 · 의존성 확인)에서 멈췄으면, 그 사실과 **로그 끝에 준비 단계가 남긴 복구 안내를 그대로** 옮긴다(예: 「`apps/backend`에서 `uv sync`를 먼저 돌리세요」). 안내가 없으면 없다고 적는다
 
@@ -58,7 +58,7 @@
   git worktree add --detach "$MERGED" <base>
   git -C "$MERGED" merge --no-commit --no-ff <리뷰한 HEAD sha>
   # 그 트리의 의존성을 설치한 뒤
-  node "$RULES_DIR/../scripts/review-tool.mjs" --dir "$REPORT_DIR" --run "$REPORT_BASENAME" --repo "$MERGED" --name <같은 이름> --compares <실패한 호출의 callId> --tree merged -- <같은 명령>
+  node "$RULES_DIR/../scripts/review-tool.mjs" --dir "$REPORT_DIR" --run "$REPORT_BASENAME" --repo "$MERGED" --package-root <같은 패키지 루트> --name <같은 이름> --compares <실패한 호출의 callId> --tree merged -- <같은 명령>
   git worktree remove --force "$MERGED"
   ```
 
