@@ -46,13 +46,13 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { closeSync, existsSync, openSync, rmSync, writeFileSync } from 'node:fs'
 import { constants } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { writeTextAtomic } from './lib/atomic-write.mjs'
 import { readJsonFile } from './lib/read-text.mjs'
 import { withFileLock } from './lib/file-lock.mjs'
-import { TOOL_COMPARISON_TREES, replacementOf } from './lib/flow-steps.mjs'
+import { TOOL_COMPARISON_TREES, replacementOf, toolPackageRoots } from './lib/flow-steps.mjs'
 import { REUSE_TOOL_NAME } from './lib/reuse-state.mjs'
 import { logPhase, readEvents, recordPhase, requireStartedTimeline } from './lib/run-record.mjs'
 import { classifyFailures, failureCounts, failureLocations } from './lib/tool-failures.mjs'
@@ -66,10 +66,10 @@ const die = message => {
 const argv = process.argv.slice(2)
 const separator = argv.indexOf('--')
 const flags = separator === -1 ? argv : argv.slice(0, separator)
-const command = separator === -1 ? [] : argv.slice(separator + 1)
+let command = separator === -1 ? [] : argv.slice(separator + 1)
 
 // `call-id`는 `--detach`가 띄운 프로세스에 넘기는 값이다 — 부모가 이미 잡아 둔 로그와 `tool.start`를 이어 쓴다.
-const VALUE_FLAGS = new Set(['dir', 'run', 'name', 'repo', 'timeout', 'attempt', 'call-id', 'out', 'compares', 'tree'])
+const VALUE_FLAGS = new Set(['dir', 'run', 'name', 'repo', 'package-root', 'timeout', 'attempt', 'call-id', 'out', 'compares', 'tree'])
 const BOOL_FLAGS = new Set(['shell', 'detach', 'wait', 'queue'])
 const values = new Map()
 for (let at = 0; at < flags.length; at += 1) {
@@ -230,8 +230,60 @@ if (values.get('wait') === true) {
 
 const name = values.get('name')
 if (!name || !/^[a-z][a-z0-9-]*$/.test(name)) die('--name <도구 이름>이 필요하다(lint·typecheck·test·build처럼 소문자와 -)')
-if (!command.length) die('돌릴 명령을 -- 뒤에 준다')
-const shell = values.get('shell') === true
+const repo = values.get('repo') ?? process.cwd()
+let shell = values.get('shell') === true
+
+// 패키지 루트에서 돌린다. 2026-12-09 실행은 오케스트레이터가 test를 `npm --prefix apps/frontend exec -- vitest …`로 짜서
+// 저장소 루트에서 돌렸다 — 설정의 경로 별칭이 풀리지 않아 실패했고, 루트에 node_modules가 생겼다. 같은 버전의 다음
+// 실행은 `npm --prefix apps/frontend run test`로 통과했다. 실행 폴더와 명령을 이 스크립트가 정하면 호출마다 달라지지 않는다.
+const packageRoot = values.get('package-root')?.replaceAll('\\', '/').replace(/(?<=.)\/+$/, '') || undefined
+let runCwd = repo
+let skipNoScript = false
+if (values.has('package-root')) {
+  if (!packageRoot || isAbsolute(packageRoot) || packageRoot.split('/').includes('..')) die(`--package-root는 저장소 안의 폴더를 저장소 루트 기준으로 준다(받은 값 ${JSON.stringify(values.get('package-root'))})`)
+  runCwd = resolve(repo, packageRoot)
+  const manifestPath = join(runCwd, 'package.json')
+  if (!existsSync(manifestPath)) die(`--package-root ${packageRoot}: 그 폴더에 package.json이 없다(${manifestPath})`)
+  if (!command.length) {
+    let scripts
+    try {
+      scripts = readJsonFile(manifestPath)?.scripts ?? {}
+    } catch (error) {
+      die(`--package-root ${packageRoot}: package.json을 읽지 못했다 — ${error.message}`)
+    }
+    if (typeof scripts[name] === 'string' && scripts[name].trim() !== '') {
+      command = [`npm run ${name}`]
+      shell = true
+    } else {
+      skipNoScript = true
+    }
+  }
+}
+// 도구는 패키지 루트에서만 돈다. 2026-12-09 실행은 `npx vitest run …`을 저장소 루트에서 돌렸다 — 설치본을 찾지 못한 npx가
+// 다른 버전을 내려받아 돌렸고, 그 저장소의 설정을 읽지 않아 테스트 21개 중 15개가 변경과 관계없이 실패했다. preflight가
+// 남긴 범위가 있을 때만 본다(없으면 이 스크립트를 따로 부른 것이다). 비교할 트리도 git 작업 트리이므로 같은 방법으로 본다.
+// 기존 구현 검색은 플러그인 자신의 스크립트를 저장소 루트에서 돌리는 호출이라 보지 않는다.
+if (name !== REUSE_TOOL_NAME) {
+  let scope = null
+  try {
+    scope = readJsonFile(join(dir, '.timing', `${run}.scope.json`))
+  } catch {
+    // preflight를 거치지 않았다
+  }
+  if (Array.isArray(scope?.packageRoots)) {
+    const allowed = toolPackageRoots(scope.packageRoots, scope.files)
+    let prefix = null
+    try {
+      prefix = execFileSync('git', ['rev-parse', '--show-prefix'], { cwd: runCwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim().replace(/\/+$/, '') || '.'
+    } catch {
+      // git 작업 트리가 아니다 — 아래에서 트리를 읽지 못해 멈춘다
+    }
+    if (prefix !== null && !allowed.includes(prefix)) {
+      die(`실행 폴더 ${prefix}는 도구를 돌릴 패키지 루트(${allowed.join(', ') || '없음'})가 아니다 — --package-root <패키지 루트>를 준다(비교 호출은 --repo <비교할 트리> --package-root <패키지 루트>). 저장소 루트에서 npm --prefix … exec나 npx로 도구를 부르지 않는다`)
+    }
+  }
+}
+if (!command.length && !skipNoScript) die('돌릴 명령을 -- 뒤에 준다 — --package-root <폴더>를 주면 그 package.json의 스크립트를 돌린다')
 if (shell && command.length !== 1) {
   die(`--shell은 셸 명령 문자열 하나를 받는다(받은 인자 ${command.length}개) — 인자 배열을 이어 붙이면 인자 안의 공백이 다시 쪼개진다`)
 }
@@ -241,7 +293,6 @@ if (!Number.isFinite(timeoutSec) || timeoutSec <= 0) die('--timeout은 양수(�
 if (timeoutSec * 1000 > 2 ** 31 - 1) die('--timeout은 2147483초(약 24일)보다 짧아야 한다')
 const attempt = values.has('attempt') ? Number(values.get('attempt')) : 1
 if (!Number.isInteger(attempt) || attempt < 1) die('--attempt는 1 이상의 정수다')
-const repo = values.get('repo') ?? process.cwd()
 // 차례를 기다리는 호출은 띄워 두는 호출이다 — 부른 쪽이 기다리면 차례를 스크립트에 맡기는 뜻이 없다.
 const queue = values.get('queue') === true
 if (queue && values.get('detach') !== true && !values.has('call-id')) die('--queue는 --detach와 함께 준다 — 띄우고 바로 돌아오며, 앞서 띄운 도구가 끝난 뒤에 시작한다')
@@ -259,7 +310,16 @@ if (compares !== undefined) {
 }
 // 돌린 명령. 같은 이름의 호출이 여럿일 때(패키지 루트마다 test) 어느 범위의 결과인지 가른다.
 const commandText = shell ? command[0] : command.join(' ')
-const comparison = compares === undefined ? {} : { compares, tree }
+const comparison = { ...(compares === undefined ? {} : { compares, tree }), ...(packageRoot ? { packageRoot } : {}) }
+
+// 스크립트가 없으면 돌리지 않는다. 이유는 이 스크립트가 남긴다 — 오케스트레이터가 package.json을 읽고 따로 적지 않는다.
+if (skipNoScript) {
+  const where = `${packageRoot === '.' ? '' : `${packageRoot}/`}package.json`
+  logPhase(dir, run, 'tool.skipped', { name, reasonCode: 'no-script', reason: `${where}에 ${name} 스크립트가 없다` })
+  process.stdout.write(`${JSON.stringify({ name, skipped: true, reasonCode: 'no-script', packageRoot }, null, 2)}
+`)
+  process.exit(0)
+}
 
 // 어느 트리에서 잰 결과인지(C-9 `treeSha`). 재지 못하면 돌리지 않는다 — 출처 없는 수치가 된다.
 const readTreeSha = () => {
@@ -288,7 +348,9 @@ const KILL_GRACE_MS = 5000
 const FORWARDED = ['SIGINT', 'SIGTERM', 'SIGHUP']
 
 const runTool = () => new Promise(resolve => {
-  const options = { cwd: repo, windowsHide: true, detached: !WINDOWS, stdio: ['ignore', 'pipe', 'pipe'] }
+  // npx는 설치본을 찾지 못하면 터미널이 없을 때 묻지 않고 내려받는다. 리뷰 중에는 내려받지 않고 실패하게 한다
+  // (`npx canceled due to missing packages and no YES option`) — 내려받은 다른 버전이 돌면 결과가 그 프로젝트의 것이 아니다.
+  const options = { cwd: runCwd, env: { ...process.env, npm_config_yes: 'false' }, windowsHide: true, detached: !WINDOWS, stdio: ['ignore', 'pipe', 'pipe'] }
   const child = shell ? spawn(command[0], { ...options, shell: true }) : spawn(command[0], command.slice(1), options)
   const stdout = []
   const stderr = []
@@ -420,7 +482,8 @@ if (values.get('detach') === true) {
     rmSync(logPath, { force: true })
     die(`${launchPhase}를 남기지 못해 ${name}을 띄우지 않았다 — 다시 부른다: ${String(error.stderr || error.message).trim()}`)
   }
-  const forwarded = flags.filter(arg => arg !== '--detach')
+  // 명령을 package.json에서 정했으면 띄운 프로세스에는 그 명령과 --shell을 그대로 넘긴다
+  const forwarded = [...flags.filter(arg => arg !== '--detach'), ...(shell && !flags.includes('--shell') ? ['--shell'] : [])]
   const pid = launchDetached([fileURLToPath(import.meta.url), ...forwarded, '--call-id', callId, '--', ...command], process.cwd())
   if (pid === undefined) {
     // 돌지 않았다는 끝이다(`launched: false`). `--wait`는 이 호출을 결과가 아니라 다시 돌릴 대상(`lost`)으로 내고,
@@ -503,7 +566,7 @@ logPhase(dir, run, 'tool.done', { name, exit, treeSha, callId, ...comparison, ..
 
 const header = [
   shell ? `$ ${command[0]}` : `$ ${JSON.stringify(command)}`,
-  `# cwd ${repo} · HEAD ${treeSha}`,
+  `# cwd ${runCwd} · HEAD ${treeSha}`,
   `# exit ${exit} · signal ${result.signal ?? 'none'} · timedOut ${timedOut} · ${durationSec}s${spawnError ? ` · spawnError ${spawnError}` : ''}`,
   '--- stdout ---',
   '',

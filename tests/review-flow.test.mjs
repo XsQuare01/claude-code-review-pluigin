@@ -92,9 +92,32 @@ test('기록이 없으면 preflight, 의도 파일이 없으면 의도 수집, �
   assert.deepEqual(first.packageRoots, ['apps/frontend'])
   // scope.json의 packageRoots는 { root, files }다 — 안내문에 폴더 이름이 나가야 한다(2.31.0은 [object Object]였다)
   const objects = decide([start()], { scope: { packageRoots: [{ root: 'apps/frontend', files: 3 }, { root: 'apps/admin', files: 1 }] } })
-  assert.match(objects.do[0].note, /패키지 루트\(apps\/frontend, apps\/admin\)/)
   assert.doesNotMatch(JSON.stringify(objects.do), /object Object/)
   assert.ok(objects.do[0].argv.includes('--queue'), '도구는 차례로 돌도록 --queue로 띄운다')
+  // 명령은 오케스트레이터가 짜지 않는다 — 패키지 루트마다 그대로 부를 줄이 나가고, 명령 자리(`--` 뒤)는 비어 있다.
+  // 2026-12-09 OpenCode 실행은 오케스트레이터가 짠 `npm --prefix … exec -- vitest`가 저장소 루트에서 돌아 실패했다.
+  const launches = objects.do.filter(one => one.argv.some(arg => arg.endsWith('review-tool.mjs')))
+  assert.deepEqual(launches.map(one => [one.argv[one.argv.indexOf('--package-root') + 1], one.argv[one.argv.indexOf('--name') + 1]]), [
+    ['apps/frontend', 'lint'], ['apps/frontend', 'typecheck'], ['apps/frontend', 'test'],
+    ['apps/admin', 'lint'], ['apps/admin', 'typecheck'], ['apps/admin', 'test'],
+  ])
+  assert.ok(launches.every(one => !one.argv.includes('--') && !/<[^>]*명령>/.test(one.command)), '채워 넣을 명령 자리가 없어야 한다')
+  // 문서만 바뀐 패키지 루트(모노레포 루트의 docs)에서는 돌리지 않는다
+  const monorepo = { packageRoots: [{ root: 'apps/frontend', files: 2 }, { root: '.', files: 3 }], files: ['apps/frontend/src/a.ts', 'apps/frontend/README.md', 'docs/a.md', 'docs/b.md', 'README.md'] }
+  assert.deepEqual(decide([start()], { scope: monorepo }).toolRoots, ['apps/frontend'])
+  assert.deepEqual(decide([start()], { scope: { ...monorepo, files: [...monorepo.files, 'tools/build.mjs'] } }).toolRoots, ['apps/frontend', '.'])
+  // 의존성이 없는 루트 package.json은 아래 패키지의 스크립트를 넘겨 부르기만 한다 — 아래 패키지도 돌 때는 뺀다(같은 검사를 두 번 돌린다)
+  const forwarding = { ...monorepo, packageRoots: [{ root: 'apps/frontend', files: 2, dependencies: 40 }, { root: '.', files: 4, dependencies: 0 }], files: [...monorepo.files, 'tools/build.mjs'] }
+  assert.deepEqual(decide([start()], { scope: forwarding }).toolRoots, ['apps/frontend'])
+  // 혼자 남으면 그대로 둔다 — 의존성 없이 node --test를 돌리는 패키지일 수 있다
+  assert.deepEqual(decide([start()], { scope: { ...forwarding, files: ['tools/build.mjs', 'docs/a.md'] } }).toolRoots, ['.'])
+  // 돌릴 폴더가 없으면(문서만 바뀜 · package.json 없음) 저장소 루트로 채우지 않고, 건너뛴 이유를 남기는 줄만 준다
+  for (const scope of [{ ...monorepo, files: ['apps/frontend/README.md', 'docs/a.md'] }, { packageRoots: [], files: ['src/a.ts'] }]) {
+    const none = decide([start()], { scope })
+    assert.equal(none.step, 'tools')
+    assert.deepEqual(none.toolRoots, [])
+    assert.ok(none.do.length === 3 && none.do.every(one => one.argv.includes('reasonCode=no-package-root') && !one.argv.some(arg => arg.endsWith('review-tool.mjs'))), JSON.stringify(none.do))
+  }
   // 차례를 기다리는 도구(tool.queued)도 띄운 것이다 — 시작하기를 기다리지 않고 다음 단계로 간다
   assert.equal(decide([start(), ...['lint', 'typecheck', 'test'].map(name => ev('tool.queued', { name, callId: `q-${name}` }))]).step, 'plan-modules')
   const partial = decide([start(), ev('tool.start', { name: 'lint' }), ev('tool.skipped', { name: 'test', reasonCode: 'no-script' })])

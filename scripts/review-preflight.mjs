@@ -244,6 +244,16 @@ const changed = (() => {
   }
 })()
 
+/** 패키지 루트의 package.json에 적힌 의존성 수(`dependencies` + `devDependencies`). 읽지 못하면 남기지 않는다 */
+const dependencyCount = root => {
+  try {
+    const manifest = readJsonFile(join(repo, root, 'package.json'))
+    return { dependencies: Object.keys(manifest?.dependencies ?? {}).length + Object.keys(manifest?.devDependencies ?? {}).length }
+  } catch {
+    return {}
+  }
+}
+
 // 지적 대상으로 삼는 파일(C-5). 이름 규칙으로 빼는 테스트·mock 파일과 React 규칙이 다루지 않는 언어의 파일은
 // 여기서 센다 — `scope.done`의 수다. 앱 경계는 HEAD 트리의 매니페스트로 정한다.
 const scope = (() => {
@@ -385,7 +395,9 @@ const logged = (() => {
   try {
     writeTextAtomic(join(dir, '.timing', `${run}.scope.json`), `${JSON.stringify({
       schemaVersion: 1, runId: identity.runId, mergeBase, head: identity.head, files: scope.files, excluded: scope.excluded,
-      outside: scope.outside, otherApps: scope.otherApps, packageRoots: scope.packageRoots,
+      outside: scope.outside, otherApps: scope.otherApps,
+      // 의존성 수를 함께 남긴다 — 의존성이 없는 package.json은 아래 패키지로 넘겨 부르기만 하므로 도구를 돌릴 폴더에서 뺀다
+      packageRoots: scope.packageRoots.map(entry => ({ ...entry, ...dependencyCount(entry.root) })),
     }, null, 2)}\n`)
     // 검토 안 함이 없어도 0을 남긴다 — 이 필드가 없는 기록은 가르지 않은 예전 실행이다
     execFileSync(process.execPath, [TIMELINE, '--dir', dir, '--run', run, '--phase', 'scope.done', '--data',
@@ -451,7 +463,7 @@ const out = [
   ...(workflow === 'full' ? [capabilities.perTaskNotification
     ? `기존 구현 검색 예정 — 05를 뺀 모듈을 먼저 띄우고, 그동안 검색 계획을 써 review-reuse.mjs로 후보를 모은다. 05는 검색이 끝난 뒤 띄운다(C-6C)`
     : `기존 구현 검색 예정 — 이 호스트는 띄운 작업이 다 끝나야 돌아온다. 첫 디스패치 전에 검색 계획을 써 review-reuse.mjs로 띄우고(기다리지 않는다), 그 뒤 05를 뺀 모듈을 띄운다. 05는 검색이 끝난 뒤 띄운다(C-6C)`] : []),
-  ...(workflow === 'full' ? [`도구 실행     lint·typecheck·test를 기본으로 돌린다 — 패키지 루트 폴더에서 review-tool.mjs --detach --queue로 연달아 띄우고(하나씩 차례로 돈다) 리포트 직전 --wait로 받는다. 돌리지 않는 도구는 이유(user-request·no-script·deps-missing·no-package-root)를 review-timeline.mjs --phase tool.skipped로 남긴다(C-6)`] : []),
+  ...(workflow === 'full' ? [`도구 실행     lint·typecheck·test를 기본으로 돌린다 — review-flow.mjs next가 준 줄(review-tool.mjs --package-root <폴더> --detach --queue)을 그대로 불러 연달아 띄우고(하나씩 차례로 돈다) 리포트 직전 --wait로 받는다. 돌리지 않는 도구는 이유(user-request·no-script·deps-missing·no-package-root)를 review-timeline.mjs --phase tool.skipped로 남긴다(C-6)`] : []),
   `리뷰 에이전트  첫 디스패치 전에 작업 도구의 에이전트 목록에서 react-code-review-plugin:rule-module-reviewer를 찾는다. 없으면 리뷰하지 않고 review-tasks.mjs cancel --all --reason agent-unavailable로 멈춘다 — 직접 리뷰하거나 다른 에이전트로 대신하지 않는다(C-6)`,
   '',
   `후보 모듈     ${candidates.length}개  ${candidates.map(module => module.id).join(' ')}`,

@@ -45,6 +45,32 @@ const quote = value => (/[\s"'$`&|<>()]/.test(value) ? `"${String(value).replace
 const shell = (argv, note) => ({ kind: 'shell', argv, command: argv.map(quote).join(' '), ...(note ? { note } : {}) })
 const judge = (what, writeTo, materials = []) => ({ kind: 'judge', what, ...(writeTo ? { writeTo } : {}), materials })
 
+/** 문서 파일 — 이것만 바뀐 패키지 루트에서는 lint·typecheck·test를 돌리지 않는다 */
+const DOC_FILE = /\.(md|mdx|markdown|txt|rst|adoc)$/i
+
+/**
+ * 도구를 돌릴 패키지 루트(저장소 루트 기준 폴더 이름). `entries`는 preflight `scope.json`의 `packageRoots`다
+ * (`{ root, files, dependencies? }` 또는 폴더 이름).
+ *
+ * - 리뷰 대상 파일마다 가장 깊은 패키지 루트를 주인으로 보고, 문서가 아닌 파일을 가진 루트만 고른다. 2026-12-09 실행은
+ *   `docs/` 아래 `.md` 3개 때문에 모노레포의 저장소 루트가 도구를 돌릴 폴더로 안내됐다
+ * - 의존성이 하나도 없는 package.json은 아래 패키지의 스크립트를 대신 불러 주는 것뿐이다. 그 아래의 패키지 루트도 돌 때는
+ *   뺀다 — 같은 검사를 두 번 돌린다. 혼자 남으면 그대로 둔다(의존성 없이 `node --test`를 돌리는 패키지)
+ * - 고른 것이 없으면 빈 배열이다 — 도구를 돌릴 곳이 없다(`no-package-root`). 파일 목록을 받지 못했으면 가르지 않는다
+ */
+export function toolPackageRoots(entries, files) {
+  const list = (entries ?? []).map(entry => (typeof entry === 'string' ? { root: entry } : entry)).filter(entry => typeof entry?.root === 'string')
+  const roots = list.map(entry => entry.root)
+  if (!Array.isArray(files) || !files.length) return roots
+  const depth = root => (root === '.' ? 0 : root.length)
+  const under = (root, path) => root === '.' || path === root || path.startsWith(`${root}/`)
+  const owner = file => roots.filter(root => under(root, file)).sort((a, b) => depth(b) - depth(a))[0]
+  const withCode = new Set(files.filter(file => typeof file === 'string' && !DOC_FILE.test(file)).map(owner).filter(Boolean))
+  const picked = roots.filter(root => withCode.has(root))
+  const forwardsOnly = root => list.find(entry => entry.root === root)?.dependencies === 0 && picked.some(other => other !== root && under(root, other))
+  return picked.filter(root => !forwardsOnly(root))
+}
+
 const lastIndex = (events, predicate) => {
   for (let at = events.length - 1; at >= 0; at -= 1) if (predicate(events[at])) return at
   return -1
@@ -107,18 +133,35 @@ export function decideStep(ctx) {
   const missingTools = TOOL_NAMES.filter(name => !toolSeen(name))
   if (missingTools.length) {
     // scope.json의 packageRoots는 `{ root, files }`다 — 안내문에는 폴더 이름만 쓴다(2.31.0까지 `[object Object]`로 나갔다).
-    const roots = ctx.scope?.packageRoots?.length ? ctx.scope.packageRoots : [{ root: '.' }]
-    const rootNames = roots.map(entry => (typeof entry === 'string' ? entry : entry?.root)).filter(Boolean).join(', ')
+    const roots = ctx.scope?.packageRoots ?? []
+    // 도구를 돌릴 폴더. 문서만 바뀐 패키지 루트와, 아래 패키지의 스크립트를 넘겨 부르기만 하는 루트는 뺀다.
+    const toolRoots = toolPackageRoots(roots, ctx.scope?.files)
+    // 돌릴 폴더가 없으면 저장소 루트로 채우지 않는다 — 건너뛴 이유를 남기는 줄만 준다. package.json이 없는 저장소이거나
+    // 문서만 바뀐 리뷰다.
+    if (!toolRoots.length) {
+      return result('tools', {
+        missing: missingTools,
+        packageRoots: roots,
+        toolRoots,
+        do: missingTools.map(name => shell(
+          node('review-timeline.mjs', ...base, '--phase', 'tool.skipped', '--set', `name=${name}`, '--set', 'reasonCode=no-package-root', '--set', 'reason=리뷰 대상에 도구를 돌릴 패키지 루트가 없다 — package.json 아래의 코드 파일이 없다'),
+          '이 줄 그대로 부른다 — 저장소 루트에서 도구를 돌리지 않는다')),
+        then: 'review-flow.mjs next',
+      })
+    }
     return result('tools', {
       missing: missingTools,
       packageRoots: roots,
+      toolRoots,
       do: [
+        // 명령은 주지 않는다. 실행 폴더와 명령(`npm run <이름>`)은 review-tool.mjs가 그 package.json에서 정하고, 스크립트가
+        // 없으면 건너뛴 이유(no-script)도 직접 남긴다. 2026-12-09 실행은 오케스트레이터가 짠 명령이 저장소 루트에서 돌아 실패했다.
+        ...toolRoots.flatMap(root => missingTools.map(name => shell(
+          node('review-tool.mjs', ...base, '--name', name, '--package-root', root, '--detach', '--queue'),
+          `이 줄 그대로 부른다 — 명령을 직접 짜지 않는다. ${root === '.' ? '' : `${root}/`}package.json의 ${name} 스크립트를 그 폴더에서 돌리고, 스크립트가 없으면 건너뛴 기록을 남긴다. 대상 저장소 지시가 인자를 정해 두었을 때만 끝에 --shell -- "npm run ${name} -- <인자>"를 붙인다`))),
         ...missingTools.map(name => shell(
-          [...node('review-tool.mjs', ...base, '--name', name, '--shell', '--detach', '--queue', '--'), `<패키지 루트의 ${name} 명령>`],
-          `패키지 루트(${rootNames})의 package.json에 ${name} 스크립트가 있으면 수정 옵션 없이 그 명령을 준다`)),
-        ...missingTools.map(name => shell(
-          node('review-timeline.mjs', ...base, '--phase', 'tool.skipped', '--set', `name=${name}`, '--set', 'reasonCode=<user-request|no-script|deps-missing|no-package-root>', '--set', 'reason=<확인한 내용>'),
-          `${name}을 돌리지 않을 때만 — 이유는 닫힌 목록에서 고른다. 시간이 걸린다는 것은 이유가 아니다`)),
+          node('review-timeline.mjs', ...base, '--phase', 'tool.skipped', '--set', `name=${name}`, '--set', 'reasonCode=<user-request|deps-missing>', '--set', 'reason=<확인한 내용>'),
+          `${name}을 돌리지 않을 때만 — 이유는 닫힌 목록에서 고른다. 시간이 걸린다는 것은 이유가 아니다. 스크립트가 없는 경우(no-script)는 위 호출이 남긴다`)),
       ],
       then: '--detach --queue로 연달아 띄우고 바로 review-flow.mjs next — 끝나기를 기다리지 않는다. 한 번에 하나씩 도는 차례는 스크립트가 지킨다',
     })
@@ -263,7 +306,7 @@ export function decideStep(ctx) {
       lost,
       do: [
         ...lost.map(one => shell(
-          [...node('review-tool.mjs', ...base, '--name', one.name, '--shell', '--'), one.command ?? `<패키지 루트의 ${one.name} 명령>`],
+          [...node('review-tool.mjs', ...base, '--name', one.name, ...(one.packageRoot ? ['--package-root', one.packageRoot] : []), '--shell', '--'), one.command ?? `<패키지 루트의 ${one.name} 명령>`],
           `${one.name}(${one.callId})은 돌지 않았다 — 같은 명령을 --detach 없이 다시 돌린다`)),
         waitAndCollect,
       ],
@@ -287,8 +330,8 @@ export function decideStep(ctx) {
             ? `${what}은 지금 base에 합친 트리에서도 실패했다. 따라잡아도 남는 실패다 — 이 변경이 만든 것인지는 합치기 전의 base 끝에서 같은 범위를 돌려 가린다(C-6). base 끝에서 통과하면 이 변경이 만든 실패다`
             : `${what}이 실패했다(종료 코드 ${one.exit ?? '없음'}). 이 변경이 만든 실패인지 가린다 — 결과의 failures가 가른 무리(inChange · outsideChange · untracked)와 로그를 보고, 비교할 트리에서 같은 범위를 다시 돌린다. 비교할 트리는 merge-base를 꺼낸 worktree이고, preflight가 「base 앞섬」이 같은 파일을 바꿨다고 했으면 지금 base에 리뷰한 HEAD를 합친 worktree다`,
             null, [log, join(dir, '.timing', `${run}.tools.json`)]),
-          shell([...node('review-tool.mjs', ...base, '--repo', '<비교할 트리>', '--name', one.name, '--compares', one.callId, '--tree', needBaseTip ? 'base-tip' : `<${TOOL_COMPARISON_TREES.join('|')}>`, '--shell', '--'), `<${one.command ?? `처음과 같은 ${one.name} 명령`}>`],
-            '--compares가 이 비교를 실패한 호출에 잇는다 — 없으면 비교로 세지 않는다. 끝나면 review-flow.mjs next가 결과를 다시 받게 한다. 두 결과를 리포트의 도구 실행 결과에 함께 적는다'),
+          shell([...node('review-tool.mjs', ...base, '--repo', '<비교할 트리>', ...(one.packageRoot ? ['--package-root', one.packageRoot] : []), '--name', one.name, '--compares', one.callId, '--tree', needBaseTip ? 'base-tip' : `<${TOOL_COMPARISON_TREES.join('|')}>`, '--shell', '--'), `<${one.command ?? `처음과 같은 ${one.name} 명령`}>`],
+            '--repo에는 비교할 트리의 맨 위 폴더를 준다 — 그 안의 같은 패키지 루트에서 돈다. --compares가 이 비교를 실패한 호출에 잇는다 — 없으면 비교로 세지 않는다. 끝나면 review-flow.mjs next가 결과를 다시 받게 한다. 두 결과를 리포트의 도구 실행 결과에 함께 적는다'),
           shell(node('review-timeline.mjs', ...base, '--phase', 'tool.uncompared', '--set', `name=${one.name}`, '--set', `callId=${one.callId}`, '--set', `reasonCode=<${TOOL_UNCOMPARED_REASONS.join('|')}>`, '--set', 'reason=<시도한 작업과 본 오류>'),
             '비교하지 않을 때만 — 이유는 닫힌 목록에서 고르고, reason에 무엇을 시도했고 어떤 오류를 봤는지 적는다(없으면 이유로 치지 않는다). 리포트에 「baseline 미측정」과 같은 내용을 적는다. 시간이 걸린다는 것은 이유가 아니다'),
           ...(one.unlinked?.length ? [judge(`${one.name} 호출 ${one.unlinked.join(', ')}은 다른 트리에서 돌았지만 --compares가 없어 비교로 세지 않았다. 이 실패의 비교였다면 같은 명령을 --compares ${one.callId} --tree <종류>와 함께 다시 돌린다`)] : []),
@@ -448,8 +491,9 @@ export function lostToolsNotRerun(events, toolResults) {
   return (toolResults?.lost ?? [])
     .filter(call => typeof call?.callId === 'string' && call.name !== 'reuse-search' && replacementOf(events, call.callId) === null)
     .map(call => {
-      const command = events.find(event => event?.callId === call.callId && typeof event.command === 'string')?.command
-      return { name: call.name, callId: call.callId, ...(command ? { command } : {}), ...(call.reason ? { reason: call.reason } : {}) }
+      const launched = events.find(event => event?.callId === call.callId && typeof event.command === 'string')
+      const command = launched?.command
+      return { name: call.name, callId: call.callId, ...(command ? { command } : {}), ...(launched?.packageRoot ? { packageRoot: launched.packageRoot } : {}), ...(call.reason ? { reason: call.reason } : {}) }
     })
 }
 

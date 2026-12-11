@@ -316,19 +316,28 @@ test('실패 경로가 패키지 루트 기준이면 scope.json의 packageRoots�
   mkdirSync(join(ctx.repo, 'apps', 'web', 'src'), { recursive: true })
   writeFileSync(join(ctx.repo, 'apps', 'web', 'src', 'changed.test.ts'), 'c\n')
   writeFileSync(join(ctx.repo, 'apps', 'web', 'src', 'other.test.ts'), 'o\n')
+  writeFileSync(join(ctx.repo, 'apps', 'web', 'package.json'), '{"name":"web","private":true}')
   git('add', 'apps')
   git('commit', '-qm', 'files')
   writeFileSync(join(ctx.dir, '.timing', `${RUN}.scope.json`), JSON.stringify({
     schemaVersion: 1, files: ['apps/web/src/changed.test.ts'], excluded: [], outside: [], packageRoots: [{ root: 'apps/web', files: 1 }],
   }), 'utf8')
   const report = [' FAIL  src/changed.test.ts > c', ' FAIL  src/other.test.ts > o', 'Error: Test timed out in 5000ms.'].join('\n')
-  const out = tool(ctx, '--name', 'test', '--', process.execPath, '-e', `console.log(${JSON.stringify(report)}); process.exit(1)`)
+  // 저장소 루트는 도구를 돌릴 패키지 루트가 아니다 — 돌리지 않고 거절한다. 2026-12-09 실행은 루트에서 npx vitest를 돌려
+  // 다른 버전을 내려받았고, 테스트 대부분이 변경과 관계없이 실패했다
+  const atRoot = tool(ctx, '--name', 'test', '--', process.execPath, '-e', 'process.exit(0)')
+  assert.notEqual(atRoot.status, 0)
+  assert.match(atRoot.stderr, /실행 폴더 \.는 도구를 돌릴 패키지 루트\(apps\/web\)가 아니다/)
+  assert.equal(linesOf(ctx).some(line => line.phase === 'tool.start'), false, '거절한 호출은 시작을 남기지 않는다')
+  // 기존 구현 검색은 플러그인 자신의 스크립트를 저장소 루트에서 돌린다 — 보지 않는다
+  assert.equal(tool(ctx, '--name', 'reuse-search', '--', process.execPath, '-e', 'process.exit(0)').status, 0)
+  const out = tool(ctx, '--name', 'test', '--package-root', 'apps/web', '--', process.execPath, '-e', `console.log(${JSON.stringify(report)}); process.exit(1)`)
   assert.equal(out.status, 0, out.stderr)
   assert.deepEqual(JSON.parse(out.stdout).failures, {
     parsed: true, files: 2, inChange: ['apps/web/src/changed.test.ts'], outsideChange: ['apps/web/src/other.test.ts'], untracked: [],
     timeouts: 1, timedOutFiles: ['apps/web/src/other.test.ts'],
   })
-  assert.deepEqual(linesOf(ctx).find(line => line.phase === 'tool.done').failureFiles, { inChange: 1, outsideChange: 1, untracked: 0 })
+  assert.deepEqual(linesOf(ctx).find(line => line.phase === 'tool.done' && line.name === 'test').failureFiles, { inChange: 1, outsideChange: 1, untracked: 0 })
 })
 
 // 기존 구현 검색(C-6C)도 review-tool --detach --name reuse-search로 띄우지만 lint·test 같은 도구가 아니다. 그 상태는
@@ -544,4 +553,77 @@ test('Windows: --queue로 띄우지 못한 호출은 돌지 않은 것으로 남
   assert.equal(outcome.lost[0].replacedBy, JSON.parse(rerun.stdout).callId)
   const check = spawnSync(process.execPath, [join(ROOT, 'scripts', 'review-timeline.mjs'), '--dir', ctx.dir, '--run', RUN, '--check'], { encoding: 'utf8' })
   assert.doesNotMatch(`${check.stdout}\n${check.stderr}`, /없이 끝난 도구/)
+})
+
+// 2026-12-09 OpenCode 실행: 오케스트레이터가 test 명령을 `npm --prefix apps/frontend exec -- vitest …`로 짜서 저장소
+// 루트에서 돌렸다. 설정의 경로 별칭이 풀리지 않아 실패했고, 다시 돌리느라 17분이 갔으며 루트에 node_modules가 생겼다.
+// 같은 버전의 다음 실행은 `npm --prefix apps/frontend run test`로 통과했다 — 명령과 실행 폴더가 호출마다 달랐다.
+const withPackage = (ctx, root, scripts) => {
+  mkdirSync(join(ctx.repo, root), { recursive: true })
+  writeFileSync(join(ctx.repo, root, 'package.json'), `${JSON.stringify({ name: 'app', scripts })}\n`)
+}
+
+test('--package-root를 주면 그 폴더에서 돌고, 명령이 없으면 그 package.json의 스크립트를 npm run으로 돌린다', t => {
+  const ctx = setup(t)
+  withPackage(ctx, 'apps/web', { lint: 'node -e "console.log(require(\'node:path\').basename(process.cwd()))"' })
+  const out = tool(ctx, '--name', 'lint', '--package-root', 'apps/web')
+  assert.equal(out.status, 0, out.stderr)
+  const result = JSON.parse(out.stdout)
+  assert.deepEqual([result.exit, result.command, result.packageRoot], [0, 'npm run lint', 'apps/web'])
+  assert.ok(result.tail.includes('web'), `패키지 루트에서 돌아야 한다: ${JSON.stringify(result.tail)}`)
+  const start = linesOf(ctx).find(line => line.phase === 'tool.start')
+  assert.deepEqual([start.command, start.packageRoot], ['npm run lint', 'apps/web'])
+  assert.match(readFileSync(result.log, 'utf8'), /# cwd .*apps.web /)
+})
+
+test('--package-root에 명령을 함께 주면 그 명령을 패키지 루트에서 돌린다', t => {
+  const ctx = setup(t)
+  withPackage(ctx, 'apps/web', {})
+  const out = tool(ctx, '--name', 'test', '--package-root', 'apps/web', '--', process.execPath, '-e', 'console.log(require("node:path").basename(process.cwd()))')
+  assert.equal(out.status, 0, out.stderr)
+  assert.deepEqual(JSON.parse(out.stdout).tail, ['web'])
+})
+
+test('package.json에 그 스크립트가 없으면 돌리지 않고 tool.skipped(no-script)를 스크립트가 남긴다', t => {
+  const ctx = setup(t)
+  withPackage(ctx, 'apps/web', { lint: 'eslint .' })
+  const out = tool(ctx, '--name', 'typecheck', '--package-root', 'apps/web', '--detach', '--queue')
+  assert.equal(out.status, 0, out.stderr)
+  assert.deepEqual(JSON.parse(out.stdout), { name: 'typecheck', skipped: true, reasonCode: 'no-script', packageRoot: 'apps/web' })
+  const lines = linesOf(ctx)
+  assert.deepEqual(lines.map(line => line.phase), ['run.start', 'tool.skipped'])
+  assert.deepEqual([lines[1].name, lines[1].reasonCode], ['typecheck', 'no-script'])
+  assert.match(lines[1].reason, /apps\/web\/package\.json/)
+})
+
+test('--package-root는 저장소 안의 package.json 폴더여야 한다', t => {
+  const ctx = setup(t)
+  mkdirSync(join(ctx.repo, 'docs'))
+  const missing = tool(ctx, '--name', 'lint', '--package-root', 'docs')
+  assert.equal(missing.status, 2)
+  assert.match(missing.stderr, /package\.json이 없다/)
+  const outside = tool(ctx, '--name', 'lint', '--package-root', '../elsewhere')
+  assert.equal(outside.status, 2)
+  assert.match(outside.stderr, /저장소 안의 폴더/)
+  assert.deepEqual(linesOf(ctx).map(line => line.phase), ['run.start'])
+})
+
+test('--detach --queue --package-root는 띄운 프로세스도 패키지 루트에서 스크립트를 돌린다', async t => {
+  const ctx = setup(t)
+  withPackage(ctx, 'apps/web', { test: 'node -e "console.log(require(\'node:path\').basename(process.cwd()))"' })
+  const out = tool(ctx, '--name', 'test', '--package-root', 'apps/web', '--detach', '--queue')
+  assert.equal(out.status, 0, out.stderr)
+  const launched = JSON.parse(out.stdout)
+  const waited = tool(ctx, '--wait', '--timeout', '120')
+  assert.equal(waited.status, 0, waited.stderr)
+  const done = JSON.parse(readFileSync(launched.result, 'utf8'))
+  assert.deepEqual([done.status, done.output.exit, done.output.command], ['done', 0, 'npm run test'])
+  assert.ok(done.output.tail.includes('web'), JSON.stringify(done.output.tail))
+})
+
+test('도구에 npm_config_yes=false를 넘겨, npx가 설치본을 찾지 못해도 묻지 않고 내려받지 못하게 한다', t => {
+  const ctx = setup(t)
+  const out = tool(ctx, '--name', 'lint', '--', process.execPath, '-e', 'console.log("yes=" + process.env.npm_config_yes)')
+  assert.equal(out.status, 0, out.stderr)
+  assert.deepEqual(JSON.parse(out.stdout).tail, ['yes=false'])
 })
