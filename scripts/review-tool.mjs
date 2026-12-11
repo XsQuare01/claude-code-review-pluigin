@@ -53,6 +53,7 @@ import { writeTextAtomic } from './lib/atomic-write.mjs'
 import { readJsonFile } from './lib/read-text.mjs'
 import { withFileLock } from './lib/file-lock.mjs'
 import { TOOL_COMPARISON_TREES, replacementOf, toolPackageRoots } from './lib/flow-steps.mjs'
+import { packageManagerOf } from './lib/package-manager.mjs'
 import { REUSE_TOOL_NAME } from './lib/reuse-state.mjs'
 import { logPhase, readEvents, recordPhase, requireStartedTimeline } from './lib/run-record.mjs'
 import { classifyFailures, failureCounts, failureLocations } from './lib/tool-failures.mjs'
@@ -252,18 +253,21 @@ if (values.has('package-root')) {
       die(`--package-root ${packageRoot}: package.json을 읽지 못했다 — ${error.message}`)
     }
     if (typeof scripts[name] === 'string' && scripts[name].trim() !== '') {
-      command = [`npm run ${name}`]
+      command = [`${packageManagerOf(runCwd, repo)} run ${name}`]
       shell = true
     } else {
       skipNoScript = true
     }
   }
 }
+// 폴더를 주지 않은 호출만 본다. `--package-root`를 준 호출은 그 폴더에 package.json이 있으면 받는다 — 대상 저장소가
+// 검사를 저장소 루트에서 돌리라고 정해 두었으면(`turbo run lint` 등) `--package-root .`로 부를 수 있어야 한다. 2.31.2는
+// 폴더를 준 호출까지 목록과 견줘 거절했다. 실제 사고는 둘 다 폴더를 주지 않고 저장소 루트에서 돈 호출이었다.
 // 도구는 패키지 루트에서만 돈다. 2026-12-09 실행은 `npx vitest run …`을 저장소 루트에서 돌렸다 — 설치본을 찾지 못한 npx가
 // 다른 버전을 내려받아 돌렸고, 그 저장소의 설정을 읽지 않아 테스트 21개 중 15개가 변경과 관계없이 실패했다. preflight가
 // 남긴 범위가 있을 때만 본다(없으면 이 스크립트를 따로 부른 것이다). 비교할 트리도 git 작업 트리이므로 같은 방법으로 본다.
 // 기존 구현 검색은 플러그인 자신의 스크립트를 저장소 루트에서 돌리는 호출이라 보지 않는다.
-if (name !== REUSE_TOOL_NAME) {
+if (name !== REUSE_TOOL_NAME && !values.has('package-root')) {
   let scope = null
   try {
     scope = readJsonFile(join(dir, '.timing', `${run}.scope.json`))

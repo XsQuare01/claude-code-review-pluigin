@@ -329,6 +329,9 @@ test('실패 경로가 패키지 루트 기준이면 scope.json의 packageRoots�
   assert.notEqual(atRoot.status, 0)
   assert.match(atRoot.stderr, /실행 폴더 \.는 도구를 돌릴 패키지 루트\(apps\/web\)가 아니다/)
   assert.equal(linesOf(ctx).some(line => line.phase === 'tool.start'), false, '거절한 호출은 시작을 남기지 않는다')
+  // 폴더를 명시한 호출은 받는다 — 대상 저장소가 검사를 저장소 루트에서 돌리라고 정해 둔 경우다(turbo run lint 등)
+  writeFileSync(join(ctx.repo, 'package.json'), '{"name":"root","private":true}')
+  assert.equal(tool(ctx, '--name', 'lint', '--package-root', '.', '--', process.execPath, '-e', 'process.exit(0)').status, 0)
   // 기존 구현 검색은 플러그인 자신의 스크립트를 저장소 루트에서 돌린다 — 보지 않는다
   assert.equal(tool(ctx, '--name', 'reuse-search', '--', process.execPath, '-e', 'process.exit(0)').status, 0)
   const out = tool(ctx, '--name', 'test', '--package-root', 'apps/web', '--', process.execPath, '-e', `console.log(${JSON.stringify(report)}); process.exit(1)`)

@@ -605,6 +605,16 @@ The first full run on 2.29.2 (OpenCode on Windows) read everything: all 21 revie
 
 This is PATCH. No review was run with these changes.
 
+## Tools still run in repositories laid out differently (2.31.3)
+
+2.31.2 was written against one monorepo and shut out others. Read from the code, not from a run:
+
+- **Only calls without `--package-root` are refused.** 2.31.2 also refused `--package-root .` when the root was not on the list, so a repository that runs its checks from the root (`turbo run lint`) could not run them at all. Both incidents behind the check were calls that named no folder. A named folder is accepted if it has a `package.json`.
+- **The package manager is picked per package** (`scripts/lib/package-manager.mjs`): the `packageManager` field, then a lockfile, walking up from the package root to the repository root. If that manager is not installed, npm is used. 2.31.2 always ran `npm run <name>`.
+- **The target repository's instructions decide the command and the folder.** `steps/tools.md` used to allow only extra arguments. It now says to follow `AGENTS.md` and the like when they name a different script (`type-check`), a different folder, or arguments, still through `review-tool.mjs` with the folder named in `--package-root`. Commands are not guessed when the instructions say nothing.
+
+Not measured: no review was run with this change, in this monorepo or another repository. The first two items have tests; the third is wording. This is PATCH.
+
 ## The tool script picks the folder and the command (2.31.2)
 
 On 2026-12-09 the same PR was reviewed on 2.31.1 from two hosts. The OpenCode orchestrator wrote its own test command, `npm --prefix apps/frontend exec -- vitest run …`, which ran from the repository root. The path aliases in the app's config did not resolve, the run failed, and the rerun took 17 minutes and left a `node_modules` folder with 17,093 files at the root. A later run on the same version used `npm --prefix apps/frontend run test` and passed. The tools step only said to use "the package root's command"; the folder and the command were chosen by the orchestrator each time.
