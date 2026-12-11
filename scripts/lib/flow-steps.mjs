@@ -154,7 +154,7 @@ export function decideStep(ctx) {
       packageRoots: roots,
       toolRoots,
       do: [
-        // 명령은 주지 않는다. 실행 폴더와 명령(`npm run <이름>`)은 review-tool.mjs가 그 package.json에서 정하고, 스크립트가
+        // 명령은 주지 않는다. 실행 폴더와 명령(`<패키지 매니저> run <이름>`)은 review-tool.mjs가 그 package.json에서 정하고, 스크립트가
         // 없으면 건너뛴 이유(no-script)도 직접 남긴다. 2026-12-09 실행은 오케스트레이터가 짠 명령이 저장소 루트에서 돌아 실패했다.
         ...toolRoots.flatMap(root => missingTools.map(name => shell(
           node('review-tool.mjs', ...base, '--name', name, '--package-root', root, '--detach', '--queue'),
