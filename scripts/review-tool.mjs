@@ -44,8 +44,8 @@
 
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { closeSync, existsSync, openSync, rmSync, writeFileSync } from 'node:fs'
-import { constants } from 'node:os'
+import { closeSync, existsSync, mkdirSync, openSync, rmSync, writeFileSync } from 'node:fs'
+import { constants, tmpdir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -70,7 +70,7 @@ const flags = separator === -1 ? argv : argv.slice(0, separator)
 let command = separator === -1 ? [] : argv.slice(separator + 1)
 
 // `call-id`는 `--detach`가 띄운 프로세스에 넘기는 값이다 — 부모가 이미 잡아 둔 로그와 `tool.start`를 이어 쓴다.
-const VALUE_FLAGS = new Set(['dir', 'run', 'name', 'repo', 'package-root', 'timeout', 'attempt', 'call-id', 'out', 'compares', 'tree'])
+const VALUE_FLAGS = new Set(['dir', 'run', 'name', 'repo', 'package-root', 'allow-folder', 'timeout', 'attempt', 'call-id', 'out', 'compares', 'tree'])
 const BOOL_FLAGS = new Set(['shell', 'detach', 'wait', 'queue'])
 const values = new Map()
 for (let at = 0; at < flags.length; at += 1) {
@@ -260,14 +260,17 @@ if (values.has('package-root')) {
     }
   }
 }
-// 폴더를 주지 않은 호출만 본다. `--package-root`를 준 호출은 그 폴더에 package.json이 있으면 받는다 — 대상 저장소가
-// 검사를 저장소 루트에서 돌리라고 정해 두었으면(`turbo run lint` 등) `--package-root .`로 부를 수 있어야 한다. 2.31.2는
-// 폴더를 준 호출까지 목록과 견줘 거절했다. 실제 사고는 둘 다 폴더를 주지 않고 저장소 루트에서 돈 호출이었다.
+// 목록 밖의 폴더는 대상 저장소 지시가 그 폴더를 정해 두었을 때만 `--allow-folder "<지시 파일과 내용>"`으로 받는다(검사를
+// 저장소 루트에서 돌리게 한 저장소 — `turbo run lint` 등). 근거는 기록에 남는다. 2.31.3은 `--package-root`만 주면 받았다 —
+// 오케스트레이터가 지시 없이 `--package-root .`를 붙여 `npm --prefix apps/frontend exec -- vitest`를 부르면 2026-12-09의
+// 17:14 호출과 같은 틀린 결과가 다시 난다.
 // 도구는 패키지 루트에서만 돈다. 2026-12-09 실행은 `npx vitest run …`을 저장소 루트에서 돌렸다 — 설치본을 찾지 못한 npx가
 // 다른 버전을 내려받아 돌렸고, 그 저장소의 설정을 읽지 않아 테스트 21개 중 15개가 변경과 관계없이 실패했다. preflight가
 // 남긴 범위가 있을 때만 본다(없으면 이 스크립트를 따로 부른 것이다). 비교할 트리도 git 작업 트리이므로 같은 방법으로 본다.
 // 기존 구현 검색은 플러그인 자신의 스크립트를 저장소 루트에서 돌리는 호출이라 보지 않는다.
-if (name !== REUSE_TOOL_NAME && !values.has('package-root')) {
+const folderReason = typeof values.get('allow-folder') === 'string' ? values.get('allow-folder').trim() : undefined
+if (values.has('allow-folder') && !folderReason) die('--allow-folder에는 그 폴더에서 돌리라고 정한 대상 저장소 지시를 적는다(예: "AGENTS.md: lint는 저장소 루트에서 turbo run lint")')
+if (name !== REUSE_TOOL_NAME && !folderReason) {
   let scope = null
   try {
     scope = readJsonFile(join(dir, '.timing', `${run}.scope.json`))
@@ -283,7 +286,7 @@ if (name !== REUSE_TOOL_NAME && !values.has('package-root')) {
       // git 작업 트리가 아니다 — 아래에서 트리를 읽지 못해 멈춘다
     }
     if (prefix !== null && !allowed.includes(prefix)) {
-      die(`실행 폴더 ${prefix}는 도구를 돌릴 패키지 루트(${allowed.join(', ') || '없음'})가 아니다 — --package-root <패키지 루트>를 준다(비교 호출은 --repo <비교할 트리> --package-root <패키지 루트>). 저장소 루트에서 npm --prefix … exec나 npx로 도구를 부르지 않는다`)
+      die(`실행 폴더 ${prefix}는 도구를 돌릴 패키지 루트(${allowed.join(', ') || '없음'})가 아니다 — --package-root <그 목록의 폴더>를 준다. 대상 저장소 지시가 이 폴더에서 돌리라고 정해 두었을 때만 --allow-folder "<지시 파일과 내용>"을 함께 준다(비교 호출은 --repo <비교할 트리> --package-root <패키지 루트>). 저장소 루트에서 npm --prefix … exec나 npx로 도구를 부르지 않는다`)
     }
   }
 }
@@ -314,7 +317,7 @@ if (compares !== undefined) {
 }
 // 돌린 명령. 같은 이름의 호출이 여럿일 때(패키지 루트마다 test) 어느 범위의 결과인지 가른다.
 const commandText = shell ? command[0] : command.join(' ')
-const comparison = { ...(compares === undefined ? {} : { compares, tree }), ...(packageRoot ? { packageRoot } : {}) }
+const comparison = { ...(compares === undefined ? {} : { compares, tree }), ...(packageRoot ? { packageRoot } : {}), ...(folderReason ? { folderReason } : {}) }
 
 // 스크립트가 없으면 돌리지 않는다. 이유는 이 스크립트가 남긴다 — 오케스트레이터가 package.json을 읽고 따로 적지 않는다.
 if (skipNoScript) {
@@ -354,7 +357,13 @@ const FORWARDED = ['SIGINT', 'SIGTERM', 'SIGHUP']
 const runTool = () => new Promise(resolve => {
   // npx는 설치본을 찾지 못하면 터미널이 없을 때 묻지 않고 내려받는다. 리뷰 중에는 내려받지 않고 실패하게 한다
   // (`npx canceled due to missing packages and no YES option`) — 내려받은 다른 버전이 돌면 결과가 그 프로젝트의 것이 아니다.
-  const options = { cwd: runCwd, env: { ...process.env, npm_config_yes: 'false' }, windowsHide: true, detached: !WINDOWS, stdio: ['ignore', 'pipe', 'pipe'] }
+  // 그것만으로는 모자라다 — 한 번 내려받은 패키지는 npm 캐시의 `_npx`에 남아, 다음부터는 묻지도 내려받지도 않고 돈다.
+  // 2026-12-14에 이 머신에서 확인했다: 12-09에 내려받은 vitest 5.1.2가 `npm_config_yes=false`인데도 저장소 루트에서 돌았다.
+  // 캐시를 이 스크립트만 쓰는 폴더로 돌리면 npx는 그 폴더의 `_npx`만 보므로, 그 프로젝트에 설치된 것만 돈다. 스크립트가
+  // `npm install`을 부르는 저장소는 그 설치가 이 폴더를 캐시로 쓴다(느려질 뿐 결과는 같다).
+  const npxCache = join(tmpdir(), 'review-tool-npm-cache')
+  mkdirSync(npxCache, { recursive: true })
+  const options = { cwd: runCwd, env: { ...process.env, npm_config_yes: 'false', npm_config_cache: npxCache }, windowsHide: true, detached: !WINDOWS, stdio: ['ignore', 'pipe', 'pipe'] }
   const child = shell ? spawn(command[0], { ...options, shell: true }) : spawn(command[0], command.slice(1), options)
   const stdout = []
   const stderr = []

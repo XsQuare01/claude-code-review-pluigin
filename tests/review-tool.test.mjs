@@ -329,9 +329,15 @@ test('실패 경로가 패키지 루트 기준이면 scope.json의 packageRoots�
   assert.notEqual(atRoot.status, 0)
   assert.match(atRoot.stderr, /실행 폴더 \.는 도구를 돌릴 패키지 루트\(apps\/web\)가 아니다/)
   assert.equal(linesOf(ctx).some(line => line.phase === 'tool.start'), false, '거절한 호출은 시작을 남기지 않는다')
-  // 폴더를 명시한 호출은 받는다 — 대상 저장소가 검사를 저장소 루트에서 돌리라고 정해 둔 경우다(turbo run lint 등)
+  // 폴더를 명시해도 목록 밖이면 거절한다 — 지시 없이 --package-root .를 붙여 루트에서 돌리는 길을 막는다
   writeFileSync(join(ctx.repo, 'package.json'), '{"name":"root","private":true}')
-  assert.equal(tool(ctx, '--name', 'lint', '--package-root', '.', '--', process.execPath, '-e', 'process.exit(0)').status, 0)
+  const named = tool(ctx, '--name', 'lint', '--package-root', '.', '--', process.execPath, '-e', 'process.exit(0)')
+  assert.notEqual(named.status, 0)
+  assert.match(named.stderr, /--allow-folder/)
+  // 대상 저장소 지시가 그 폴더를 정해 두었으면 근거를 적어 받는다. 근거는 기록에 남는다
+  assert.notEqual(tool(ctx, '--name', 'lint', '--package-root', '.', '--allow-folder', ' ', '--', process.execPath, '-e', 'process.exit(0)').status, 0)
+  assert.equal(tool(ctx, '--name', 'lint', '--package-root', '.', '--allow-folder', 'AGENTS.md: lint는 루트에서', '--', process.execPath, '-e', 'process.exit(0)').status, 0)
+  assert.equal(linesOf(ctx).find(line => line.phase === 'tool.start' && line.name === 'lint').folderReason, 'AGENTS.md: lint는 루트에서')
   // 기존 구현 검색은 플러그인 자신의 스크립트를 저장소 루트에서 돌린다 — 보지 않는다
   assert.equal(tool(ctx, '--name', 'reuse-search', '--', process.execPath, '-e', 'process.exit(0)').status, 0)
   const out = tool(ctx, '--name', 'test', '--package-root', 'apps/web', '--', process.execPath, '-e', `console.log(${JSON.stringify(report)}); process.exit(1)`)
@@ -626,7 +632,8 @@ test('--detach --queue --package-root는 띄운 프로세스도 패키지 루트
 
 test('도구에 npm_config_yes=false를 넘겨, npx가 설치본을 찾지 못해도 묻지 않고 내려받지 못하게 한다', t => {
   const ctx = setup(t)
-  const out = tool(ctx, '--name', 'lint', '--', process.execPath, '-e', 'console.log("yes=" + process.env.npm_config_yes)')
+  const out = tool(ctx, '--name', 'lint', '--', process.execPath, '-e', 'console.log("yes=" + process.env.npm_config_yes); console.log(require("node:path").basename(process.env.npm_config_cache))')
   assert.equal(out.status, 0, out.stderr)
-  assert.deepEqual(JSON.parse(out.stdout).tail, ['yes=false'])
+  // 캐시도 따로 둔다 — 전에 내려받은 패키지는 npm 캐시의 _npx에 남아 yes=false여도 돈다(2026-12-14 확인)
+  assert.deepEqual(JSON.parse(out.stdout).tail, ['yes=false', 'review-tool-npm-cache'])
 })

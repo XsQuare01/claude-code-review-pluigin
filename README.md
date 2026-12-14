@@ -605,6 +605,16 @@ The first full run on 2.29.2 (OpenCode on Windows) read everything: all 21 revie
 
 This is PATCH. No review was run with these changes.
 
+## Folders off the list need a stated instruction, and npx cannot reuse an earlier download (2.31.4)
+
+Two holes in 2.31.2 and 2.31.3, both found by replaying the recorded test calls of the 2026-12-09 run against the same worktree.
+
+- **`--package-root` alone no longer admits a folder off the list.** 2.31.3 accepted any named folder with a `package.json`. An orchestrator could add `--package-root .` and run `npm --prefix apps/frontend exec -- vitest …` from the repository root, which is the 17:14 call of that run again. A folder off the list now needs `--allow-folder "<instruction file and what it says>"`, for repositories whose instructions run checks elsewhere (`turbo run lint` at the root). The text is recorded as `folderReason`.
+- **`npm_config_yes=false` did not stop a package downloaded earlier.** npx keeps downloads under `_npx` in the npm cache and runs them without asking. On 2026-12-14 the vitest 5.1.2 downloaded on 12-09 ran from the repository root with the setting on and rewrote 4,011 cache files there. Tools now also get `npm_config_cache` pointing at a folder only this script uses, so npx finds what the project installed and nothing else.
+- **The printed tool line says where a prescribed command goes.** The target repository in that run tells agents to run `npx vitest run --changed origin/main` instead of the full `npm test`; the 2.31.2 line ran the full script. The line's note and `steps/tools.md` now say to append `--shell -- "<the prescribed command>"` and keep `--package-root`.
+
+Checked by hand in that worktree: the two root calls of 12-09 and the `--package-root .` variant are refused; with a stated reason, `npx vitest` at the root is cancelled instead of run; the prescribed command starts in `apps/frontend` with the installed 5.0.0. That last run was cut off at the 900-second limit given for the check (the worktree is 39 commits behind its base, so `--changed` selects many files), so its test results were not read. No review was run. This is PATCH.
+
 ## Tools still run in repositories laid out differently (2.31.3)
 
 2.31.2 was written against one monorepo and shut out others. Read from the code, not from a run:
