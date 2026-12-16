@@ -158,7 +158,7 @@ export function decideStep(ctx) {
         // 없으면 건너뛴 이유(no-script)도 직접 남긴다. 2026-12-09 실행은 오케스트레이터가 짠 명령이 저장소 루트에서 돌아 실패했다.
         ...toolRoots.flatMap(root => missingTools.map(name => shell(
           node('review-tool.mjs', ...base, '--name', name, '--package-root', root, '--detach', '--queue'),
-          `이 줄 그대로 부른다 — 명령을 직접 짜지 않는다. ${root === '.' ? '' : `${root}/`}package.json의 ${name} 스크립트를 그 폴더에서 돌리고, 스크립트가 없으면 건너뛴 기록을 남긴다. 대상 저장소 지시가 인자를 정해 두었을 때만 끝에 --shell -- "npm run ${name} -- <인자>"를 붙인다`))),
+          `이 줄 그대로 부른다 — 명령을 직접 짜지 않는다. ${root === '.' ? '' : `${root}/`}package.json의 ${name} 스크립트를 그 폴더에서 돌리고, 스크립트가 없으면 건너뛴 기록을 남긴다. 대상 저장소 지시(AGENTS.md 등)가 ${name} 명령을 정해 두었으면(전체 대신 바뀐 파일만 돌리라는 지시 등) 이 줄 끝에 --shell -- "<지시가 정한 명령>"을 붙인다 — --package-root는 그대로 둔다`))),
         ...missingTools.map(name => shell(
           node('review-timeline.mjs', ...base, '--phase', 'tool.skipped', '--set', `name=${name}`, '--set', 'reasonCode=<user-request|deps-missing>', '--set', 'reason=<확인한 내용>'),
           `${name}을 돌리지 않을 때만 — 이유는 닫힌 목록에서 고른다. 시간이 걸린다는 것은 이유가 아니다. 스크립트가 없는 경우(no-script)는 위 호출이 남긴다`)),
