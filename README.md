@@ -605,6 +605,24 @@ The first full run on 2.29.2 (OpenCode on Windows) read everything: all 21 revie
 
 This is PATCH. No review was run with these changes.
 
+## The timeline check accepts the tool folder, and the search plan no longer carries quotes (2.31.5)
+
+Four fixes from the two 2026-12-16 runs of one PR (OpenCode and Claude Code, both on 2.31.4).
+
+- **`--check` failed on every run.** `review-tool.mjs` has written `packageRoot` on `tool.queued`, `tool.start` and `tool.done` since 2.31.2, and `folderReason` since 2.31.4. Neither name was in the timeline's field table, so both runs ended with `--check` exit 1 on nine lines each. A real gap would have been reported next to that and looked the same. Both names are now in the table.
+- **The search plan's anchor is a line range only.** The plan had to quote the anchor lines, and the check compared the quote with HEAD. In the OpenCode run three quotes of about 20 lines each did not match, the check refused the plan twice (143 seconds), and the orchestrator passed it by shrinking every anchor to one line. The Claude Code run used one-line anchors for all nine targets from the start. The script now reads the lines from HEAD and fills `anchor.quote` in the result. A `quote` in the plan is ignored.
+- **06-3 says whether it covers `renderItem`.** The rule named `map` callbacks. All ten 06-3 findings of the OpenCode run were on a `renderItem` prop; one verifier rejected one because it is not a `map` callback, two verifiers upheld two others. The rule, and its line in `fast.md`, now say that a callback a list component calls per item counts.
+- **Reviewers are not told to number rule ids.** `00-rule.md` told them to write `17-3 (1/2)`, while `prepare-verification.mjs` strips that suffix and records it as a repaired id — 23 of 30 findings in the OpenCode run. The rule now says the renderer adds the number and a JSON result carries the bare id.
+
+The two runs' high-impact findings did not overlap at all (3 and 4 findings, none at the same place), and the reports alone could not say why. Two additions make the next pair of runs answer that:
+
+- **`scripts/compare-runs.mjs <report A.md> <report B.md>`** reads the two runs' intermediate files and prints one comparison: whether the conditions matched (commit, diff file, rules digest, plugin version, host, model), whether each module's reviewer got the same prompt, which places both runs flagged and where impact or rule differed, and which findings only one run reported, next to the other run's task id for the same module. It runs no review and writes nothing under `.timing`. It does not link findings written against different files; it lists the other run's findings under the same rule and leaves that call to the reader.
+- **`review-preflight.mjs --model <id>`** records the orchestrator's model in `run.start`. Neither run recorded a model anywhere. The flag is optional and the step text says to leave it out when the model id is not known. It is the orchestrator's model, not the reviewers'.
+
+On the two 2026-12-16 runs the comparison shows the same commit, the same diff file and the same rules; 19 of 21 module prompts identical apart from one project-summary line the orchestrator writes; and two modules with different input: `05-structure` (search results for 3 targets against 9) and `19-intent` (the PR description had been rewritten between the runs). What a reviewer read is still not in the record; the task ids point into the host's session log.
+
+Checked by rerunning `review-timeline.mjs --check` on the Claude Code run's record: it passes. No review was run with these changes. Not changed: the search still ends `partial` whenever a target has more than five candidates (12 of 12 targets in the two runs), and preflight still records only the count of uncommitted files, not their names. This is PATCH.
+
 ## Folders off the list need a stated instruction, and npx cannot reuse an earlier download (2.31.4)
 
 Two holes in 2.31.2 and 2.31.3, both found by replaying the recorded test calls of the 2026-12-09 run against the same worktree.
