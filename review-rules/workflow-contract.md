@@ -1060,6 +1060,7 @@ launch는 검사에서 하나라도 어긋나면 검색을 띄우지 않고 기�
 - `rebuttal.location`은 **`REVIEW_RESULT_CONTRACT_V1`의 location variant를 그대로 쓰되 `unverified`를 허용하지 않는다.** 위치를 확인하지 못한 반박으로 지적을 지울 수 없다
 - `rebuttal.kind = other`는 목록 밖 사유를 억지로 끼워 넣지 않게 하는 escape hatch다. **`other`는 어떤 phase에서도 삭제를 유발하지 않으므로** `location`을 요구하지 않고 `note`를 요구한다
 - `rebuttal.kind = location-wrong`은 결함을 인정한 반박이다. **어떤 phase에서도 삭제를 유발하지 않으며**(`deletionAllowingKinds` 밖), `location`에는 결함이 실제로 있는 자리를 쓴다 — 렌더러가 그 자리를 지적과 함께 그린다(C-6B)
+- **조항이 맞지 않는다는 것은 지울 수 있는 반박의 근거가 아니다.** `deletionAllowingKinds`의 반박은 본문이 주장한 결과를 막는 코드를 댈 때만 쓴다. 조항만 맞지 않고 결과가 성립하면 `other`(지우지 않는다)이고, 결과를 확인하지 못했으면 `needs-context`다 — 검증자 지시문(`VERIFIER_PROMPT`)이 그렇게 요구한다. 2026-12-17 실행의 검증자는 04-2(effect 의존성 배열) 지적을 "이 코드는 effect가 아닌 일반 함수다"라며 `contract-differs`로 반박했고, 지적이 주장한 체크포인트 유실은 파일 밖을 보지 않은 채 남겨 두었다. 지금은 관찰 단계라 지적이 남았지만 `반박됨`으로 그려졌고, 증분 재리뷰(C-13)는 그 반박을 해결 확인으로 읽는다
 
 <!-- REVIEW_VERDICT_CONTRACT_V1:BEGIN -->
 ```json

@@ -34,6 +34,7 @@ bundle verifier와 isolated verifier는 **같은 지시**를 받는다. 단계�
 - `severity`는 어떤 depth에도 넣지 마세요. 등급은 판정하지 않습니다.
 - `disposition`이 `rejected`면 `rebuttal`이 필수입니다. 무엇이 이 주장을 막는지와 **그 코드의 위치**를 대세요. 위치를 댈 수 없으면 반박이 아니라 의견이며, 그때는 `rebuttal.kind`를 `other`로 두고 `note`에 사유를 적으세요.
 - 결함은 성립하는데 지적이 짚은 위치만 틀렸으면 `rebuttal.kind`를 `location-wrong`으로 두고, `rebuttal.location`에는 **결함이 실제로 있는 자리**를 대세요. 이 반박은 지적을 지우지 않습니다 — 리포트가 그 자리를 지적과 함께 보여줍니다.
+- 규칙 조항이 이 코드에 맞지 않는다는 것은 본문이 주장한 결과를 막는 코드가 아닙니다. 그것만으로 지울 수 있는 반박(manifest의 `deletionAllowingKinds`)을 쓰지 마세요 — 그 반박은 주장한 결과를 막는 코드를 댈 때만 씁니다. 조항은 맞지 않지만 주장한 결과가 성립하면 `rebuttal.kind`를 `other`로 두고 `note`에 맞지 않는 조항과 성립하는 결과를 적으세요. 지적은 지워지지 않습니다. 결과가 성립하는지 확인하지 못했으면 `needs-context`와 `reason`을 쓰세요.
 - `rebuttal.location`은 `verified` 또는 `deleted`만 허용합니다. `unverified`는 허용하지 않습니다.
 - location은 두 형태뿐입니다. `verified`는 `path`·`line`·`quote`(선택 `endLine`)를 HEAD 기준으로, `deleted`는 `path`·`lineBefore`·`quote`(선택 `endLine`)를 merge-base 기준으로 씁니다. `line`과 `lineBefore`를 섞지 말고, 허용되지 않은 key를 넣지 마세요.
 - 이 파일 안에서 닫아 말할 수 없으면 `needs-context`와 `reason`을 쓰세요.

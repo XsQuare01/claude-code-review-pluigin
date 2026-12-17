@@ -844,6 +844,19 @@ test('리뷰 도중 커밋이 들어와도, 시작 때 작업 트리가 깨끗�
   assert.match(prompt, /### 리뷰 도중 대상이 바뀌었다[\s\S]*지금 파일에만 있는 코드\(대상 뒤에 들어온 수정\)를 반박 근거로 쓰지 않는다/)
 })
 
+// 2026-12-17 실행: 04-2(effect 의존성 배열) 지적을 검증자가 "이 코드는 effect가 아닌 일반 함수다"라며 contract-differs로
+// 반박했다. 지적이 주장한 결과(체크포인트 유실)는 확인하지 않았다 — 조항이 맞지 않는다는 것은 결과를 막는 코드가 아니다.
+test('검증자 지시는 조항이 맞지 않는다는 것만으로 지울 수 있는 반박을 쓰지 말고, 결과로 가르라고 한다', t => {
+  const { repo, head } = driftRepo(t)
+  const dir = startedOn(t, { head, worktree: 'clean' })
+  const out = prepareIn(repo, dir)
+  assert.equal(out.status, 0, out.stderr)
+  const prompt = promptOf(JSON.parse(out.stdout))
+  assert.match(prompt, /규칙 조항이 이 코드에 맞지 않는다는 것은 본문이 주장한 결과를 막는 코드가 아닙니다\. 그것만으로 지울 수 있는 반박\(manifest의 `deletionAllowingKinds`\)을 쓰지 마세요/)
+  assert.match(prompt, /조항은 맞지 않지만 주장한 결과가 성립하면 `rebuttal\.kind`를 `other`로 두고/)
+  assert.match(prompt, /결과가 성립하는지 확인하지 못했으면 `needs-context`와 `reason`을 쓰세요/)
+})
+
 test('커밋하지 않은 수정이 들어와도 시작한 HEAD를 읽는다', t => {
   const { repo, head } = driftRepo(t)
   const dir = startedOn(t, { head, worktree: 'clean' })
