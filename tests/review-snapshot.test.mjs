@@ -671,6 +671,13 @@ test('검색 대상이 없거나 실패·유실·시간 초과로 끝났으면 �
   assert.match(renderSnapshotMarkdown(none), /\*\*기존 구현 검색\*\* — 검색 대상이 없다\. 리뷰 파일마다 제외 사유를 남겼다\./)
   const failed = buildSnapshot(fixture({ events: reuseEvents(reuseDone('failed', { targets: {}, reason: 'plan-invalid' })) }))
   assert.match(renderSnapshotMarkdown(failed), /\*\*기존 구현 검색이 실패했다\*\* \(plan-invalid\)\. 05는 검색 근거 없이 돌았다\./)
+  // 실패 사유의 문장은 검색 스크립트가 끝에 남긴다 — 리포트 독자가 `plan-invalid`만 보고는 무엇이 틀렸는지 모른다(2026-12-17 실행)
+  const why = ['leave-service의 anchor 줄 범위가 파일 밖이다(18–57, 파일 55줄)', 'b.ts에 결정이 없다']
+  const explained = buildSnapshot(fixture({ events: reuseEvents(reuseDone('failed', { targets: {}, reason: 'plan-invalid', problems: why })) }))
+  assert.deepEqual(explained.reuse.problems, why)
+  assert.deepEqual(snapshotProblems(explained), [])
+  assert.match(renderSnapshotMarkdown(explained), /\*\*기존 구현 검색이 실패했다\*\* \(plan-invalid\) — leave-service의 anchor 줄 범위가 파일 밖이다\(18–57, 파일 55줄\); b\.ts에 결정이 없다\. 05는 검색 근거 없이 돌았다\./)
+  assert.ok(snapshotProblems({ ...explained, reuse: { ...explained.reuse, problems: [3] } }).some(problem => /reuse\.problems/.test(problem)))
   const lost = buildSnapshot(fixture({ events: reuseEvents([{ at: '2026-10-06T00:01:05.000Z', phase: 'reuse.start', searchId: 's1', plan: 'p' }, { at: '2026-10-06T00:01:30.000Z', phase: 'tool.done', name: 'reuse-search', exit: 1, treeSha: 'x' }]) }))
   assert.equal(lost.reuse.state, 'lost')
   assert.match(renderSnapshotMarkdown(lost), /\*\*기존 구현 검색이 끝나지 않았다\*\* — 검색 프로세스가 끝\(reuse\.done\)을 남기지 못하고 끝났다\. 05는 검색 근거 없이 돌았다\./)

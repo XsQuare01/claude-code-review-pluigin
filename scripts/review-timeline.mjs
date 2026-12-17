@@ -170,7 +170,8 @@ const PHASES = new Map([
   // 정한다), `reuse.start`·`reuse.done`은 검색 스크립트가 직접 남긴다. 오케스트레이터가 끝을 만들어 채우지 않는다.
   ['reuse.planned', { required: ['searchId', 'scopeSha256', 'plan'], structured: [], allowed: ['runId', 'head', 'baseHead', 'waitSec'] }],
   ['reuse.start', { required: ['searchId', 'plan'], structured: [], allowed: ['planSha256'] }],
-  ['reuse.done', { required: ['searchId', 'status'], structured: ['targets'], allowed: ['reason', 'out', 'outSha256', 'planSha256', 'durationSec'] }],
+  // `problems`: 실패한 검색의 사유 문장(앞 5개) — 스냅숏이 실패를 그릴 때 사유 코드와 함께 적는다
+  ['reuse.done', { required: ['searchId', 'status'], structured: ['targets', 'problems'], allowed: ['reason', 'out', 'outSha256', 'planSha256', 'durationSec'] }],
   // `profile`: 3a(1)의 프로젝트 프로파일 한 줄 — 작업 대장이 모든 모듈 프롬프트에 붙인다
   ['modules.planned', { required: ['candidates', 'applied'], structured: ['skipped', 'unknown'], allowed: ['profile'] }],
   ['dispatch.start', { required: ['modules', 'inflight'], structured: [], allowed: [] }],

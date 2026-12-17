@@ -1257,7 +1257,7 @@ These scenarios pin the behaviour that `review-rules/workflow-contract.md` promi
         "C-6C"
       ],
       "scenario": "The reuse plan has no decision for one file listed in scope.json, or a target anchor line range falls outside the file at HEAD",
-      "expected": "review-reuse.mjs launch reports the problems, does not start the search and records nothing, so the orchestrator fixes the plan and calls the same launch line again; the orchestrator does not call check and the search launch separately; if the plan changes after launch and review-reuse.mjs search finds it invalid, search collects no candidates, records reuse.done with status failed and reason plan-invalid, and exits 2; the snapshot draws that the search failed and that 05 ran without search evidence, and the orchestrator does not rewrite the plan into an empty successful result"
+      "expected": "review-reuse.mjs launch reports the problems, does not start the search and records nothing, so the orchestrator fixes the plan and calls the same launch line again; the orchestrator does not call check and the search launch separately; if the plan changes after launch and review-reuse.mjs search finds it invalid, search collects no candidates, records reuse.done with status failed, reason plan-invalid and the problem sentences, and exits 2; the snapshot draws that the search failed with those sentences and that 05 ran without search evidence, and the orchestrator does not rewrite the plan into an empty successful result"
     },
     {
       "id": 157,

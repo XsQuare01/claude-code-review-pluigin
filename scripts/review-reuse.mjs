@@ -267,6 +267,9 @@ const finish = (doc, exitCode) => {
   try {
     recordPhase(dir, run, 'reuse.done', {
       searchId, status: written ? doc.status : 'failed', ...(doc.reason || !written ? { reason: written ? doc.reason : 'write-failed' } : {}),
+      // 실패 사유의 문장도 끝에 남긴다. 리포트(스냅숏)는 실패한 검색의 결과 파일을 읽지 않고 기록으로 그린다 — 사유 코드
+      // (`plan-invalid`)만으로는 독자가 무엇이 틀렸는지 모른다(2026-12-17 실행)
+      ...(Array.isArray(doc.problems) && doc.problems.length ? { problems: doc.problems.slice(0, 5).map(problem => String(problem).slice(0, 300)) } : {}),
       targets: summarizeTargets(doc.targets), ...(written ? { out: written.out, outSha256: written.sha256 } : {}),
       ...(planSha256 ? { planSha256 } : {}), durationSec,
     })

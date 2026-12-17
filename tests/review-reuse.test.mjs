@@ -142,6 +142,8 @@ test('계획에 scope 파일의 결정이 빠지면 검색하지 않고 실패�
   assert.ok(context.problems.some(problem => /결정이 없다/.test(problem)))
   const ended = events(ctx).find(event => event.phase === 'reuse.done')
   assert.deepEqual([ended.status, ended.reason], ['failed', 'plan-invalid'])
+  // 사유 문장도 끝에 남긴다 — 리포트는 결과 파일이 아니라 기록을 읽어 실패를 그린다
+  assert.ok(Array.isArray(ended.problems) && ended.problems.some(problem => /결정이 없다/.test(problem)), JSON.stringify(ended))
 })
 
 test('계획에 인용이 없거나 HEAD와 달라도 받고, 결과의 anchor 인용은 HEAD에서 읽은 줄이다', t => {

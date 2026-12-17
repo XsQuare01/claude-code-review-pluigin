@@ -690,8 +690,9 @@ launch는 검사에서 하나라도 어긋나면 검색을 띄우지 않고 기�
 검사를 기록 없이 돌리는 진단용으로 남는다.
 
 검색 스크립트(`search`)도 시작하면서 같은 검사를 다시 한다 — launch가 검사한 뒤 계획이 바뀌었을 수 있다. 하나라도
-어긋나면 검색하지 않고 `reuse.done`을 `failed`(사유 `plan-invalid`·`plan-unreadable`·`scope-unreadable`·`git-failed`)로
-남기고 종료 코드 2로 끝난다. 빈 결과를 완료로 만들지 않는다.
+어긋나면 검색하지 않고 `reuse.done`을 `failed`(사유 `plan-invalid`·`plan-unreadable`·`scope-unreadable`·`git-failed`)와
+사유 문장(`problems`, 앞 5개)으로 남기고 종료 코드 2로 끝난다. 스냅숏은 그 문장을 실패 줄에 함께 적는다. 빈 결과를
+완료로 만들지 않는다.
 
 - `scope.json.files`의 모든 파일에 결정이 정확히 하나 — 빠지거나 겹치면 거부. 범위 밖 파일, 빈 제외 사유, 없는
   `targetId`, `search`인데 대상이 없는 결정도 거부한다. `files`에 없는 테스트·mock은 preflight의 `excluded`로 끝났다
@@ -1534,7 +1535,7 @@ UTF-16 파일도 읽는다 — PowerShell 5.1의 `Set-Content -Encoding UTF8`은
 | `script.done` | `prepare-verification.mjs` 실행 후 | `ran`, `counts`(중첩, 스크립트가 직접 남긴다 — 검색을 예정한 실행이면 `counts.reuse`, C-6C) |
 | `reuse.planned` | **첫 디스패치 전** 기존 구현 검색을 예정할 때 — `review-reuse.mjs register`가 남긴다(C-6C) | `searchId`, `scopeSha256`, `plan`(계획 파일 경로) · `runId`, `head`, `baseHead` · (기다릴 상한을 바꿨으면) `waitSec` |
 | `reuse.start` | 검색 스크립트 시작 직후, 계획 검사 전 — `review-reuse.mjs search`가 **직접** 남긴다 | `searchId`, `plan` · (읽을 수 있으면) `planSha256` |
-| `reuse.done` | 검색을 마쳤거나 처리할 수 있는 오류로 멈춘 직후 — 검색 스크립트가 **직접** 남긴다. 오케스트레이터가 지어 남기지 않는다 | `searchId`, `status`(`complete`/`partial`/`failed`/`not-applicable`), `targets`(중첩 — 상태별 대상 수) · `reason` · `out`, `outSha256`, `planSha256`, `durationSec` |
+| `reuse.done` | 검색을 마쳤거나 처리할 수 있는 오류로 멈춘 직후 — 검색 스크립트가 **직접** 남긴다. 오케스트레이터가 지어 남기지 않는다 | `searchId`, `status`(`complete`/`partial`/`failed`/`not-applicable`), `targets`(중첩 — 상태별 대상 수) · `reason` · `problems`(중첩 — 실패 사유 문장, 앞 5개) · `out`, `outSha256`, `planSha256`, `durationSec` |
 | `tool.start` | **도구 하나를 돌리기 직전** — `review-tool.mjs`가 남긴다 | `name`, `callId`(`review-tool.mjs`, 로그 이름) · `command`(돌린 명령) · (비교 호출이면, C-6) `compares`(실패한 호출의 `callId`)·`tree`(`merge-base`/`merged`/`base-tip`) · (`--detach`로 띄웠으면) `detached` · (차례를 기다렸다 시작했으면) `queued` · (재시도면) `attempt` · 재현 명령이면 `candidateId`·`evidenceId`(C-11, `review-evidence.mjs`가 쓴다) |
 | `tool.queued` | 도구를 `--detach --queue`로 띄운 직후 — `review-tool.mjs`가 남긴다. 앞서 띄운 도구가 끝나면 같은 `callId`로 `tool.start`가 온다 | `name`, `callId` · `command` · (비교 호출이면) `compares`·`tree` · (재시도면) `attempt` |
 | `tool.skipped` | 도구를 돌리지 않기로 정했을 때 — 오케스트레이터가 남긴다(C-6) | `name`, `reasonCode`(`user-request`/`no-script`/`deps-missing`/`no-package-root`) · `reason`(확인한 내용) |
