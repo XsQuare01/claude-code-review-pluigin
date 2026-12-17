@@ -674,7 +674,7 @@ diff만 보는 모듈은 A를 볼 수 없어, 같은 판정·변환을 다시 �
 
 - `fileDecisions` — `files`의 파일마다 정확히 하나: `{ path, decision: "search", targetIds }` 또는
   `{ path, decision: "exclude", reason }`. 삭제만 한 파일·문구만 바꾼 파일도 사유를 적어 제외한다
-- `targets` — 검색 대상마다 `targetId`, `anchor`(`path`·`startLine`·`endLine`·`quote` — 변경한 구현의 줄),
+- `targets` — 검색 대상마다 `targetId`, `anchor`(`path`·`startLine`·`endLine` — 변경한 구현의 줄 범위. 원문 `quote`는 스크립트가 HEAD에서 읽어 결과에 채운다),
   `purpose`(새 구현이 하는 일), `queries`(`{ text, paths? }` — 고정 문자열 단서와 그 범위)
 
 검색어는 함수 이름에 한정하지 않는다 — 입력 타입, 호출하는 API, 주요 필드, 오류 코드, 도메인 용어, 특징적인
@@ -688,7 +688,7 @@ anchor로 연결된다 — 연결이 없는 검색어나 전체 파일 읽기를
 - `scope.json.files`의 모든 파일에 결정이 정확히 하나 — 빠지거나 겹치면 거부. 범위 밖 파일, 빈 제외 사유, 없는
   `targetId`, `search`인데 대상이 없는 결정도 거부한다. `files`에 없는 테스트·mock은 preflight의 `excluded`로 끝났다
 - 계획의 머리가 이 실행·이 시도·지금 `scope.json`의 해시와 같아야 한다
-- 대상의 anchor가 기록된 HEAD의 실제 줄·인용과 같고, 이번 변경의 줄에 닿아야 한다
+- 대상의 anchor 줄 범위가 기록된 HEAD의 그 파일 안에 있고, 이번 변경의 줄에 닿아야 한다
 - 검색어는 한 줄짜리 고정 문자열이다 — `git grep -F`는 줄마다 따로 찾으므로 끝의 줄바꿈 하나가 모든 줄에 맞는다
 - 검색 경로는 저장소 안의 `/` 상대 경로다 — 역슬래시(Windows에서 아무것도 찾지 못한다)·절대 경로·드라이브·`:`로 시작하는 pathspec·`..` 금지
 

@@ -47,6 +47,8 @@
 - `map` 콜백 안에서 hook 호출 (`03-react-rules.md` 03-1 위반)
 - 리스트 항목마다 인라인 객체·핸들러를 새로 만들어 memo 자식에 전달
 
+위의 `map` 콜백에는 **리스트 컴포넌트가 항목마다 부르는 콜백**(`renderItem`·`renderRow` 같은 render prop)도 들어간다. 직접 쓴 `map`이 아니어도 항목 하나의 JSX를 만드는 자리면 같은 기준으로 본다.
+
 key 선택 규칙은 `03-react-rules.md` 03-3을 따른다.
 
 ## 06-4. JSX 가독성 🟡

@@ -189,16 +189,18 @@ const PHASES = new Map([
   // `callId`는 `review-tool.mjs`가 호출마다 시작·끝 양쪽에 적는다 — 그 호출의 로그 이름이고, 짝을 맞추는 값이다.
   // `detached`: 띄워 두고 돌아온 도구(review-tool --detach) — 끝은 띄운 프로세스가 남긴다.
   // `queued`: 차례를 기다렸다가 시작한 도구(review-tool --detach --queue) — 띄운 시각은 같은 `callId`의 `tool.queued`에 있다.
-  ['tool.start', { required: ['name'], structured: [], allowed: ['attempt', 'callId', 'candidateId', 'evidenceId', 'detached', 'queued', 'command', 'compares', 'tree'] }],
+  // `packageRoot`: 도구를 돌린 폴더(review-tool --package-root). `folderReason`: 목록 밖 폴더를 받은 근거(--allow-folder).
+  // 둘은 `tool.queued` · `tool.start` · `tool.done`에 같이 실린다 — 2.31.2~2.31.4는 이 표에 없어 모든 실행의 --check가 실패했다.
+  ['tool.start', { required: ['name'], structured: [], allowed: ['attempt', 'callId', 'candidateId', 'evidenceId', 'detached', 'queued', 'command', 'compares', 'tree', 'packageRoot', 'folderReason'] }],
   // 띄웠지만 앞서 띄운 도구가 끝나기를 기다리는 도구. 실제로 시작하면 같은 `callId`로 `tool.start`가 온다.
-  ['tool.queued', { required: ['name', 'callId'], structured: [], allowed: ['attempt', 'command', 'compares', 'tree'] }],
+  ['tool.queued', { required: ['name', 'callId'], structured: [], allowed: ['attempt', 'command', 'compares', 'tree', 'packageRoot', 'folderReason'] }],
   // `failureFiles`: 실패한 자리가 이 변경의 파일·바꾸지 않은 파일·추적하지 않는 파일·자리를 정하지 못한 파일에 몇 개씩인지(C-6).
   // 돌리지 않은 도구와 그 이유(C-6). `reasonCode`는 닫힌 목록(`TOOL_SKIP_REASONS`), `reason`은 확인한 내용이다.
   ['tool.skipped', { required: ['name', 'reasonCode'], structured: [], allowed: ['reason'] }],
   // 실패한 도구를 다른 트리와 비교하지 않은 이유(C-6). `reasonCode`는 닫힌 목록(`TOOL_UNCOMPARED_REASONS`)이다.
   // 흐름(review-flow)은 실패한 도구마다 비교 실행이나 이 줄이 있어야 렌더로 간다.
   ['tool.uncompared', { required: ['name', 'callId', 'reasonCode', 'reason'], structured: [], allowed: [] }],
-  ['tool.done', { required: ['name', 'exit', 'treeSha'], structured: ['failing', 'failureFiles'], allowed: ['failedNow', 'failedBaseline', 'attempt', 'callId', 'candidateId', 'evidenceId', 'compares', 'tree', 'launched'] }],
+  ['tool.done', { required: ['name', 'exit', 'treeSha'], structured: ['failing', 'failureFiles'], allowed: ['failedNow', 'failedBaseline', 'attempt', 'callId', 'candidateId', 'evidenceId', 'compares', 'tree', 'launched', 'packageRoot', 'folderReason'] }],
   ['crossverify.start', { required: ['targets'], structured: [], allowed: ['round'] }],
   ['crossverify.end', { required: ['upheld', 'rejected'], structured: [], allowed: ['needsContext', 'noVerdict', 'malformedTasksCorrected', 'countsFrom'] }],
   ['synthesis.start', { required: [], structured: [], allowed: ['findings'] }],

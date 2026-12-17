@@ -15,8 +15,8 @@
 //       기다린다. 풀렸으면 0, 자기 상한에 먼저 닿으면 1. 표준 출력은 상태 JSON 하나.
 //
 // 무엇을 찾을지(계획)는 오케스트레이터가 쓴다. 계획 검사는 이 스크립트의 관문이다 — preflight의 scope.json에 있는
-// 모든 파일에 search 또는 사유가 있는 exclude가 하나씩 있어야 하고, 대상의 anchor는 HEAD의 줄·인용과 맞고 이번
-// 변경에 닿아야 한다. 하나라도 틀리면 검색하지 않고 실패로 끝을 남긴다(종료 코드 2). 빈 결과를 완료로 만들지 않는다.
+// 모든 파일에 search 또는 사유가 있는 exclude가 하나씩 있어야 하고, 대상의 anchor 줄 범위는 HEAD의 파일 안에 있고 이번
+// 변경에 닿아야 한다(원문은 이 스크립트가 HEAD에서 읽는다). 하나라도 틀리면 검색하지 않고 실패로 끝을 남긴다(종료 코드 2). 빈 결과를 완료로 만들지 않는다.
 //
 // 결과는 `--out`에 UTF-8로 쓰고 표준 출력에는 경로·해시·상태만 낸다 — 원문이 셸을 지나지 않는다.
 
@@ -27,7 +27,7 @@ import { join } from 'node:path'
 import { writeOutFile } from './lib/atomic-write.mjs'
 import { readJsonFile, readTextFile } from './lib/read-text.mjs'
 import {
-  REUSE_LIMITS, REUSE_SCHEMA_VERSION, anchorProblems, changedRanges, gitReader, overallStatus, planProblems, searchTarget, sha256, summarizeTargets,
+  REUSE_LIMITS, REUSE_SCHEMA_VERSION, anchorProblems, anchorQuote, changedRanges, gitReader, overallStatus, planProblems, searchTarget, sha256, summarizeTargets,
 } from './lib/reuse-context.mjs'
 import { reuseState } from './lib/reuse-state.mjs'
 import { hostCapabilities } from './lib/hosts.mjs'
@@ -179,6 +179,9 @@ function checkPlan() {
       const diff = repoGit.diff(start.mergeBase, start.head, target.anchor.path)
       problems.push(...anchorProblems(target, { headText, ranges: diff.ok ? changedRanges(diff.out) : [] }))
       if (!diff.ok) problems.push(`${target.targetId}의 변경 범위를 읽지 못했다 — ${diff.error}`)
+      // 인용은 HEAD에서 읽어 채운다 — 계획에 적혀 온 것이 있어도 이것으로 바꾼다(결과 파일의 anchor는 늘 HEAD 원문이다)
+      const quote = anchorQuote(headText, target.anchor)
+      if (quote !== null) target.anchor = { ...target.anchor, quote }
     }
   }
   return problems.length ? { reason: 'plan-invalid', problems } : { plan, repoGit }

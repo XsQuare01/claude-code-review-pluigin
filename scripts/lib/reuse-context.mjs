@@ -110,7 +110,7 @@ export function planProblems(plan, { scope, runId, head, mergeBase, searchId, sc
     const chosen = chosenBy.get(id) ?? []
     if (!chosen.length) problems.push(`${id}을 고른 search 결정이 없다`)
     if (chosen.length > 1) problems.push(`${id}을 두 파일 이상이 고른다(${chosen.join(', ')}) — 대상은 anchor가 있는 파일 하나의 것이다`)
-    if (!Number.isInteger(anchor?.startLine) || !Number.isInteger(anchor?.endLine) || !nonEmpty(anchor?.quote)) problems.push(`${id}의 anchor에 줄 범위나 인용이 없다`)
+    if (!Number.isInteger(anchor?.startLine) || !Number.isInteger(anchor?.endLine)) problems.push(`${id}의 anchor에 줄 범위가 없다`)
     if (!nonEmpty(target.purpose)) problems.push(`${id}의 purpose가 비었다`)
     const queries = Array.isArray(target.queries) ? target.queries : []
     if (!queries.length) problems.push(`${id}에 검색어가 없다`)
@@ -146,7 +146,21 @@ const linesOf = text => {
   return lines
 }
 
-/** 검색 대상의 anchor가 HEAD의 실제 줄·인용과 맞고, 이번 변경(새 쪽 범위)에 닿는지 본다. */
+/**
+ * anchor 줄 범위의 HEAD 원문. 범위가 파일 밖이면 null.
+ *
+ * 인용은 계획에서 받지 않고 여기서 읽는다. 2026-12-16 실행은 모델이 옮겨 적은 20줄 안팎의 인용 셋이 HEAD와 달라
+ * 검사에서 거부됐고, 모델은 anchor를 한 줄로 줄여 통과시켰다 — 인용을 맞추라는 검사가 anchor를 좁히게 했다.
+ */
+export function anchorQuote(headText, anchor) {
+  if (typeof headText !== 'string') return null
+  const lines = linesOf(headText)
+  const { startLine: start, endLine: end } = anchor ?? {}
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end < start || end > lines.length) return null
+  return lines.slice(start - 1, end).join('\n')
+}
+
+/** 검색 대상의 anchor 줄 범위가 HEAD의 파일 안에 있고, 이번 변경(새 쪽 범위)에 닿는지 본다. 계획에 적힌 `quote`는 보지 않는다. */
 export function anchorProblems(target, { headText, ranges }) {
   const id = target?.targetId ?? '?'
   const anchor = target?.anchor ?? {}
@@ -157,9 +171,6 @@ export function anchorProblems(target, { headText, ranges }) {
     return [`${id}의 anchor 줄 범위가 파일 밖이다(${start}–${end}, 파일 ${lines.length}줄)`]
   }
   const problems = []
-  if (normalizeForCompare(lines.slice(start - 1, end).join('\n')) !== normalizeForCompare(anchor.quote)) {
-    problems.push(`${id}의 anchor 인용이 HEAD와 다르다(${anchor.path}:${start}–${end})`)
-  }
   if (!(ranges ?? []).some(range => range.start <= end && start <= range.end)) {
     problems.push(`${id}의 anchor(${anchor.path}:${start}–${end})가 이번 변경에 닿지 않는다 — 검색 대상은 diff가 추가하거나 바꾼 구현이다`)
   }
