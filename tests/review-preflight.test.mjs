@@ -70,6 +70,15 @@ const preflight = (dir, extra = []) => {
 const linesOf = dir => readFileSync(join(dir, '.timing', `${RUN}.jsonl`), 'utf8')
   .split('\n').filter(Boolean).map(line => JSON.parse(line))
 
+test('--model을 주면 run.start에 남고, 주지 않으면 필드가 없다 — 두 실행을 견줄 때 모델이 같았는지 본다', t => {
+  const withModel = freshDir(t)
+  assert.equal(preflight(withModel, ['--model', 'model-x']).status, 0)
+  assert.equal(linesOf(withModel).find(line => line.phase === 'run.start').model, 'model-x')
+  const without = freshDir(t)
+  assert.equal(preflight(without).status, 0)
+  assert.equal('model' in linesOf(without).find(line => line.phase === 'run.start'), false)
+})
+
 test('후보 수를 catalog에서 세고, 후보가 아닌 모듈은 이유와 함께 낸다', t => {
   // 한 리포트가 후보를 20개가 아니라 21개로 적었다 — synthesis 전용 모듈을
   // 후보로 세면서. 세는 일을 스크립트로 옮기면 그 오류가 생길 자리가 없다.

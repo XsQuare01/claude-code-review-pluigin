@@ -4,7 +4,7 @@ import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import {
-  REUSE_LIMITS, anchorProblems, gitReader, candidateWindows, changedRanges, overallStatus, parseGrepOutput, planProblems, searchTarget, summarizeTargets,
+  REUSE_LIMITS, anchorProblems, anchorQuote, gitReader, candidateWindows, changedRanges, overallStatus, parseGrepOutput, planProblems, searchTarget, summarizeTargets,
 } from '../scripts/lib/reuse-context.mjs'
 
 // 기존 구현 검색의 순수한 부분을 고정한다 — 계획 검사, diff의 새 쪽 범위, git grep 출력, 후보 구간, 상태 집계.
@@ -59,11 +59,16 @@ test('diff의 새 쪽 범위를 읽는다 — 줄 수 0은 삭제만 한 hunk다
   assert.deepEqual(changedRanges(diff), [{ start: 2, end: 4 }, { start: 14, end: 14 }])
 })
 
-test('anchor는 HEAD의 줄·인용과 맞고 이번 변경에 닿아야 한다', () => {
+test('anchor는 HEAD의 줄 범위 안에 있고 이번 변경에 닿아야 한다 — 계획의 인용은 보지 않는다', () => {
   const headText = 'a\nb\nc\nd\n'
   assert.deepEqual(anchorProblems(target(), { headText, ranges: [{ start: 3, end: 3 }] }), [])
   assert.match(anchorProblems(target(), { headText, ranges: [{ start: 4, end: 4 }] }).join(), /이번 변경에 닿지 않는다/)
-  assert.match(anchorProblems(target({ anchor: { ...target().anchor, quote: 'b\nX' } }), { headText, ranges: [{ start: 3, end: 3 }] }).join(), /인용이 HEAD와 다르다/)
+  // 2026-12-16 실행: 옮겨 적은 인용이 HEAD와 달라 두 번 거부되자 모델이 anchor를 한 줄로 줄였다. 인용은 스크립트가 읽는다.
+  assert.deepEqual(anchorProblems(target({ anchor: { ...target().anchor, quote: 'b\nX' } }), { headText, ranges: [{ start: 3, end: 3 }] }), [])
+  assert.deepEqual(anchorProblems(target({ anchor: { path: 'src/a.ts', startLine: 2, endLine: 3 } }), { headText, ranges: [{ start: 3, end: 3 }] }), [])
+  assert.equal(anchorQuote(headText, { startLine: 2, endLine: 3 }), 'b\nc')
+  assert.equal(anchorQuote('a\r\nb\r\n', { startLine: 2, endLine: 2 }), 'b')
+  assert.equal(anchorQuote(headText, { startLine: 2, endLine: 99 }), null)
   assert.match(anchorProblems(target({ anchor: { ...target().anchor, endLine: 99 } }), { headText, ranges: [{ start: 3, end: 3 }] }).join(), /줄 범위가 파일 밖이다/)
   assert.match(anchorProblems(target(), { headText: null, ranges: [] }).join(), /HEAD에서 읽지 못했다/)
 })

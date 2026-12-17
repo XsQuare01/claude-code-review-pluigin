@@ -144,16 +144,33 @@ test('계획에 scope 파일의 결정이 빠지면 검색하지 않고 실패�
   assert.deepEqual([ended.status, ended.reason], ['failed', 'plan-invalid'])
 })
 
-test('anchor 인용이 HEAD와 다르거나 변경에 닿지 않으면 계획 검사에서 거부한다', t => {
+test('계획에 인용이 없거나 HEAD와 달라도 받고, 결과의 anchor 인용은 HEAD에서 읽은 줄이다', t => {
+  // 2026-12-16 실행: 모델이 옮겨 적은 인용이 HEAD와 달라 검사가 두 번 거부했고, 모델은 anchor를 한 줄로 줄여 통과시켰다.
   const ctx = setup(t)
   const registered = JSON.parse(reuse(ctx, 'register').stdout)
   const plan = planFor(ctx, registered)
   plan.targets[0].anchor = { ...plan.targets[0].anchor, quote: 'const parts = somethingElse' }
+  const { quote: _dropped, ...withoutQuote } = plan.targets[1].anchor
+  plan.targets[1].anchor = withoutQuote
+  writePlan(registered.plan, plan)
+  const out = join(ctx.reports, '.timing', `${RUN}.reuse-context.json`)
+  const search = reuse(ctx, 'search', '--search-id', registered.searchId, '--out', out, '--repo', ctx.repo)
+  assert.equal(search.status, 0, search.stderr)
+  const context = JSON.parse(readFileSync(out, 'utf8'))
+  assert.equal(context.targets[0].anchor.quote, `  const parts = raw${SPLIT}`)
+  assert.equal(context.targets[1].anchor.quote, "export const 설정 = { key: 'a[0].b(' }")
+})
+
+test('anchor가 변경에 닿지 않으면 계획 검사에서 거부한다', t => {
+  const ctx = setup(t)
+  const registered = JSON.parse(reuse(ctx, 'register').stdout)
+  const plan = planFor(ctx, registered)
+  plan.targets[0].anchor = { path: plan.targets[0].anchor.path, startLine: 999, endLine: 999 }
   writePlan(registered.plan, plan)
   const out = join(ctx.reports, '.timing', `${RUN}.reuse-context.json`)
   const search = reuse(ctx, 'search', '--search-id', registered.searchId, '--out', out, '--repo', ctx.repo)
   assert.equal(search.status, 2)
-  assert.match(search.stderr, /t1의 anchor 인용이 HEAD와 다르다/)
+  assert.match(search.stderr, /t1의 anchor 줄 범위가 파일 밖이다/)
 })
 
 test('예정하지 않은 실행이나 등록하지 않은 검색 ID로는 기록을 남기지 않는다', t => {

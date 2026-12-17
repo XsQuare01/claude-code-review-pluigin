@@ -9,12 +9,13 @@
 ## 부른다
 
 ```bash
-node "$RULES_DIR/../scripts/review-preflight.mjs" --dir "$REPORT_DIR" --run "$REPORT_BASENAME" --rules "$RULES_DIR" --workflow full --host <claude-code|opencode> --correctness <on|off> \
+node "$RULES_DIR/../scripts/review-preflight.mjs" --dir "$REPORT_DIR" --run "$REPORT_BASENAME" --rules "$RULES_DIR" --workflow full --host <claude-code|opencode> --model <지금 이 대화의 모델 ID> --correctness <on|off> \
      [--base <사용자가 정한 base>] [--max-duration <30m>] [--max-tasks <N>] [--stale-after <20m>] [--continues <앞 실행 ID>] [--language <코드>] [--previous <이전 리뷰의 스냅숏>] [--verify <selective|exhaustive|off>]
 ```
 
 - `--base`는 사용자가 범위를 정했을 때만 준다. 주지 않으면 preflight가 지금 브랜치의 열린 PR의 base를 기준으로 잡는다(C-4). 기준을 셸로 따로 고르지 않는다. gh를 쓸 수 없으면 `gh pr view --json number,baseRefName,headRefName,state,url` 출력을 파일로 담아 `--pr-json`으로 준다
 - `--host`는 harness 이름을 정확히 준다
+- `--model`은 지금 이 대화를 돌리는 모델의 ID다(시스템 프롬프트나 호스트 설정에 적힌 그대로). 모르면 이 옵션을 빼고, 짐작으로 적지 않는다
 - `--correctness on`은 사용자가 정확성 패스를 켜 달라고 했을 때만 준다. 나중에 켤 수 없다
 - `--max-duration` · `--max-tasks`는 사용자가 시간이나 호출 수를 정했을 때만 준다. 정하지 않은 한도를 지어 넣지 않는다
 - `--previous`: 사용자가 고친 뒤 다시 리뷰하라고 하거나 이전 리뷰와 비교하라고 하면 그 리뷰의 스냅숏(`<리포트 디렉터리>/.timing/<그 리포트 이름>.snapshot.json`)을 준다. 어느 리뷰인지 말하지 않았으면 같은 브랜치의 가장 최근 스냅숏을 쓰고 그 경로를 `리뷰 기준`에 적는다. 찾지 못하면 비교하지 않는다고 적는다

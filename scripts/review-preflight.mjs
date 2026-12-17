@@ -19,7 +19,7 @@
 // Usage:
 //
 //   review-preflight.mjs --dir <리포트 디렉터리> --run <리포트 basename> \
-//     --rules <RULES_DIR> --workflow full [--base <사용자가 정한 base>] [--host claude-code] [--repo .] \
+//     --rules <RULES_DIR> --workflow full [--base <사용자가 정한 base>] [--host claude-code] [--model <모델 ID>] [--repo .] \
 //     [--correctness on|off] [--max-duration 30m] [--max-tasks 40] [--stale-after 20m] [--continues <runId>] \
 //     [--previous <이전 스냅숏>] [--pr-json <gh pr view 출력>] [--no-pr] [--verify selective|exhaustive|off]
 //
@@ -59,7 +59,7 @@ const die = message => {
   process.exit(2)
 }
 
-const VALUE_FLAGS = new Set(['dir', 'run', 'rules', 'workflow', 'base', 'host', 'repo', 'correctness', 'max-duration', 'max-tasks', 'stale-after', 'continues', 'previous', 'pr-json', 'language', 'verify'])
+const VALUE_FLAGS = new Set(['dir', 'run', 'rules', 'workflow', 'base', 'host', 'model', 'repo', 'correctness', 'max-duration', 'max-tasks', 'stale-after', 'continues', 'previous', 'pr-json', 'language', 'verify'])
 const BOOL_FLAGS = new Set(['dry-run', 'no-pr'])
 {
   const argv = process.argv.slice(2)
@@ -99,6 +99,10 @@ if (has('no-pr') && flag('pr-json') !== undefined) die('--no-pr와 --pr-json을 
 // OS를, 한 번은 harness를 적어 두 실행을 나란히 놓을 수 없었다. OS가 필요하면
 // `--set os=win32`로 따로 싣는다.
 const host = flag('host', 'unknown')
+// 오케스트레이터가 자기 모델 ID를 알면 적는다. 같은 변경을 두 번 돌린 기록을 견줄 때(`compare-runs.mjs`)
+// 지적이 다른 까닭이 모델인지 가르는 첫 값인데, 2026-12-16의 두 실행에는 어디에도 남아 있지 않았다.
+// 모르면 주지 않는다 — 지어낸 이름은 없는 것보다 나쁘다.
+const model = flag('model')
 const repo = flag('repo', process.cwd())
 // 선택 패스(catalog의 `optIn`)를 켰는지. 기본은 꺼짐이다 — correctness 패스는 검출 효과와
 // 추가 비용을 확인하기 전까지 명시적으로 켜서 쓴다(#88). 켰는지를 여기서 기록해야, 결과가
@@ -343,6 +347,7 @@ const logged = (() => {
   // JSON이 깨질 자리는 없다.
   const data = {
     host,
+    ...(model !== undefined && model.trim() !== '' ? { model: model.trim() } : {}),
     rules,
     version,
     branch,

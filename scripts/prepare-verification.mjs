@@ -1539,6 +1539,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
  * Repairs are surfaced rather than applied silently. A producer emitting ids the
  * contract does not define is a contract violation, and swallowing it here means
  * nobody ever fixes the producer.
+ *
+ * Until 2.31.4 `00-rule.md` itself told reviewers to add the `(1/2)` ordinal, so a
+ * reviewer that followed the rules was recorded here as repaired (23 of 30 findings
+ * in the 2026-12-16 run). The rule now says the renderer adds the ordinal.
  */
 export function normalizeRuleId(raw) {
   const id = String(raw ?? '').trim()

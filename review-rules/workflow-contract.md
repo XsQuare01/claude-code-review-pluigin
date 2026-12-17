@@ -674,7 +674,7 @@ diff만 보는 모듈은 A를 볼 수 없어, 같은 판정·변환을 다시 �
 
 - `fileDecisions` — `files`의 파일마다 정확히 하나: `{ path, decision: "search", targetIds }` 또는
   `{ path, decision: "exclude", reason }`. 삭제만 한 파일·문구만 바꾼 파일도 사유를 적어 제외한다
-- `targets` — 검색 대상마다 `targetId`, `anchor`(`path`·`startLine`·`endLine`·`quote` — 변경한 구현의 줄),
+- `targets` — 검색 대상마다 `targetId`, `anchor`(`path`·`startLine`·`endLine` — 변경한 구현의 줄 범위. 원문 `quote`는 스크립트가 HEAD에서 읽어 결과에 채운다),
   `purpose`(새 구현이 하는 일), `queries`(`{ text, paths? }` — 고정 문자열 단서와 그 범위)
 
 검색어는 함수 이름에 한정하지 않는다 — 입력 타입, 호출하는 API, 주요 필드, 오류 코드, 도메인 용어, 특징적인
@@ -688,7 +688,7 @@ anchor로 연결된다 — 연결이 없는 검색어나 전체 파일 읽기를
 - `scope.json.files`의 모든 파일에 결정이 정확히 하나 — 빠지거나 겹치면 거부. 범위 밖 파일, 빈 제외 사유, 없는
   `targetId`, `search`인데 대상이 없는 결정도 거부한다. `files`에 없는 테스트·mock은 preflight의 `excluded`로 끝났다
 - 계획의 머리가 이 실행·이 시도·지금 `scope.json`의 해시와 같아야 한다
-- 대상의 anchor가 기록된 HEAD의 실제 줄·인용과 같고, 이번 변경의 줄에 닿아야 한다
+- 대상의 anchor 줄 범위가 기록된 HEAD의 그 파일 안에 있고, 이번 변경의 줄에 닿아야 한다
 - 검색어는 한 줄짜리 고정 문자열이다 — `git grep -F`는 줄마다 따로 찾으므로 끝의 줄바꿈 하나가 모든 줄에 맞는다
 - 검색 경로는 저장소 안의 `/` 상대 경로다 — 역슬래시(Windows에서 아무것도 찾지 못한다)·절대 경로·드라이브·`:`로 시작하는 pathspec·`..` 금지
 
@@ -1378,7 +1378,7 @@ finding 헤딩 **바로 다음 줄**에 영향도와 확신도를 적는다. `00
 **리뷰의 첫 명령은 이것이다.** 첫 sub-agent보다 먼저 돈다.
 
 ```
-node <RULES_DIR>/../scripts/review-preflight.mjs --dir <리포트 디렉터리> --run <리포트 basename> --rules <RULES_DIR> --workflow <이름> [--base main] [--host claude-code]
+node <RULES_DIR>/../scripts/review-preflight.mjs --dir <리포트 디렉터리> --run <리포트 basename> --rules <RULES_DIR> --workflow <이름> [--base main] [--host claude-code] [--model <모델 ID>]
 ```
 
 이 스크립트가 `run.start`를 쓰고, 동시에 `리뷰 기준`과 `실행 계획`에 적을 값을
@@ -1511,7 +1511,7 @@ UTF-16 파일도 읽는다 — PowerShell 5.1의 `Set-Content -Encoding UTF8`은
 
 | `--phase` | 시점 | `--set`/`--data`에 담는 것 |
 |---|---|---|
-| `run.start` | 가장 먼저 | `host`, `rules`(해석된 RULES_DIR), `version`, `branch`, `changedFiles` · 무엇을 리뷰하는지(C-10): `runId`, `base`, `head`, `worktree`, `dirtyFiles`, `repo`, `repoRoot`, `rulesDigest` · 선택 패스를 켰는지: `correctness`(`on`/`off`, 선택 패스가 있는 워크플로우만) · 한도(C-12): `maxTasks`, `maxDurationSec`(준 것만), `staleAfterSec` · (새 실행으로 이어 받았으면) `continues` · (이전 리뷰와 비교하면, C-13) `previousSnapshot`, `previousRunId`, `previousSha256` · base 앞섬(C-6): `baseAhead`(merge-base 뒤 base의 커밋 수), (같은 파일을 바꿨으면) `baseOverlapCount`, `baseOverlap`(20개까지) · (의존성 매니페스트를 바꿨으면) `dependencyFiles` · `baseHead`(base 끝 SHA — 시작할 때 한 번 해석한다. 없으면 "base 끝 SHA 미기록") · (full이면, C-6C) `reuseSearch`(`planned`) · (full이면, C-6) `toolRun`(`required`) · (full이면) `verify`(교차검증 모드 `selective`/`exhaustive`/`off` — 검증 준비가 플래그 없이 이 값을 쓰고, 흐름이 이 값으로 검증 단계를 건너뛸지 정한다) · (사용자가 다른 언어를 정했으면) `language` — preflight가 쓴다 |
+| `run.start` | 가장 먼저 | `host`, (오케스트레이터가 자기 모델 ID를 알면) `model`, `rules`(해석된 RULES_DIR), `version`, `branch`, `changedFiles` · 무엇을 리뷰하는지(C-10): `runId`, `base`, `head`, `worktree`, `dirtyFiles`, `repo`, `repoRoot`, `rulesDigest` · 선택 패스를 켰는지: `correctness`(`on`/`off`, 선택 패스가 있는 워크플로우만) · 한도(C-12): `maxTasks`, `maxDurationSec`(준 것만), `staleAfterSec` · (새 실행으로 이어 받았으면) `continues` · (이전 리뷰와 비교하면, C-13) `previousSnapshot`, `previousRunId`, `previousSha256` · base 앞섬(C-6): `baseAhead`(merge-base 뒤 base의 커밋 수), (같은 파일을 바꿨으면) `baseOverlapCount`, `baseOverlap`(20개까지) · (의존성 매니페스트를 바꿨으면) `dependencyFiles` · `baseHead`(base 끝 SHA — 시작할 때 한 번 해석한다. 없으면 "base 끝 SHA 미기록") · (full이면, C-6C) `reuseSearch`(`planned`) · (full이면, C-6) `toolRun`(`required`) · (full이면) `verify`(교차검증 모드 `selective`/`exhaustive`/`off` — 검증 준비가 플래그 없이 이 값을 쓰고, 흐름이 이 값으로 검증 단계를 건너뛸지 정한다) · (사용자가 다른 언어를 정했으면) `language` — preflight가 쓴다 |
 | `run.resume` | 멈춘 실행을 이어 갈 때 (`review-tasks.mjs resume`이 쓴다) | 새 구간의 `maxTasks`·`maxDurationSec`·`staleAfterSec`, 다시 잰 `head`·`worktree` |
 | `scope.done` | 범위 확정(C-4) — `/code-review-full`은 **preflight가 남긴다**(C-5의 이름 규칙으로 센 수) | `files`, `excluded` · React 규칙이 다루지 않는 언어(C-5): `outside`(0이어도 남긴다 — 없으면 가르지 않은 예전 실행), (다른 언어 앱이 있으면) `otherApps`(`{ root, manifest, files }`) |
 | `modules.planned` | 적용 모듈 확정(C-3) | `candidates`, `applied`(적용한 **번호 모듈** 수 — Props·수학·예외·정확성 패스는 세지 않는다. `fast`는 리뷰어 하나(`fast`)라 둘 다 1이다. 후보 수를 넘으면 스크립트가 거부한다. 스냅숏의 `적용 N개`는 패스 전부를 센 수라 다르다) · `skipped`, `unknown`(중첩, `--data-file`) |

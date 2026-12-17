@@ -1153,6 +1153,21 @@ test('선언된 필드와 note는 경고하지 않는다', t => {
   assert.doesNotMatch(out.stderr, /닫힌 목록에 없다/)
 })
 
+test('--check는 review-tool이 쓰는 packageRoot · folderReason을 표에 없는 필드로 짚지 않는다', t => {
+  // 2.31.2~2.31.4: review-tool이 tool.queued · tool.start · tool.done에 packageRoot를 적는데 표에 없어,
+  // --package-root를 쓰는 모든 실행의 --check가 실패했다(2026-12-16 실행 9줄).
+  const dir = freshDir(t)
+  const tool = { name: 'lint', callId: '1b8f71b1', packageRoot: 'apps/frontend', folderReason: 'AGENTS.md: lint는 저장소 루트에서' }
+  plant(dir, [
+    { at: '2026-12-16T00:00:00.000Z', seq: 1, phase: 'run.start', host: 'h', rules: 'r', version: '2.31.5', branch: 'b', changedFiles: 9 },
+    { at: '2026-12-16T00:00:01.000Z', seq: 2, phase: 'tool.queued', command: 'npm run lint', ...tool },
+    { at: '2026-12-16T00:00:02.000Z', seq: 3, phase: 'tool.start', detached: true, queued: true, command: 'npm run lint', ...tool },
+    { at: '2026-12-16T00:00:03.000Z', seq: 4, phase: 'tool.done', exit: 0, treeSha: 'a'.repeat(40), ...tool },
+    { at: '2026-12-16T00:00:04.000Z', seq: 5, phase: 'run.end', verdict: 'WARN' },
+  ])
+  assert.doesNotMatch(check(dir).stdout, /표에 없는 필드/)
+})
+
 test('--check는 표에 없는 필드 이름을 짚는다', t => {
   const dir = freshDir(t)
   plant(dir, [
