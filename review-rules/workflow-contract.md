@@ -646,7 +646,7 @@ diff만 보는 모듈은 A를 볼 수 없어, 같은 판정·변환을 다시 �
 | 1 | preflight | `run.start`에 `reuseSearch: "planned"`와 base 끝 SHA `baseHead`를 남긴다. base 이름만 두고 실행 도중 다시 해석하지 않는다 |
 | 2 | 오케스트레이터 | **첫 디스패치 전에** `review-reuse.mjs register`로 검색을 예정한다 — 스크립트가 검색 ID(`searchId`)를 정해 `reuse.planned`를 남기고, 계획에 그대로 쓸 머리(`planHeader`)와 결정할 파일 목록(`files`, `scope.json`의 것 그대로)을 낸다 |
 | 3 | 작업 대장 | `05`를 잡아 두고 나머지 모듈을 먼저 낸다. 잡힌 `05`는 슬롯도 호출 예산도 쓰지 않는다 |
-| 4 | 오케스트레이터 | 모듈이 도는 동안 계획(`.timing/<run>.reuse-plan.json`)을 쓰고, `review-tool.mjs --detach --name reuse-search -- node review-reuse.mjs search …`로 검색을 띄운다 |
+| 4 | 오케스트레이터 | 계획(`.timing/<run>.reuse-plan.json`)을 쓰고 `review-reuse.mjs launch …`를 부른다. launch가 계획을 검사해 통과했을 때만 검색(`review-reuse.mjs search`)을 `review-tool.mjs --detach --name reuse-search`로 감싸 띄우고 바로 돌아온다 |
 | 5 | 검색 스크립트 | 시작 직후 `reuse.start`, 계획 검사 → 검색 → 결과 파일(`--out`) → `reuse.done`을 **스스로** 남긴다 |
 | 6 | 작업 대장 | 검색이 풀리면 `05`를 낸다. 그 항목의 `reuse`에 상태와 결과 파일 경로가 있다 |
 | 7 | 검증 준비·스냅숏 | 결과 파일을 읽어 `cross-file-evidence`를 붙이고(아래 `검증`), 상태·대상 수를 리포트 블록에 그린다(아래 `보고`) |
@@ -681,9 +681,17 @@ diff만 보는 모듈은 A를 볼 수 없어, 같은 판정·변환을 다시 �
 조건식이나 변환식을 함께 쓴다. 이름만 바꾼 복제도 찾을 수 있어야 한다. 각 단서는 어느 변경 위치에서 나왔는지
 anchor로 연결된다 — 연결이 없는 검색어나 전체 파일 읽기를 더하지 않는다.
 
-**계획 검사는 스크립트의 관문이다.** 오케스트레이터는 띄우기 전에 `review-reuse.mjs check`로 같은 검사를 기록 없이
-돌려 통과시킨 뒤 띄운다 — 띄운 뒤에 틀린 것을 알면 05는 이미 풀려 있다. 띄운 검색에서 하나라도 어긋나면 검색하지 않고 `reuse.done`을 `failed`(사유 `plan-invalid`·
-`plan-unreadable`·`scope-unreadable`·`git-failed`)로 남기고 종료 코드 2로 끝난다. 빈 결과를 완료로 만들지 않는다.
+**계획 검사는 스크립트의 관문이다.** 오케스트레이터는 `review-reuse.mjs launch`로 검사와 띄우기를 한 번에 한다.
+launch는 검사에서 하나라도 어긋나면 검색을 띄우지 않고 기록도 남기지 않은 채 `{ ok: false, launched: false, problems }`와
+종료 코드 2로 끝난다 — 오케스트레이터는 `problems`대로 계획을 고쳐 같은 줄을 다시 부른다. 검사와 띄우기를 따로
+부르지 않는다: 2026-12-17 OpenCode 실행은 `check`와 띄우기를 `;`로 이어 한 번에 불러, `check`가 anchor 범위가 파일
+밖이라고 짚었는데도 검색이 떠서 `plan-invalid`로 끝났고, 같은 검색 ID로는 다시 띄울 수 없어 `05`가 검색 근거 없이
+돌았다. 이미 띄운 검색 ID로 launch를 다시 부르면 띄우지 않고 `alreadyStarted: true`로 0을 낸다. `check`는 같은
+검사를 기록 없이 돌리는 진단용으로 남는다.
+
+검색 스크립트(`search`)도 시작하면서 같은 검사를 다시 한다 — launch가 검사한 뒤 계획이 바뀌었을 수 있다. 하나라도
+어긋나면 검색하지 않고 `reuse.done`을 `failed`(사유 `plan-invalid`·`plan-unreadable`·`scope-unreadable`·`git-failed`)로
+남기고 종료 코드 2로 끝난다. 빈 결과를 완료로 만들지 않는다.
 
 - `scope.json.files`의 모든 파일에 결정이 정확히 하나 — 빠지거나 겹치면 거부. 범위 밖 파일, 빈 제외 사유, 없는
   `targetId`, `search`인데 대상이 없는 결정도 거부한다. `files`에 없는 테스트·mock은 preflight의 `excluded`로 끝났다

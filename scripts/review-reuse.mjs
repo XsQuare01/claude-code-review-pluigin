@@ -4,15 +4,22 @@
 // Usage:
 //   review-reuse.mjs register --dir D --run R [--wait-sec 1800]
 //       첫 디스패치 전에 검색을 예정한다. 검색 ID를 정해 `reuse.planned`에 남기고, 계획 파일을 쓸 자리와 함께 낸다.
+//   review-reuse.mjs launch --dir D --run R --search-id S [--out <reuse-context 경로>] [--plan <계획 경로>] [--repo .]
+//       오케스트레이터가 부르는 명령. 계획을 검사하고, 통과했을 때만 search를 review-tool --detach --name reuse-search로
+//       감싸 띄운 뒤 바로 돌아온다. 틀리면 띄우지 않고 기록도 남기지 않는다 — 고쳐서 같은 줄을 다시 부른다. 이미 띄운
+//       검색 ID면 다시 띄우지 않는다. 띄웠거나 이미 띄웠으면 0, 띄우지 않았으면 2. 표준 출력은 { ok, launched, … } 하나.
 //   review-reuse.mjs check --dir D --run R --search-id S [--plan <계획 경로>] [--repo .]
-//       search와 같은 계획 검사를 기록 없이 돌린다. 띄우기 전에 부른다 — 검색은 띄워 두고 돌아오므로, 계획이 틀린 것을
-//       05가 풀린 뒤에야 알게 된다. 통과하면 0, 아니면 2. 표준 출력은 { ok, problems } 하나.
+//       launch·search와 같은 계획 검사를 기록 없이 돌린다. 통과하면 0, 아니면 2. 표준 출력은 { ok, problems } 하나.
 //   review-reuse.mjs search --dir D --run R --search-id S --out <reuse-context 경로> [--plan <계획 경로>] [--repo .]
-//       계획을 검사하고 검색한다. `reuse.start`·`reuse.done`을 스스로 남긴다. 보통 review-tool --detach --name
-//       reuse-search로 감싸 띄운다 — 다른 모듈 리뷰가 그동안 돈다.
+//       계획을 검사하고 검색한다. `reuse.start`·`reuse.done`을 스스로 남긴다. launch가 review-tool로 감싸 띄운다 —
+//       다른 모듈 리뷰가 그동안 돈다.
 //   review-reuse.mjs wait --dir D --run R [--timeout 초]
 //       검색이 풀릴 때까지(끝·유실·시간 초과) 기다린다. 남은 일이 05뿐일 때 쓴다 — review-tool --wait는 lint·test까지
 //       기다린다. 풀렸으면 0, 자기 상한에 먼저 닿으면 1. 표준 출력은 상태 JSON 하나.
+//
+// 왜 launch인가: 검사(check)와 띄우기를 따로 내면 둘의 순서는 오케스트레이터가 지킨다. 2026-12-17 OpenCode 실행은 둘을
+// `;`로 이어 한 번에 불렀다 — check가 anchor가 파일 밖이라고 짚었는데도 검색이 떠서 plan-invalid로 끝났고, 같은 검색
+// ID로는 다시 띄울 수 없어 05가 검색 근거 없이 돌았다. 검사를 통과해야만 띄우는 일을 한 명령이 한다.
 //
 // 무엇을 찾을지(계획)는 오케스트레이터가 쓴다. 계획 검사는 이 스크립트의 관문이다 — preflight의 scope.json에 있는
 // 모든 파일에 search 또는 사유가 있는 exclude가 하나씩 있어야 하고, 대상의 anchor 줄 범위는 HEAD의 파일 안에 있고 이번
@@ -20,16 +27,18 @@
 //
 // 결과는 `--out`에 UTF-8로 쓰고 표준 출력에는 경로·해시·상태만 낸다 — 원문이 셸을 지나지 않는다.
 
+import { spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { writeOutFile } from './lib/atomic-write.mjs'
 import { readJsonFile, readTextFile } from './lib/read-text.mjs'
 import {
   REUSE_LIMITS, REUSE_SCHEMA_VERSION, anchorProblems, anchorQuote, changedRanges, gitReader, overallStatus, planProblems, searchTarget, sha256, summarizeTargets,
 } from './lib/reuse-context.mjs'
-import { reuseState } from './lib/reuse-state.mjs'
+import { REUSE_TOOL_NAME, reuseState } from './lib/reuse-state.mjs'
 import { hostCapabilities } from './lib/hosts.mjs'
 import { readEvents, recordPhase, requireStartedTimeline } from './lib/run-record.mjs'
 
@@ -39,7 +48,7 @@ const die = message => {
 }
 
 const [mode, ...rest] = process.argv.slice(2)
-if (!['register', 'check', 'search', 'wait'].includes(mode)) die('usage: review-reuse.mjs register|check|search|wait --dir D --run R …')
+if (!['register', 'launch', 'check', 'search', 'wait'].includes(mode)) die('usage: review-reuse.mjs register|launch|check|search|wait --dir D --run R …')
 const VALUE_FLAGS = new Set(['dir', 'run', 'wait-sec', 'search-id', 'out', 'plan', 'repo', 'max-candidates', 'time-limit', 'timeout'])
 const values = new Map()
 for (let at = 0; at < rest.length; at += 1) {
@@ -140,15 +149,15 @@ if (mode === 'register') {
     // OpenCode 실행은 첫 웨이브 뒤에 계획을 써 05가 잡히고 두 번째 웨이브가 266초 늦었다. 등록하는 바로 이 자리에서 알린다.
     ...(!host.perTaskNotification ? {
       planBeforeDispatch: true,
-      advice: `이 호스트(${host.name})는 띄운 작업이 다 끝나야 돌아온다 — 첫 \`next\`를 부르기 전에 계획을 쓰고 \`check\`·\`search\`까지 띄운다(search는 review-tool --detach로 띄우고 기다리지 않는다). 첫 웨이브 뒤에 쓰면 그동안 05가 잡혀 슬롯이 논다`,
+      advice: `이 호스트(${host.name})는 띄운 작업이 다 끝나야 돌아온다 — 첫 \`next\`를 부르기 전에 계획을 쓰고 \`launch\`로 띄운다(검사를 통과해야 띄우고, 띄운 뒤 기다리지 않고 돌아온다). 첫 웨이브 뒤에 쓰면 그동안 05가 잡혀 슬롯이 논다`,
     } : {}),
   }, null, 2)}\n`)
   process.exit(0)
 }
 
-// ── check · search ───────────────────────────────────────────────────────
+// ── launch · check · search ──────────────────────────────────────────────
 const searchId = values.get('search-id')
-const outPath = values.get('out')
+const outPath = values.get('out') ?? (mode === 'launch' ? join(timing, `${run}.reuse-context.json`) : undefined)
 if (!searchId) die(`${mode}에는 --search-id가 필요하다`)
 if (mode === 'search' && !outPath) die('search에는 --out이 필요하다')
 const planned = events.filter(event => event?.phase === 'reuse.planned').at(-1)
@@ -192,6 +201,38 @@ if (mode === 'check') {
   const problems = checked.problems ?? []
   process.stdout.write(`${JSON.stringify({ ok: !problems.length, problems })}\n`)
   process.exit(problems.length ? 2 : 0)
+}
+
+if (mode === 'launch') {
+  const answer = (value, code) => {
+    process.stdout.write(`${JSON.stringify({ searchId, ...value })}\n`)
+    process.exit(code)
+  }
+  // 같은 줄을 다시 불러도 검색을 두 번 띄우지 않는다 — 대화 압축 뒤에 오케스트레이터가 띄웠는지 잊을 수 있다. 띄운 검색이
+  // 아직 `reuse.start`를 남기기 전일 수 있으므로, 이 등록 뒤에 감싼 review-tool이 시작한 기록도 띄운 것으로 본다
+  const begun = events.slice(events.indexOf(planned) + 1)
+    .find(event => (event?.phase === 'reuse.start' && event.searchId === searchId) || (event?.phase === 'tool.start' && event.name === REUSE_TOOL_NAME))
+  if (begun) answer({ ok: true, launched: false, alreadyStarted: true, note: `이 검색 ID는 이미 띄웠다(${begun.phase} seq ${begun.seq ?? '?'}) — 다시 띄우지 않는다. 끝은 검색 스크립트가 남긴다` }, 0)
+  const checked = checkPlan()
+  if (checked.problems) answer({ ok: false, launched: false, reason: checked.reason, problems: checked.problems, note: '검색을 띄우지 않았다 — problems대로 계획을 고쳐 같은 줄을 다시 부른다' }, 2)
+  const scripts = dirname(fileURLToPath(import.meta.url))
+  const passed = ['plan', 'max-candidates', 'time-limit'].flatMap(name => (values.has(name) ? [`--${name}`, values.get(name)] : []))
+  const search = [process.execPath, join(scripts, 'review-reuse.mjs'), 'search', '--dir', dir, '--run', run, '--search-id', searchId, '--out', outPath, '--repo', resolve(values.get('repo') ?? process.cwd()), ...passed]
+  // 표준 입출력을 이 프로세스가 받는다 — review-tool은 띄우고 바로 끝나고, 띄운 검색은 호스트의 출력 통로를 물지 않는다
+  const launched = spawnSync(process.execPath, [join(scripts, 'review-tool.mjs'), '--dir', dir, '--run', run, '--detach', '--name', REUSE_TOOL_NAME, '--', ...search], {
+    encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, timeout: 120000,
+  })
+  if (launched.stderr) process.stderr.write(launched.stderr)
+  let tool = null
+  try {
+    tool = JSON.parse(String(launched.stdout ?? '').trim())
+  } catch {
+    // 아래에서 띄우지 못한 것으로 낸다
+  }
+  if (launched.status !== 0 || !tool) {
+    answer({ ok: false, launched: false, reason: 'launch-failed', problems: [`검색을 띄우지 못했다(review-tool 종료 코드 ${launched.status ?? launched.signal ?? launched.error?.message}) — ${String(launched.stderr || launched.stdout || '').trim().slice(0, 500)}`] }, 2)
+  }
+  answer({ ok: true, launched: true, out: outPath, tool }, 0)
 }
 const startedAt = Date.now()
 const planSha256 = existsSync(planPath) ? sha256(readFileSync(planPath)) : null

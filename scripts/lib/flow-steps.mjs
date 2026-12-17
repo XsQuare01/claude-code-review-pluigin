@@ -194,14 +194,16 @@ export function decideStep(ctx) {
   // 작업별 완료 알림이 없는 호스트(OpenCode)는 첫 디스패치 전에 계획·검사·띄우기를 마친다. 있는 호스트는 첫 묶음을
   // 띄운 뒤 그동안 한다(C-6C).
   const planBeforeDispatch = ctx.ledger?.perTaskNotification !== true
+  // 검사와 띄우기는 한 명령(launch)이다. 둘을 따로 내면 순서는 오케스트레이터가 지킨다 — 2026-12-17 OpenCode 실행은
+  // check와 띄우기를 `;`로 이어 불러, check가 계획의 틀린 곳을 짚었는데도 검색이 떠서 plan-invalid로 끝났다.
+  // launch가 띄우지 않았으면 `reuse.start`가 없으므로 다음 `next`도 이 단계를 다시 낸다.
   const reusePlanStep = () => result('reuse-plan', {
     searchId: registered.searchId,
     do: [
       judge('register가 낸 plan 자리에 계획을 쓴다 — planHeader를 머리로, files의 모든 파일에 fileDecisions 하나, 새 구현마다 targets', null,
         [join(dir, '.timing', `${run}.reuse-plan.json`)]),
-      shell(node('review-reuse.mjs', 'check', ...base, '--search-id', registered.searchId, '--repo', '.'), 'ok:false면 problems대로 고쳐 다시 검사한다'),
-      shell([...node('review-tool.mjs', ...base, '--detach', '--name', 'reuse-search', '--'), ...node('review-reuse.mjs', 'search', ...base, '--search-id', registered.searchId, '--out', join(dir, '.timing', `${run}.reuse-context.json`), '--repo', '.')],
-        '띄우고 기다리지 않는다'),
+      shell(node('review-reuse.mjs', 'launch', ...base, '--search-id', registered.searchId, '--out', join(dir, '.timing', `${run}.reuse-context.json`), '--repo', '.'),
+        '계획을 검사하고 통과했을 때만 검색을 띄운 뒤 바로 돌아온다(기다리지 않는다). ok:false면 띄우지 않은 것이다 — problems대로 계획을 고쳐 이 줄을 다시 부른다. 이 줄의 결과를 본 뒤에 next를 부른다'),
     ],
     then: 'review-flow.mjs next',
   })

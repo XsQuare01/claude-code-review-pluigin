@@ -249,7 +249,7 @@ test('작업별 알림이 없는 호스트에서는 register가 첫 next 전에 
   const ctx = setup(t)
   const registered = JSON.parse(reuse(ctx, 'register').stdout)
   assert.equal(registered.planBeforeDispatch, true)
-  assert.match(registered.advice, /첫 `next`를 부르기 전에 계획을 쓰고 `check`·`search`까지 띄운다/)
+  assert.match(registered.advice, /첫 `next`를 부르기 전에 계획을 쓰고 `launch`로 띄운다/)
 })
 
 test('시작한 검색 뒤의 register는 새 시도다 — 실패한 검색을 다시 예정할 수 있다', t => {
@@ -282,4 +282,49 @@ test('check는 검색과 같은 관문을 기록 없이 돌리고, 통과해야 
   const good = reuse(ctx, 'check', '--search-id', registered.searchId, '--repo', ctx.repo)
   assert.equal(good.status, 0, good.stdout + good.stderr)
   assert.deepEqual(JSON.parse(good.stdout), { ok: true, problems: [] })
+})
+
+// 2026-12-17 OpenCode 실행: 오케스트레이터가 check와 검색 띄우기를 `;`로 이어 한 번에 불렀다. check는 anchor가 파일 밖이라고
+// 짚었지만 검색은 그대로 떠서 plan-invalid로 끝났고, 같은 검색 ID로는 다시 띄울 수 없어 05가 근거 없이 돌았다.
+// launch는 같은 검사를 먼저 하고, 통과해야만 검색을 띄운다 — 순서를 오케스트레이터에 맡기지 않는다.
+const waitFor = (ctx, predicate, ms = 60000) => {
+  const until = Date.now() + ms
+  while (Date.now() < until) {
+    if (events(ctx).some(predicate)) return true
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200)
+  }
+  return false
+}
+
+test('launch는 계획이 틀리면 띄우지 않고 problems를 내며, 검색 ID를 쓰지 않는다', t => {
+  const ctx = setup(t)
+  const registered = JSON.parse(reuse(ctx, 'register').stdout)
+  const plan = planFor(ctx, registered)
+  plan.targets[0].anchor = { path: plan.targets[0].anchor.path, startLine: 2, endLine: 57 }
+  writePlan(registered.plan, plan)
+  const refused = reuse(ctx, 'launch', '--search-id', registered.searchId, '--out', registered.out, '--repo', ctx.repo)
+  assert.equal(refused.status, 2, refused.stderr)
+  const verdict = JSON.parse(refused.stdout)
+  assert.deepEqual([verdict.ok, verdict.launched], [false, false])
+  assert.ok(verdict.problems.some(problem => /t1의 anchor 줄 범위가 파일 밖이다/.test(problem)), verdict.problems.join(' / '))
+  assert.deepEqual(events(ctx).filter(event => /^reuse\.(start|done)$/.test(event.phase) || event.name === 'reuse-search'), [], '띄우지 않았으면 기록도 없다')
+
+  // 고친 뒤 같은 줄을 다시 부르면 띄운다 — 같은 검색 ID 그대로
+  writePlan(registered.plan, planFor(ctx, registered))
+  const launched = reuse(ctx, 'launch', '--search-id', registered.searchId, '--out', registered.out, '--repo', ctx.repo)
+  assert.equal(launched.status, 0, launched.stdout + launched.stderr)
+  const answer = JSON.parse(launched.stdout)
+  assert.deepEqual([answer.ok, answer.launched, answer.searchId], [true, true, registered.searchId])
+  assert.ok(waitFor(ctx, event => event.phase === 'tool.done' && event.name === 'reuse-search'), '띄운 검색이 끝나지 않았다')
+  const start = events(ctx).find(event => event.phase === 'tool.start' && event.name === 'reuse-search')
+  assert.equal(start?.detached, true, '검색은 review-tool --detach로 띄운다')
+  const done = events(ctx).find(event => event.phase === 'reuse.done')
+  assert.deepEqual([done.searchId, done.status], [registered.searchId, 'complete'])
+  assert.equal(JSON.parse(readFileSync(registered.out, 'utf8')).status, 'complete')
+
+  // 문맥이 압축돼 같은 줄을 다시 불러도 두 번 띄우지 않는다
+  const again = reuse(ctx, 'launch', '--search-id', registered.searchId, '--out', registered.out, '--repo', ctx.repo)
+  assert.equal(again.status, 0, again.stderr)
+  assert.deepEqual([JSON.parse(again.stdout).launched, JSON.parse(again.stdout).alreadyStarted], [false, true])
+  assert.equal(events(ctx).filter(event => event.phase === 'tool.start' && event.name === 'reuse-search').length, 1)
 })

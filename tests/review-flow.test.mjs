@@ -132,6 +132,14 @@ test('검색 계획은 완료 알림이 없는 호스트에서 첫 디스패치 
   const opencode = decide(registered)
   assert.equal(opencode.step, 'reuse-plan')
   assert.equal(opencode.searchId, 's1')
+  // 검사와 띄우기를 한 명령으로 낸다. 2026-12-17 실행은 check와 검색 띄우기를 `;`로 이어 불러, check가 계획의 틀린 곳을
+  // 짚었는데도 검색이 떠서 plan-invalid로 끝났다. launch는 검사를 통과해야만 띄운다
+  const shells = opencode.do.filter(item => item.kind === 'shell')
+  assert.equal(shells.length, 1, JSON.stringify(opencode.do))
+  assert.ok(shells[0].argv.some(arg => arg.endsWith('review-reuse.mjs')) && shells[0].argv.includes('launch'), shells[0].command)
+  assert.deepEqual(shells[0].argv.slice(shells[0].argv.indexOf('--search-id'), shells[0].argv.indexOf('--search-id') + 2), ['--search-id', 's1'])
+  assert.ok(shells[0].argv.includes('--out'), shells[0].command)
+  assert.ok(!opencode.do.some(item => item.argv?.some(arg => arg.endsWith('review-tool.mjs')) || item.argv?.includes('check')), '검사와 띄우기를 따로 내지 않는다')
   assert.equal(decide(registered, { ledger: { perTaskNotification: true } }).step, 'dispatch')
   assert.equal(decide([...registered, ev('dispatch.start')], { ledger: { perTaskNotification: true } }).step, 'reuse-plan')
   assert.equal(decide([...registered, ev('reuse.start', { searchId: 's1' })]).step, 'dispatch')
