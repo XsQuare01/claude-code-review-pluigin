@@ -36,7 +36,7 @@ import { fileURLToPath } from 'node:url'
 import { writeOutFile } from './lib/atomic-write.mjs'
 import { readJsonFile, readTextFile } from './lib/read-text.mjs'
 import {
-  REUSE_LIMITS, REUSE_SCHEMA_VERSION, anchorProblems, anchorQuote, changedRanges, gitReader, overallStatus, planProblems, searchTarget, sha256, summarizeTargets,
+  REUSE_LIMITS, REUSE_SCHEMA_VERSION, anchorProblems, anchorQuote, changedRanges, gitReader, overallStatus, planProblems, searchTarget, sha256, shareCandidates, summarizeTargets,
 } from './lib/reuse-context.mjs'
 import { REUSE_TOOL_NAME, reuseState } from './lib/reuse-state.mjs'
 import { hostCapabilities } from './lib/hosts.mjs'
@@ -290,8 +290,9 @@ if (checked.problems) fail(checked.reason, checked.problems)
 const { plan, repoGit } = checked
 
 const deadline = startedAt + limits.timeLimitSec * 1000
-const budget = { remaining: limits.candidatesTotal }
-const targets = plan.targets.map(target => searchTarget(target, { git: repoGit, head: start.head, mergeBase: start.mergeBase, baseHead: start.baseHead ?? null, limits, deadline, budget }))
+// 전체 후보 상한은 모든 대상을 찾은 뒤 나눈다 — 계획 순서로 쓰면 뒤 대상이 0개가 된다(shareCandidates)
+const searched = plan.targets.map(target => searchTarget(target, { git: repoGit, head: start.head, mergeBase: start.mergeBase, baseHead: start.baseHead ?? null, limits, deadline }))
+const targets = shareCandidates(searched, limits.candidatesTotal)
 const status = overallStatus(targets, { planOk: true })
 const decisions = plan.fileDecisions.map(({ path, decision, reason, targetIds }) => ({ path, decision, ...(reason ? { reason } : {}), ...(targetIds ? { targetIds } : {}) }))
 finish({ ...base, status, ...(status === 'partial' ? { reason: 'limits-or-errors' } : {}), scopeSha256: planned.scopeSha256, fileDecisions: decisions, targets }, 0)

@@ -129,6 +129,31 @@ test('예정을 등록하고, BOM이 붙은 계획으로 diff 밖의 기존 구�
   assert.deepEqual(checked.stdout.split('\n').filter(line => line.startsWith('  - ') && /검색/.test(line)), [])
 })
 
+test('전체 후보 상한은 모든 대상을 찾은 뒤 나눈다 — 계획 뒤쪽 대상도 후보를 받는다', t => {
+  // 2026-12-17의 두 실행은 상한을 계획 순서로 써서 뒤 대상(15개 중 7개, 14개 중 6개)이 후보 0개였다
+  const ctx = setup(t)
+  const registered = JSON.parse(reuse(ctx, 'register').stdout)
+  const plan = planFor(ctx, registered)
+  const [same, korean] = plan.targets
+  // 같은 구현을 찾는 대상 14개 — 대상마다 후보 3개, 합 42개로 전체 상한(40)을 넘는다
+  const ids = Array.from({ length: 14 }, (_, at) => `s${at + 1}`)
+  plan.targets = [...ids.map(targetId => ({ ...same, targetId })), korean]
+  plan.fileDecisions = [
+    { path: 'src/features/parser/new-parser.ts', decision: 'search', targetIds: ids },
+    { path: 'src/한글 폴더/설정 파일.ts', decision: 'search', targetIds: ['t2'] },
+  ]
+  writePlan(registered.plan, plan)
+  const out = join(ctx.reports, '.timing', `${RUN}.reuse-context.json`)
+  const search = reuse(ctx, 'search', '--search-id', registered.searchId, '--out', out, '--repo', ctx.repo)
+  assert.equal(search.status, 0, search.stderr)
+  const context = JSON.parse(readFileSync(out, 'utf8'))
+  assert.deepEqual(context.targets.map(target => target.candidates.length), [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 2, 2, 0])
+  const last = context.targets[13]
+  assert.deepEqual([last.status, last.limits], ['partial', { reached: ['candidates-total'], omittedCandidates: 1 }])
+  assert.deepEqual([context.targets[0].status, context.targets[0].limits], ['complete', undefined])
+  assert.equal(context.status, 'partial')
+})
+
 test('계획에 scope 파일의 결정이 빠지면 검색하지 않고 실패로 끝을 남긴다 — 빈 결과를 완료로 만들지 않는다', t => {
   const ctx = setup(t)
   const registered = JSON.parse(reuse(ctx, 'register').stdout)
