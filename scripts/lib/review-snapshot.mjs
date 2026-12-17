@@ -807,10 +807,12 @@ export function renderSnapshotMarkdown(snapshot) {
     const shown = target.baseOverlap.slice(0, 5).map(codeSpan).join(', ')
     const rest = target.baseOverlapCount - Math.min(5, target.baseOverlap.length)
     // 도구를 돌렸는지는 기록(`tools`)으로 정한다. 2026-11-10 fast 실행은 도구를 돌리지 않았는데 "돌았다"고 그렸다.
+    // 도구가 모두 통과한 실행에도 맞는 문장이어야 한다 — 이 스냅숏은 도구의 통과·실패를 싣지 않는다
+    const sortOut = '실패가 있으면 그것이 base를 따라잡지 않은 탓인지는 이 브랜치를 base에 합친 트리에서 다시 돌려 봐야 가릴 수 있다 — 파일이 겹친다는 것만으로 이 변경의 실패가 아니라고 하지 않는다(C-6).'
     const toolLine = !Array.isArray(snapshot.tools)
-      ? 'lint·typecheck·test를 돌렸다면 base를 따라잡지 않은 HEAD에서 돈 것이다. 실패가 그 때문인지는 이 브랜치를 base에 합친 트리에서 다시 재 가린다 — 파일이 겹친다는 것만으로 이 변경의 실패가 아니라고 하지 않는다(C-6).'
+      ? `lint·typecheck·test를 돌렸다면 base를 따라잡지 않은 HEAD에서 돈 것이다. ${sortOut}`
       : snapshot.tools.length
-        ? `${snapshot.tools.map(codeSpan).join('·')}는 base를 따라잡지 않은 HEAD에서 돌았다. 실패가 그 때문인지는 이 브랜치를 base에 합친 트리에서 다시 재 가린다 — 파일이 겹친다는 것만으로 이 변경의 실패가 아니라고 하지 않는다(C-6).`
+        ? `${snapshot.tools.map(codeSpan).join('·')}는 base를 따라잡지 않은 HEAD에서 돌았다. ${sortOut}`
         : '도구(lint·typecheck·test)는 돌리지 않았다 — 이 실행이 본 코드는 base를 따라잡지 않은 HEAD다. base에 합친 뒤에도 같은지는 합친 트리에서 다시 봐야 안다(C-6).'
     lines.push('', `**base가 앞서 있다** — ${codeSpan(target.base)}이 merge-base 뒤로 ${target.baseAhead}커밋 앞서 있고, 이 브랜치와 같은 파일 ${target.baseOverlapCount}개를 바꿨다: ${shown}${rest > 0 ? ` 외 ${rest}개` : ''}. ${toolLine}`)
   } else if (target.baseAhead > 0) {

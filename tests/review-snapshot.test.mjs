@@ -255,7 +255,9 @@ test('base가 merge-base 뒤로 앞서 같은 파일을 바꿨으면 대상에 �
   assert.deepEqual([behind.target.baseAhead, behind.target.baseOverlapCount, behind.target.baseOverlap], [4, 7, overlap])
   assert.deepEqual(snapshotProblems(behind), [])
   const markdown = renderSnapshotMarkdown(behind)
-  assert.match(markdown, /\*\*base가 앞서 있다\*\* — `main`이 merge-base 뒤로 4커밋 앞서 있고, 이 브랜치와 같은 파일 7개를 바꿨다: `package-lock\.json`, `package\.json`, `src\/a\.json`, `src\/b\.json`, `src\/c\.json` 외 2개\. `test`·`typecheck`는 base를 따라잡지 않은 HEAD에서 돌았다\. .*이 브랜치를 base에 합친 트리에서 다시 재 가린다 — 파일이 겹친다는 것만으로 이 변경의 실패가 아니라고 하지 않는다\(C-6\)\./)
+  assert.match(markdown, /\*\*base가 앞서 있다\*\* — `main`이 merge-base 뒤로 4커밋 앞서 있고, 이 브랜치와 같은 파일 7개를 바꿨다: `package-lock\.json`, `package\.json`, `src\/a\.json`, `src\/b\.json`, `src\/c\.json` 외 2개\. `test`·`typecheck`는 base를 따라잡지 않은 HEAD에서 돌았다\. 실패가 있으면 그것이 base를 따라잡지 않은 탓인지는 이 브랜치를 base에 합친 트리에서 다시 돌려 봐야 가릴 수 있다 — 파일이 겹친다는 것만으로 이 변경의 실패가 아니라고 하지 않는다\(C-6\)\./)
+  // 2026-12-17 리포트의 「다시 재 가린다」는 문장이 깨져 있었다
+  assert.doesNotMatch(markdown, /다시 재 가린다/)
   // 도구를 돌리지 않은 실행에 "돌았다"고 적지 않는다 — 2026-11-10 fast 실행의 리포트가 그렇게 적었다
   const untooled = buildSnapshot(fixture({ events: [runStart({ baseAhead: 4, baseOverlapCount: 7, baseOverlap: overlap }), ...fixture().events.slice(1)] }))
   assert.deepEqual(untooled.tools, [])
