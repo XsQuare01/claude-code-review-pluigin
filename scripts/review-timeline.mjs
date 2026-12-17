@@ -157,7 +157,8 @@ const PHASES = new Map([
       // `language`: 사용자가 정한 리뷰 언어(정하지 않으면 없다 — 한국어)
       // `toolRun`: full이 lint·typecheck·test를 기본으로 돌리는지(C-6) — 있으면 `--check`가 돌린 도구나 건너뛴 이유를 묻는다
       // `modulePrompts`: full의 모듈 프롬프트를 작업 대장이 파일로 만드는지(`script`)
-      'baseHead', 'reuseSearch', 'language', 'resultBinding', 'toolRun', 'modulePrompts'],
+      // `model`: 오케스트레이터가 스스로 밝힌 모델 ID(알 때만). 리뷰어 sub-agent의 모델은 아니다
+      'baseHead', 'reuseSearch', 'language', 'resultBinding', 'toolRun', 'modulePrompts', 'model'],
   }],
   // 한도에 닿아 멈춘 실행을 이어 갈 때 새 한도 구간을 연다(C-12). 대상이 그대로인지 확인한 값을 함께 남긴다.
   ['run.resume', { required: [], structured: [], allowed: ['maxTasks', 'maxDurationSec', 'staleAfterSec', 'head', 'worktree'] }],

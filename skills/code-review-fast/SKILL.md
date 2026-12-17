@@ -49,7 +49,7 @@ description: Use when the user wants a faster, shorter code review that reports 
 **리뷰의 첫 명령은 preflight다(C-9).** 이 스크립트가 시작 기록(`run.start`)과 범위 기록(`scope.done`)을 남기고, 리뷰 기준(`base`·`merge-base`)을 정한다.
 
 ```bash
-node "$RULES_DIR/../scripts/review-preflight.mjs" --dir "$REPORT_DIR" --run "$REPORT_BASENAME" --rules "$RULES_DIR" --workflow fast [--base <사용자가 정한 base>] --host <harness 이름>
+node "$RULES_DIR/../scripts/review-preflight.mjs" --dir "$REPORT_DIR" --run "$REPORT_BASENAME" --rules "$RULES_DIR" --workflow fast [--base <사용자가 정한 base>] --host <harness 이름> [--model <지금 이 대화의 모델 ID — 모르면 뺀다>]
 ```
 
 - `--base`는 사용자가 범위를 정했을 때만 준다. 주지 않으면 지금 브랜치의 열린 PR의 base가 기준이다 — 다른 PR 위에 쌓은 PR이면 아래 PR의 브랜치이고, 그 위에 더한 변경만 리뷰한다
