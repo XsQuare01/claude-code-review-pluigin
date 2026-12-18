@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -376,6 +376,15 @@ test('launch는 계획이 틀리면 띄우지 않고 problems를 내며, 검색 
   assert.equal(events(ctx).filter(event => event.phase === 'tool.start' && event.name === 'reuse-search').length, 1)
 })
 
+const reuseAsync = (ctx, args) => new Promise(done => {
+  const child = spawn(process.execPath, [SCRIPT, ...args, '--dir', ctx.reports, '--run', RUN], { cwd: ctx.repo })
+  let stdout = ''
+  let stderr = ''
+  child.stdout.on('data', chunk => { stdout += chunk })
+  child.stderr.on('data', chunk => { stderr += chunk })
+  child.on('close', status => done({ status, stdout, stderr }))
+})
+
 // PR #125 리뷰: review-tool은 프로세스를 띄우기 전에 tool.start를 남긴다. 띄우기에 실패해도 그 줄이 남아, launch는 다시 불러도
 // "이미 띄웠다"(alreadyStarted)고 답했고 흐름은 reuse.start가 없어 같은 단계를 다시 냈다 — 검색은 끝내 돌지 않았다.
 test('launch가 검색을 띄우지 못했으면 같은 줄을 다시 불러 띄울 수 있다', t => {
@@ -404,4 +413,19 @@ test('launch가 검색을 띄우지 못했으면 같은 줄을 다시 불러 띄
   assert.notEqual(reuseLaunched(events(ctx)), null)
   assert.ok(waitFor(ctx, event => event.phase === 'tool.done' && event.name === 'reuse-search' && event.launched !== false), '다시 띄운 검색이 끝나지 않았다')
   assert.equal(events(ctx).find(event => event.phase === 'reuse.done')?.status, 'complete')
+})
+
+// PR #125 리뷰: launch는 기록을 읽고, 띄웠는지 보고, 띄운다. 두 launch가 같은 때 기록을 읽으면 둘 다 아직 띄우지 않았다고
+// 보고 검색을 두 번 띄웠다 — 두 검색이 같은 결과 파일에 쓴다.
+test('같은 launch를 동시에 두 번 불러도 검색은 한 번만 띄운다', async t => {
+  const ctx = setup(t)
+  const registered = JSON.parse(reuse(ctx, 'register').stdout)
+  writePlan(registered.plan, planFor(ctx, registered))
+  const args = ['launch', '--search-id', registered.searchId, '--out', registered.out, '--repo', ctx.repo]
+  const answers = await Promise.all([reuseAsync(ctx, args), reuseAsync(ctx, args)])
+  for (const answer of answers) assert.equal(answer.status, 0, answer.stdout + answer.stderr)
+  assert.deepEqual(answers.map(answer => JSON.parse(answer.stdout).launched).sort(), [false, true])
+  assert.ok(waitFor(ctx, event => event.phase === 'tool.done' && event.name === 'reuse-search'), '띄운 검색이 끝나지 않았다')
+  const count = phase => events(ctx).filter(event => event.phase === phase && (event.name === 'reuse-search' || event.searchId === registered.searchId)).length
+  assert.deepEqual(['tool.start', 'reuse.start', 'reuse.done'].map(count), [1, 1, 1])
 })

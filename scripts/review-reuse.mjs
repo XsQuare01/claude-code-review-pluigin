@@ -35,6 +35,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { writeOutFile } from './lib/atomic-write.mjs'
+import { withFileLock } from './lib/file-lock.mjs'
 import { readJsonFile, readTextFile } from './lib/read-text.mjs'
 import {
   REUSE_LIMITS, REUSE_SCHEMA_VERSION, anchorProblems, anchorQuote, changedRanges, gitReader, overallStatus, planProblems, searchTarget, sha256, shareCandidates, summarizeTargets,
@@ -220,10 +221,24 @@ if (mode === 'launch') {
   const scripts = dirname(fileURLToPath(import.meta.url))
   const passed = ['plan', 'max-candidates', 'time-limit'].flatMap(name => (values.has(name) ? [`--${name}`, values.get(name)] : []))
   const search = [process.execPath, join(scripts, 'review-reuse.mjs'), 'search', '--dir', dir, '--run', run, '--search-id', searchId, '--out', outPath, '--repo', resolve(values.get('repo') ?? process.cwd()), ...passed]
-  // 표준 입출력을 이 프로세스가 받는다 — review-tool은 띄우고 바로 끝나고, 띄운 검색은 호스트의 출력 통로를 물지 않는다
-  const launched = spawnSync(process.execPath, [join(scripts, 'review-tool.mjs'), '--dir', dir, '--run', run, '--detach', '--name', REUSE_TOOL_NAME, '--', ...search], {
-    encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, timeout: 120000,
-  })
+  // 기록을 다시 읽고 띄우는 동안 잠금을 쥔다. 두 launch가 같은 때 기록을 읽으면 둘 다 띄우지 않았다고 보고 검색을 두 번
+  // 띄웠다(PR #125 리뷰). review-tool은 `tool.start`를 남긴 뒤 돌아오므로, 잠금을 풀 때는 다음 launch가 볼 줄이 이미 있다
+  const LAUNCH_TIMEOUT_MS = 120000
+  let outcome
+  try {
+    outcome = withFileLock(join(timing, `${run}.reuse-launch.lock`), () => {
+      const now = reuseLaunched(readEvents(sidecar))
+      if (now) return { begun: now }
+      // 표준 입출력을 이 프로세스가 받는다 — review-tool은 띄우고 바로 끝나고, 띄운 검색은 호스트의 출력 통로를 물지 않는다
+      return { launched: spawnSync(process.execPath, [join(scripts, 'review-tool.mjs'), '--dir', dir, '--run', run, '--detach', '--name', REUSE_TOOL_NAME, '--', ...search], {
+        encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, timeout: LAUNCH_TIMEOUT_MS,
+      }) }
+    }, { timeoutMs: LAUNCH_TIMEOUT_MS + 10000, staleMs: LAUNCH_TIMEOUT_MS + 30000 })
+  } catch (error) {
+    answer({ ok: false, launched: false, reason: 'launch-failed', problems: [`검색을 띄우지 못했다 — ${error.message}`], note: '같은 줄을 다시 부른다' }, 2)
+  }
+  if (outcome.begun) already(outcome.begun)
+  const { launched } = outcome
   if (launched.stderr) process.stderr.write(launched.stderr)
   let tool = null
   try {
