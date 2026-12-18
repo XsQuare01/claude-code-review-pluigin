@@ -646,7 +646,7 @@ diff만 보는 모듈은 A를 볼 수 없어, 같은 판정·변환을 다시 �
 | 1 | preflight | `run.start`에 `reuseSearch: "planned"`와 base 끝 SHA `baseHead`를 남긴다. base 이름만 두고 실행 도중 다시 해석하지 않는다 |
 | 2 | 오케스트레이터 | **첫 디스패치 전에** `review-reuse.mjs register`로 검색을 예정한다 — 스크립트가 검색 ID(`searchId`)를 정해 `reuse.planned`를 남기고, 계획에 그대로 쓸 머리(`planHeader`)와 결정할 파일 목록(`files`, `scope.json`의 것 그대로)을 낸다 |
 | 3 | 작업 대장 | `05`를 잡아 두고 나머지 모듈을 먼저 낸다. 잡힌 `05`는 슬롯도 호출 예산도 쓰지 않는다 |
-| 4 | 오케스트레이터 | 모듈이 도는 동안 계획(`.timing/<run>.reuse-plan.json`)을 쓰고, `review-tool.mjs --detach --name reuse-search -- node review-reuse.mjs search …`로 검색을 띄운다 |
+| 4 | 오케스트레이터 | 계획(`.timing/<run>.reuse-plan.json`)을 쓰고 `review-reuse.mjs launch …`를 부른다. launch가 계획을 검사해 통과했을 때만 검색(`review-reuse.mjs search`)을 `review-tool.mjs --detach --name reuse-search`로 감싸 띄우고 바로 돌아온다 |
 | 5 | 검색 스크립트 | 시작 직후 `reuse.start`, 계획 검사 → 검색 → 결과 파일(`--out`) → `reuse.done`을 **스스로** 남긴다 |
 | 6 | 작업 대장 | 검색이 풀리면 `05`를 낸다. 그 항목의 `reuse`에 상태와 결과 파일 경로가 있다 |
 | 7 | 검증 준비·스냅숏 | 결과 파일을 읽어 `cross-file-evidence`를 붙이고(아래 `검증`), 상태·대상 수를 리포트 블록에 그린다(아래 `보고`) |
@@ -655,8 +655,8 @@ diff만 보는 모듈은 A를 볼 수 없어, 같은 판정·변환을 다시 �
 기다리므로 쓰지 않는다 — 검색 하나를 기다리려고 모든 도구를 기다리면 없앤 직렬 병목이 돌아온다.
 
 **검색이 풀리는 조건은 셋이다.** 검색의 끝(`reuse.done`)이 남았거나(`done` — 상태가 `failed`여도), 감싼
-`review-tool`이 끝났는데 검색의 끝이 없거나(`lost`), `reuse.planned`부터 `waitSec`(기본 1800초)이 지났거나
-(`timed-out`)다. 어느 경우든 `05`는 다른 구조 규칙을 그대로 돈다 — 중복 검색만 미완료로 보고한다. 대기 조건이
+`review-tool`이 끝났는데 검색의 끝이 없거나(`lost` — 프로세스를 띄우지 못한 호출의 끝 `launched: false`는 빼고 센다),
+`reuse.planned`부터 `waitSec`(기본 1800초)이 지났거나(`timed-out`)다. 어느 경우든 `05`는 다른 구조 규칙을 그대로 돈다 — 중복 검색만 미완료로 보고한다. 대기 조건이
 영구히 남지 않는다. 실행 전체의 한도(C-12)에 닿으면 기존 중단·부분 보고를 따른다 — 호출 예산이 바닥났으면 잡아 둔 `05`가
 남아 있어도 검색 해제를 기다리지 않고 그 자리에서 멈춘다.
 
@@ -681,9 +681,31 @@ diff만 보는 모듈은 A를 볼 수 없어, 같은 판정·변환을 다시 �
 조건식이나 변환식을 함께 쓴다. 이름만 바꾼 복제도 찾을 수 있어야 한다. 각 단서는 어느 변경 위치에서 나왔는지
 anchor로 연결된다 — 연결이 없는 검색어나 전체 파일 읽기를 더하지 않는다.
 
-**계획 검사는 스크립트의 관문이다.** 오케스트레이터는 띄우기 전에 `review-reuse.mjs check`로 같은 검사를 기록 없이
-돌려 통과시킨 뒤 띄운다 — 띄운 뒤에 틀린 것을 알면 05는 이미 풀려 있다. 띄운 검색에서 하나라도 어긋나면 검색하지 않고 `reuse.done`을 `failed`(사유 `plan-invalid`·
-`plan-unreadable`·`scope-unreadable`·`git-failed`)로 남기고 종료 코드 2로 끝난다. 빈 결과를 완료로 만들지 않는다.
+**계획 검사는 스크립트의 관문이다.** 오케스트레이터는 `review-reuse.mjs launch`로 검사와 띄우기를 한 번에 한다.
+launch는 검사에서 하나라도 어긋나면 검색을 띄우지 않고 기록도 남기지 않은 채 `{ ok: false, launched: false, problems }`와
+종료 코드 2로 끝난다 — 오케스트레이터는 `problems`대로 계획을 고쳐 같은 줄을 다시 부른다. 검사와 띄우기를 따로
+부르지 않는다: 2026-12-17 OpenCode 실행은 `check`와 띄우기를 `;`로 이어 한 번에 불러, `check`가 anchor 범위가 파일
+밖이라고 짚었는데도 검색이 떠서 `plan-invalid`로 끝났고, 같은 검색 ID로는 다시 띄울 수 없어 `05`가 검색 근거 없이
+돌았다. 이미 띄운 검색 ID로 launch를 다시 부르면 띄우지 않고 `alreadyStarted: true`로 0을 낸다. `check`는 같은
+검사를 기록 없이 돌리는 진단용으로 남는다.
+
+**띄웠는지는 launch와 흐름이 같은 기준으로 본다.** 지금 시도(마지막 `reuse.planned`) 뒤에 그 검색의 `reuse.start`가
+있거나, 감싼 `review-tool`의 `tool.start`(`reuse-search`)가 있고 그 호출의 끝이 `launched: false`가 아니면 띄운 것이다.
+`review-tool`은 프로세스를 띄우기 전에 `tool.start`를 남기므로, 띄우기에 실패한 호출은 `launched: false`인 끝으로 가른다.
+2.31.6은 launch가 `tool.start`만, 흐름이 `reuse.start`만 봤다 — 띄우기에 실패하면 launch는 "이미 띄웠다", 흐름은
+"띄워라"를 되풀이해 검색이 끝내 돌지 않았고, 띄우기에 성공해도 바로 부른 `next`가 같은 단계를 다시 냈다(PR #125
+리뷰). 띄우지 못했으면 launch는 `reason: launch-failed`와 2로 끝나고, 오케스트레이터는 계획을 고치지 않고 원인을
+확인해 같은 줄을 다시 부른다.
+두 launch가 같은 때 불려도 검색은 한 번만 뜬다 — launch는 실행별 잠금을 쥔 채 기록을 다시 읽고 띄운다.
+검색은 `--repo`의 저장소를 작업 폴더로 돌고, 감싼 `review-tool`도 같은 저장소에서 HEAD를 읽는다 — launch를 저장소
+밖에서 불러도 된다.
+
+검색 스크립트(`search`)도 시작하면서 같은 검사를 다시 한다 — launch가 검사한 뒤 계획이 바뀌었을 수 있다. 하나라도
+어긋나면 검색하지 않고 `reuse.done`을 `failed`(사유 `plan-invalid`·`plan-unreadable`·`scope-unreadable`·`git-failed`)와
+사유 문장(`problems`, 앞 5개)으로 남기고 종료 코드 2로 끝난다. 스냅숏은 그 문장을 실패 줄에 함께 적는다. 빈 결과를
+완료로 만들지 않는다. 검사를 통과한 뒤의 실패도 사유 문장을 남긴다 — 모든 대상이 검색어를 하나도 돌리지 못했으면
+사유 `limits-or-errors`와 대상마다 못 돌린 까닭(시간 상한·git 오류)을, 결과 파일을 쓰지 못했으면 사유 `write-failed`와
+쓰지 못한 경로·오류를 남긴다.
 
 - `scope.json.files`의 모든 파일에 결정이 정확히 하나 — 빠지거나 겹치면 거부. 범위 밖 파일, 빈 제외 사유, 없는
   `targetId`, `search`인데 대상이 없는 결정도 거부한다. `files`에 없는 테스트·mock은 preflight의 `excluded`로 끝났다
@@ -722,6 +744,12 @@ anchor로 연결된다 — 연결이 없는 검색어나 전체 파일 읽기를
 출처 판정을 하지 않는다(`reached: time`). 그 대상은 `partial`이다. 원문을 잘랐을 때도 같다(`truncatedQuotes`) — 후보에 `truncated`가 붙고,
 검증자 프롬프트와 스냅숏의 생략 수에도 잘렸다고 나온다. 잘린 뒤의 코드가 같다고 추정하지 않는다.
 
+**전체 후보 상한은 모든 대상을 찾은 뒤 나눈다.** 대상을 계획 순서로 한 바퀴씩 돌며 남은 후보가 있는 대상에 하나씩 주고,
+상한을 다 쓰면 멈춘다(`shareCandidates`). 적게 찾은 대상이 남긴 몫은 다음 바퀴에서 다른 대상이 쓴다. 나눔에서 후보를 뺀
+대상은 `reached`에 `candidates-total`이 붙고 `partial`이다. 한때 상한을 계획 순서로 썼다 — 2026-12-17의 두 실행은 앞
+대상이 대상당 상한만큼 가져가 40개를 쓰는 바람에, 찾은 후보가 있는 뒤 대상(15개 중 7개, 14개 중 6개)이 0개로 05 리뷰어에게
+갔다. 검색은 모든 대상에 끝까지 하므로 나누는 방식만 바꿔도 걸리는 시간은 같고, 총수가 같아 프롬프트도 커지지 않는다.
+
 ### 결과 파일과 상태
 
 결과는 `--out`(`.timing/<run>.reuse-context.json`)에 UTF-8로 쓰고, 표준 출력에는 경로·해시·상태만 낸다 — 원문이
@@ -734,7 +762,7 @@ anchor로 연결된다 — 연결이 없는 검색어나 전체 파일 읽기를
 |---|---|---|
 | `complete` | 계획한 검색을 다 했다 | 모든 대상이 `complete` |
 | `partial` | 상한에 닿았거나 일부 검색이 실패했다 | 그 밖 — 사유 `limits-or-errors` |
-| `failed` | 어떤 검색도 성공하지 못했다 | 모든 대상이 실패했거나 계획 검사에서 멈췄다 |
+| `failed` | 어떤 검색도 성공하지 못했다 | 모든 대상이 실패했거나(사유 `limits-or-errors` — 대상마다의 사유 문장을 `problems`에) 계획 검사에서 멈췄다 |
 | `not-applicable` | — | 검증된 계획에 검색 대상이 0개다(파일마다 제외 사유가 있다) |
 
 **`complete`는 계획을 수행했다는 뜻이지 저장소에 같은 구현이 없다는 보장이 아니다.** 결과 없음·검색 미실행·검색
@@ -1045,6 +1073,7 @@ anchor로 연결된다 — 연결이 없는 검색어나 전체 파일 읽기를
 - `rebuttal.location`은 **`REVIEW_RESULT_CONTRACT_V1`의 location variant를 그대로 쓰되 `unverified`를 허용하지 않는다.** 위치를 확인하지 못한 반박으로 지적을 지울 수 없다
 - `rebuttal.kind = other`는 목록 밖 사유를 억지로 끼워 넣지 않게 하는 escape hatch다. **`other`는 어떤 phase에서도 삭제를 유발하지 않으므로** `location`을 요구하지 않고 `note`를 요구한다
 - `rebuttal.kind = location-wrong`은 결함을 인정한 반박이다. **어떤 phase에서도 삭제를 유발하지 않으며**(`deletionAllowingKinds` 밖), `location`에는 결함이 실제로 있는 자리를 쓴다 — 렌더러가 그 자리를 지적과 함께 그린다(C-6B)
+- **조항이 맞지 않는다는 것은 지울 수 있는 반박의 근거가 아니다.** `deletionAllowingKinds`의 반박은 본문이 주장한 결과를 막는 코드를 댈 때만 쓴다. 조항만 맞지 않고 결과가 성립하면 `other`(지우지 않는다)이고, 결과를 확인하지 못했으면 `needs-context`다 — 검증자 지시문(`VERIFIER_PROMPT`)이 그렇게 요구한다. 2026-12-17 실행의 검증자는 04-2(effect 의존성 배열) 지적을 "이 코드는 effect가 아닌 일반 함수다"라며 `contract-differs`로 반박했고, 지적이 주장한 체크포인트 유실은 파일 밖을 보지 않은 채 남겨 두었다. 지금은 관찰 단계라 지적이 남았지만 `반박됨`으로 그려졌고, 증분 재리뷰(C-13)는 그 반박을 해결 확인으로 읽는다
 
 <!-- REVIEW_VERDICT_CONTRACT_V1:BEGIN -->
 ```json
@@ -1526,7 +1555,7 @@ UTF-16 파일도 읽는다 — PowerShell 5.1의 `Set-Content -Encoding UTF8`은
 | `script.done` | `prepare-verification.mjs` 실행 후 | `ran`, `counts`(중첩, 스크립트가 직접 남긴다 — 검색을 예정한 실행이면 `counts.reuse`, C-6C) |
 | `reuse.planned` | **첫 디스패치 전** 기존 구현 검색을 예정할 때 — `review-reuse.mjs register`가 남긴다(C-6C) | `searchId`, `scopeSha256`, `plan`(계획 파일 경로) · `runId`, `head`, `baseHead` · (기다릴 상한을 바꿨으면) `waitSec` |
 | `reuse.start` | 검색 스크립트 시작 직후, 계획 검사 전 — `review-reuse.mjs search`가 **직접** 남긴다 | `searchId`, `plan` · (읽을 수 있으면) `planSha256` |
-| `reuse.done` | 검색을 마쳤거나 처리할 수 있는 오류로 멈춘 직후 — 검색 스크립트가 **직접** 남긴다. 오케스트레이터가 지어 남기지 않는다 | `searchId`, `status`(`complete`/`partial`/`failed`/`not-applicable`), `targets`(중첩 — 상태별 대상 수) · `reason` · `out`, `outSha256`, `planSha256`, `durationSec` |
+| `reuse.done` | 검색을 마쳤거나 처리할 수 있는 오류로 멈춘 직후 — 검색 스크립트가 **직접** 남긴다. 오케스트레이터가 지어 남기지 않는다 | `searchId`, `status`(`complete`/`partial`/`failed`/`not-applicable`), `targets`(중첩 — 상태별 대상 수) · `reason` · `problems`(중첩 — 실패 사유 문장, 앞 5개) · `out`, `outSha256`, `planSha256`, `durationSec` |
 | `tool.start` | **도구 하나를 돌리기 직전** — `review-tool.mjs`가 남긴다 | `name`, `callId`(`review-tool.mjs`, 로그 이름) · `command`(돌린 명령) · (비교 호출이면, C-6) `compares`(실패한 호출의 `callId`)·`tree`(`merge-base`/`merged`/`base-tip`) · (`--detach`로 띄웠으면) `detached` · (차례를 기다렸다 시작했으면) `queued` · (재시도면) `attempt` · 재현 명령이면 `candidateId`·`evidenceId`(C-11, `review-evidence.mjs`가 쓴다) |
 | `tool.queued` | 도구를 `--detach --queue`로 띄운 직후 — `review-tool.mjs`가 남긴다. 앞서 띄운 도구가 끝나면 같은 `callId`로 `tool.start`가 온다 | `name`, `callId` · `command` · (비교 호출이면) `compares`·`tree` · (재시도면) `attempt` |
 | `tool.skipped` | 도구를 돌리지 않기로 정했을 때 — 오케스트레이터가 남긴다(C-6) | `name`, `reasonCode`(`user-request`/`no-script`/`deps-missing`/`no-package-root`) · `reason`(확인한 내용) |
@@ -1618,7 +1647,10 @@ C-9가 `terminalOk`와 `attemptsTotal`을 나눈 것과 같은 이유다 — 재
 인플라이트가 0으로 떨어진 횟수도 나오는데, **한 모듈이 끝나면 즉시 다음을 넣는다**는
 규칙(배리어 금지)을 지킨 실행이라면 그 값은 0이어야 한다. 2026-09-17 실행은 6번
 떨어졌고 그동안 333초가 쌓였다 — 지시는 적혀 있었고 지켜지지 않았으며, 세어 보기
-전까지 아무도 몰랐다. 다만 **앞 시도의 종료와 다음 시도의 시작이 같은 시각이면 세지
+전까지 아무도 몰랐다. 이 규칙은 작업별 완료 알림이 있는 호스트의 것이다. 알림이 없는
+호스트(`run.start.host`의 `perTaskNotification: false` — OpenCode, 모르는 호스트)는 묶음을
+한 번에 띄우고 모두 돌아온 뒤 다음 묶음을 띄우게 되어 있으므로, 요약은 횟수와 빈 시간을
+그대로 세되 규칙 위반으로 적지 않고 그 방식에서 나온 구간이라고 적는다. 다만 **앞 시도의 종료와 다음 시도의 시작이 같은 시각이면 세지
 않는다.** 재시도 인계가 그렇게 기록되는데, 그것을 배리어로 세면 "0으로 떨어졌다,
 유휴 0초"라는 자기모순적인 경고가 나오고 그 순간 이 수치 전체를 믿을 수 없게 된다.
 

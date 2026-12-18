@@ -255,7 +255,9 @@ test('base가 merge-base 뒤로 앞서 같은 파일을 바꿨으면 대상에 �
   assert.deepEqual([behind.target.baseAhead, behind.target.baseOverlapCount, behind.target.baseOverlap], [4, 7, overlap])
   assert.deepEqual(snapshotProblems(behind), [])
   const markdown = renderSnapshotMarkdown(behind)
-  assert.match(markdown, /\*\*base가 앞서 있다\*\* — `main`이 merge-base 뒤로 4커밋 앞서 있고, 이 브랜치와 같은 파일 7개를 바꿨다: `package-lock\.json`, `package\.json`, `src\/a\.json`, `src\/b\.json`, `src\/c\.json` 외 2개\. `test`·`typecheck`는 base를 따라잡지 않은 HEAD에서 돌았다\. .*이 브랜치를 base에 합친 트리에서 다시 재 가린다 — 파일이 겹친다는 것만으로 이 변경의 실패가 아니라고 하지 않는다\(C-6\)\./)
+  assert.match(markdown, /\*\*base가 앞서 있다\*\* — `main`이 merge-base 뒤로 4커밋 앞서 있고, 이 브랜치와 같은 파일 7개를 바꿨다: `package-lock\.json`, `package\.json`, `src\/a\.json`, `src\/b\.json`, `src\/c\.json` 외 2개\. `test`·`typecheck`는 base를 따라잡지 않은 HEAD에서 돌았다\. 실패가 있으면 그것이 base를 따라잡지 않은 탓인지는 이 브랜치를 base에 합친 트리에서 다시 돌려 봐야 가릴 수 있다 — 파일이 겹친다는 것만으로 이 변경의 실패가 아니라고 하지 않는다\(C-6\)\./)
+  // 2026-12-17 리포트의 「다시 재 가린다」는 문장이 깨져 있었다
+  assert.doesNotMatch(markdown, /다시 재 가린다/)
   // 도구를 돌리지 않은 실행에 "돌았다"고 적지 않는다 — 2026-11-10 fast 실행의 리포트가 그렇게 적었다
   const untooled = buildSnapshot(fixture({ events: [runStart({ baseAhead: 4, baseOverlapCount: 7, baseOverlap: overlap }), ...fixture().events.slice(1)] }))
   assert.deepEqual(untooled.tools, [])
@@ -671,6 +673,13 @@ test('검색 대상이 없거나 실패·유실·시간 초과로 끝났으면 �
   assert.match(renderSnapshotMarkdown(none), /\*\*기존 구현 검색\*\* — 검색 대상이 없다\. 리뷰 파일마다 제외 사유를 남겼다\./)
   const failed = buildSnapshot(fixture({ events: reuseEvents(reuseDone('failed', { targets: {}, reason: 'plan-invalid' })) }))
   assert.match(renderSnapshotMarkdown(failed), /\*\*기존 구현 검색이 실패했다\*\* \(plan-invalid\)\. 05는 검색 근거 없이 돌았다\./)
+  // 실패 사유의 문장은 검색 스크립트가 끝에 남긴다 — 리포트 독자가 `plan-invalid`만 보고는 무엇이 틀렸는지 모른다(2026-12-17 실행)
+  const why = ['leave-service의 anchor 줄 범위가 파일 밖이다(18–57, 파일 55줄)', 'b.ts에 결정이 없다']
+  const explained = buildSnapshot(fixture({ events: reuseEvents(reuseDone('failed', { targets: {}, reason: 'plan-invalid', problems: why })) }))
+  assert.deepEqual(explained.reuse.problems, why)
+  assert.deepEqual(snapshotProblems(explained), [])
+  assert.match(renderSnapshotMarkdown(explained), /\*\*기존 구현 검색이 실패했다\*\* \(plan-invalid\) — leave-service의 anchor 줄 범위가 파일 밖이다\(18–57, 파일 55줄\); b\.ts에 결정이 없다\. 05는 검색 근거 없이 돌았다\./)
+  assert.ok(snapshotProblems({ ...explained, reuse: { ...explained.reuse, problems: [3] } }).some(problem => /reuse\.problems/.test(problem)))
   const lost = buildSnapshot(fixture({ events: reuseEvents([{ at: '2026-10-06T00:01:05.000Z', phase: 'reuse.start', searchId: 's1', plan: 'p' }, { at: '2026-10-06T00:01:30.000Z', phase: 'tool.done', name: 'reuse-search', exit: 1, treeSha: 'x' }]) }))
   assert.equal(lost.reuse.state, 'lost')
   assert.match(renderSnapshotMarkdown(lost), /\*\*기존 구현 검색이 끝나지 않았다\*\* — 검색 프로세스가 끝\(reuse\.done\)을 남기지 못하고 끝났다\. 05는 검색 근거 없이 돌았다\./)

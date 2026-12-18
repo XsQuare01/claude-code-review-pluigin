@@ -1341,6 +1341,31 @@ test('--summary는 인플라이트가 0으로 떨어진 횟수를 센다', t => 
   assert.match(out.stdout, /비어 있는 동안 60s가 쌓였다/)
 })
 
+// 작업별 완료 알림이 없는 호스트(OpenCode)는 묶음을 한 번에 띄우고 모두 돌아온 뒤 다음 묶음을 띄우게 되어 있다
+// (steps/dispatch.md). 2026-12-17 실행의 요약은 그 호스트에도 "규칙대로면 구간은 하나다"라고 적어 설계대로 돈 실행을
+// 규칙 위반처럼 읽히게 했다. 빈 시간은 그대로 센다.
+test('--summary는 작업별 완료 알림이 없는 호스트의 구간을 규칙 위반으로 적지 않는다', t => {
+  const events = host => [
+    { at: '2026-12-17T00:00:00.000Z', seq: 1, phase: 'run.start', host, rules: 'r', version: '2.31.5', branch: 'b', changedFiles: 9 },
+    { at: '2026-12-17T00:00:00.000Z', seq: 2, phase: 'module.start', module: '01-fsd', attempt: 1 },
+    { at: '2026-12-17T00:01:00.000Z', seq: 3, phase: 'module.done', module: '01-fsd', attempt: 1, status: 'ok', failureClass: 'none' },
+    { at: '2026-12-17T00:01:20.000Z', seq: 4, phase: 'module.start', module: '02-type', attempt: 1 },
+    { at: '2026-12-17T00:02:00.000Z', seq: 5, phase: 'module.done', module: '02-type', attempt: 1, status: 'ok', failureClass: 'none' },
+    { at: '2026-12-17T00:02:01.000Z', seq: 6, phase: 'run.end', verdict: 'WARN' },
+  ]
+  const batchHost = freshDir(t)
+  plant(batchHost, events('opencode'))
+  const opencode = summary(batchHost).stdout
+  assert.match(opencode, /인플라이트가 1번 0으로 떨어졌다/)
+  assert.doesNotMatch(opencode, /규칙대로면 구간은 하나다/)
+  assert.match(opencode, /이 호스트\(`opencode`\)는 작업 하나가 끝나도 오케스트레이터를 깨우지 않아 묶음을 한 번에 띄우고 모두 돌아온 뒤 다음 묶음을 띄운다 — 구간이 여럿인 것은 그 방식대로다/)
+  assert.match(opencode, /비어 있는 동안 20s가 쌓였다/)
+
+  const notifyHost = freshDir(t)
+  plant(notifyHost, events('claude-code'))
+  assert.match(summary(notifyHost).stdout, /한 모듈이 끝나면 즉시 다음을 넣으라는 규칙대로면 구간은 하나다/)
+})
+
 test('--summary는 끝나지 않은 시도를 최소 관측 시간으로 세고 그 사실을 적는다', t => {
   // 끝난 시도만 세면 `module.start`만 남기고 죽은 실행에서 디스패치 요약이
   // 통째로 사라진다 — 계측이 가장 필요한 순간에 가장 조용해진다.

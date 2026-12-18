@@ -318,8 +318,10 @@ const kindOf = path => {
  * - HEAD 후보는 merge-base에도 같은 원문이 있었는지(`existedAtMergeBase`)를 적는다 — 없으면 이번 변경이 함께 더한 것이다
  * - 테스트·mock 경로의 후보는 `kind: test`, 코드가 아닌 파일(SVG·JSON 데이터·문서·압축된 번들)은 `kind: other`로
  *   production 후보와 가르고, production을 먼저 둔다
+ * - 후보는 대상당 상한(candidatesPerTarget)까지만 남긴다. 전체 상한은 여기서 쓰지 않는다 — 모든 대상을 찾은 뒤
+ *   `shareCandidates`가 나눈다
  */
-export function searchTarget(target, { git, head, mergeBase, baseHead, limits, deadline, budget, clock = Date.now }) {
+export function searchTarget(target, { git, head, mergeBase, baseHead, limits, deadline, clock = Date.now }) {
   const anchor = target.anchor
   const revs = [{ rev: head, sourceRef: 'head' }, ...(baseHead && baseHead !== mergeBase && baseHead !== head ? [{ rev: baseHead, sourceRef: 'base' }] : [])]
   const errors = []
@@ -461,13 +463,11 @@ export function searchTarget(target, { git, head, mergeBase, baseHead, limits, d
   // production 먼저, hit가 많은 것 먼저
   candidates.sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || b.hitLines.length - a.hitLines.length || a.path.localeCompare(b.path) || a.startLine - b.startLine)
   let omittedCandidates = 0
-  const cap = Math.min(limits.candidatesPerTarget, Math.max(0, budget.remaining))
-  if (candidates.length > cap) {
-    omittedCandidates = candidates.length - cap
-    reached.add(cap < limits.candidatesPerTarget ? 'candidates-total' : 'candidates')
-    candidates = candidates.slice(0, cap)
+  if (candidates.length > limits.candidatesPerTarget) {
+    omittedCandidates = candidates.length - limits.candidatesPerTarget
+    reached.add('candidates')
+    candidates = candidates.slice(0, limits.candidatesPerTarget)
   }
-  budget.remaining -= candidates.length
   candidates = candidates.map((candidate, at) => ({ candidateId: `${target.targetId}.c${at + 1}`, ...candidate }))
   // 원문을 상한에서 잘랐으면 잘린 뒤의 코드는 아무도 보지 못했다 — 계획을 다 수행한 것이 아니다
   const truncatedQuotes = candidates.filter(candidate => candidate.truncated).length
@@ -486,4 +486,48 @@ export function searchTarget(target, { git, head, mergeBase, baseHead, limits, d
     } : {}),
     ...(errors.length ? { errors } : {}),
   }
+}
+
+/**
+ * 전체 후보 상한을 대상에 나눈다. 대상을 계획 순서로 한 바퀴씩 돌며 남은 후보가 있는 대상에 하나씩 주고, 상한을 다 쓰거나
+ * 줄 후보가 없으면 멈춘다. 각 대상에는 `searchTarget`이 정렬한 앞쪽 후보가 남는다.
+ *
+ * 왜 나누는가: 한때 상한을 계획 순서로 썼다. 2026-12-17의 두 실행은 앞 대상이 5개씩 가져가 40개를 쓰는 바람에, 찾은
+ * 후보가 있는 뒤 대상(15개 중 7개, 14개 중 6개)이 0개로 05 리뷰어에게 갔다. 검색은 모든 대상에 끝까지 하므로 나누는
+ * 방식만 바꿔도 시간은 같고, 총수가 같아 프롬프트도 커지지 않는다.
+ *
+ * 나눔에서 후보를 뺀 대상에는 `candidates-total`과 뺀 수를 `limits`에 더하고 `partial`로 둔다(실패한 대상은 그대로 둔다).
+ * 원문이 잘린 후보가 빠졌으면 남은 후보로 `truncatedQuotes`와 `quote`를 다시 센다. 자르지 않은 대상은 그 객체를 그대로 돌려준다.
+ */
+export function shareCandidates(targets, total) {
+  const shares = targets.map(() => 0)
+  let left = Math.max(0, total)
+  for (let round = 0; left > 0; round += 1) {
+    let given = 0
+    for (const [at, target] of targets.entries()) {
+      if (left === 0) break
+      if ((target.candidates?.length ?? 0) > round) {
+        shares[at] += 1
+        left -= 1
+        given += 1
+      }
+    }
+    if (!given) break
+  }
+  return targets.map((target, at) => {
+    const candidates = target.candidates ?? []
+    const dropped = candidates.length - shares[at]
+    if (dropped <= 0) return target
+    const kept = candidates.slice(0, shares[at])
+    const reached = new Set([...(target.limits?.reached ?? []), 'candidates-total'])
+    const truncatedQuotes = kept.filter(candidate => candidate.truncated).length
+    if (!truncatedQuotes) reached.delete('quote')
+    const { truncatedQuotes: _before, ...rest } = target.limits ?? {}
+    return {
+      ...target,
+      status: target.status === 'failed' ? 'failed' : 'partial',
+      candidates: kept,
+      limits: { ...rest, reached: [...reached].sort(), omittedCandidates: (rest.omittedCandidates ?? 0) + dropped, ...(truncatedQuotes ? { truncatedQuotes } : {}) },
+    }
+  })
 }

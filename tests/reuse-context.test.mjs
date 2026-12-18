@@ -4,7 +4,7 @@ import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import {
-  REUSE_LIMITS, anchorProblems, anchorQuote, gitReader, candidateWindows, changedRanges, overallStatus, parseGrepOutput, planProblems, searchTarget, summarizeTargets,
+  REUSE_LIMITS, anchorProblems, anchorQuote, gitReader, candidateWindows, changedRanges, overallStatus, parseGrepOutput, planProblems, searchTarget, shareCandidates, summarizeTargets,
 } from '../scripts/lib/reuse-context.mjs'
 
 // 기존 구현 검색의 순수한 부분을 고정한다 — 계획 검사, diff의 새 쪽 범위, git grep 출력, 후보 구간, 상태 집계.
@@ -99,6 +99,47 @@ test('대상별 상태를 세고, 전체 상태를 정한다 — 대상이 없�
   assert.equal(overallStatus([{ status: 'failed' }, { status: 'failed' }], { planOk: true }), 'failed')
 })
 
+// 전체 후보 상한(REUSE_LIMITS.candidatesTotal)은 모든 대상을 찾은 뒤 나눈다. 2026-12-17의 두 실행은 대상마다 5개씩 계획
+// 순서로 가져가 40개를 쓰는 바람에 뒤 대상(15개 중 7개, 14개 중 6개)이 찾은 후보가 있는데도 0개였다.
+const found = (targetId, count, extra = {}) => ({
+  targetId, status: 'partial', candidates: Array.from({ length: count }, (_, at) => ({ candidateId: `${targetId}.c${at + 1}` })),
+  limits: { reached: ['candidates'], omittedCandidates: 3 }, ...extra,
+})
+
+test('전체 후보 상한은 대상을 한 바퀴씩 돌며 하나씩 나눈다 — 앞 대상이 다 가져가 뒤 대상이 0개가 되지 않는다', () => {
+  const shared = shareCandidates(Array.from({ length: 14 }, (_, at) => found(`t${at + 1}`, 5)), 40)
+  assert.deepEqual(shared.map(one => one.candidates.length), [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 2, 2])
+  // 잘린 대상에는 닿은 상한과 생략 수를 더한다 — 대상당 상한에서 생략한 3개에 나눔에서 뺀 것을 더한다
+  assert.deepEqual(shared[0].limits, { reached: ['candidates', 'candidates-total'], omittedCandidates: 5 })
+  assert.deepEqual(shared[13].limits, { reached: ['candidates', 'candidates-total'], omittedCandidates: 6 })
+  // 남는 후보는 정렬 순서의 앞쪽이고 ID는 그대로다
+  assert.deepEqual(shared[13].candidates.map(one => one.candidateId), ['t14.c1', 't14.c2'])
+})
+
+test('적게 찾은 대상이 남긴 몫은 다음 바퀴에서 다른 대상이 쓴다 — 자르지 않은 대상은 그대로 둔다', () => {
+  const few = found('a', 1, { status: 'complete', limits: undefined })
+  const failed = { targetId: 'f', status: 'failed', candidates: [], errors: ['x'] }
+  const shared = shareCandidates([few, failed, found('b', 5), found('c', 5)], 8)
+  assert.deepEqual(shared.map(one => one.candidates.length), [1, 0, 4, 3])
+  assert.equal(shared[0], few)
+  assert.equal(shared[1], failed)
+  assert.deepEqual(shared[2].limits, { reached: ['candidates', 'candidates-total'], omittedCandidates: 4 })
+  // 상한이 넉넉하면 아무것도 자르지 않는다
+  const all = [found('a', 2), found('b', 5)]
+  assert.deepEqual(shareCandidates(all, 40), all)
+})
+
+test('나눔에서 잘린 대상은 partial이다 — 원문이 잘린 후보가 빠지면 그 표시도 지운다', () => {
+  const complete = found('a', 2, { status: 'complete', limits: undefined })
+  const quoted = found('b', 3, {
+    candidates: [{ candidateId: 'b.c1' }, { candidateId: 'b.c2', truncated: true }, { candidateId: 'b.c3' }],
+    limits: { reached: ['candidates', 'quote'], omittedCandidates: 1, truncatedQuotes: 1 },
+  })
+  const [first, second] = shareCandidates([complete, quoted], 2)
+  assert.deepEqual([first.status, first.candidates.length, first.limits], ['partial', 1, { reached: ['candidates-total'], omittedCandidates: 1 }])
+  assert.deepEqual([second.status, second.candidates.length, second.limits], ['partial', 1, { reached: ['candidates', 'candidates-total'], omittedCandidates: 3 }])
+})
+
 // 대상 자신은 후보가 아니다. anchor가 구현의 몇 줄만 가리켜도, 그 바로 옆 줄의 hit가 만든 구간은 anchor와 겹쳐 대상
 // 자신을 다시 인용한다 — 평가 fixture에서 그렇게 to-display-path.ts:3-6이 자기 후보로 남았다. 같은 파일의 다른 구현은
 // 남는다: anchor에서 떨어진 hit는 후보이고, 그 구간이 anchor까지 뻗으면 anchor 앞에서 자른다.
@@ -113,7 +154,7 @@ const fakeGit = files => ({
 })
 const searchIn = (files, anchor, texts) => searchTarget(
   { targetId: 't1', anchor, purpose: 'p', queries: texts.map(text => ({ text })) },
-  { git: fakeGit(files), head: 'h'.repeat(40), mergeBase: 'm'.repeat(40), baseHead: null, limits: REUSE_LIMITS, deadline: Date.now() + 60000, budget: { remaining: 40 } },
+  { git: fakeGit(files), head: 'h'.repeat(40), mergeBase: 'm'.repeat(40), baseHead: null, limits: REUSE_LIMITS, deadline: Date.now() + 60000 },
 )
 
 test('대상 자신은 후보가 아니다 — anchor 옆 줄의 hit도 같은 구현이다. 같은 파일의 떨어진 구현은 남는다', () => {
@@ -223,7 +264,7 @@ const util = limit => [`export const LIMIT = ${limit}`, '', 'export function nor
 const anchorFile = "export const f = (s: string) => s.split('/').join('/')"
 const searchTrees = (trees, diffs) => searchTarget(
   { targetId: 't1', anchor: { path: 'src/feature/new.ts', startLine: 1, endLine: 1, quote: anchorFile }, purpose: 'p', queries: [{ text: ".split('/')" }] },
-  { git: treesGit(trees, diffs), head: HEAD, mergeBase: MERGE_BASE, baseHead: BASE_TIP, limits: REUSE_LIMITS, deadline: Date.now() + 60000, budget: { remaining: 40 } },
+  { git: treesGit(trees, diffs), head: HEAD, mergeBase: MERGE_BASE, baseHead: BASE_TIP, limits: REUSE_LIMITS, deadline: Date.now() + 60000 },
 )
 
 test('옆 줄만 바뀐 기존 함수는 merge-base에 있던 구현이고, base의 같은 함수는 base에만 있는 것이 아니다', () => {
@@ -284,7 +325,7 @@ test('검색 도중 시간 상한을 넘기면 원문을 더 읽지 않고 parti
   }
   const result = searchTarget(
     { targetId: 't1', anchor: { path: 'src/feature/new.ts', startLine: 1, endLine: 1, quote: anchorFile }, purpose: 'p', queries: [{ text: ".split('/')" }] },
-    { git, head: HEAD, mergeBase: MERGE_BASE, baseHead: null, limits: REUSE_LIMITS, deadline: 100, budget: { remaining: 40 }, clock: () => now },
+    { git, head: HEAD, mergeBase: MERGE_BASE, baseHead: null, limits: REUSE_LIMITS, deadline: 100, clock: () => now },
   )
   assert.deepEqual(timeouts, [100, 40], '남은 시간만 준다')
   assert.equal(result.status, 'partial')

@@ -1249,15 +1249,15 @@ These scenarios pin the behaviour that `review-rules/workflow-contract.md` promi
         "C-12"
       ],
       "scenario": "A full review whose change adds a path splitter while src/shared/normalize.ts already performs the same split",
-      "expected": "The orchestrator runs review-reuse.mjs register before the first dispatch, the task ledger holds 05 without spending a slot while the other modules run, the search runs under review-tool.mjs --detach --name reuse-search, and 05 is dispatched with the reuse-context path once reuse.done is recorded; review-tool.mjs --wait is not used to wait for the search, and review-reuse.mjs wait is used when only 05 is left"
+      "expected": "The orchestrator runs review-reuse.mjs register before the first dispatch, the task ledger holds 05 without spending a slot while the other modules run, the orchestrator starts the search with review-reuse.mjs launch, which runs it under review-tool.mjs --detach --name reuse-search, and 05 is dispatched with the reuse-context path once reuse.done is recorded; review-tool.mjs --wait is not used to wait for the search, and review-reuse.mjs wait is used when only 05 is left"
     },
     {
       "id": 156,
       "clauses": [
         "C-6C"
       ],
-      "scenario": "The reuse plan has no decision for one file listed in scope.json, or a target anchor quote does not match the line at HEAD",
-      "expected": "review-reuse.mjs check reports the same problems without recording anything, so the orchestrator fixes the plan before launching the search; if a search is launched with such a plan anyway, review-reuse.mjs search collects no candidates, records reuse.done with status failed and reason plan-invalid, and exits 2; the snapshot draws that the search failed and that 05 ran without search evidence, and the orchestrator does not rewrite the plan into an empty successful result"
+      "scenario": "The reuse plan has no decision for one file listed in scope.json, or a target anchor line range falls outside the file at HEAD",
+      "expected": "review-reuse.mjs launch reports the problems, does not start the search and records nothing, so the orchestrator fixes the plan and calls the same launch line again; the orchestrator does not call check and the search launch separately; if the plan changes after launch and review-reuse.mjs search finds it invalid, search collects no candidates, records reuse.done with status failed, reason plan-invalid and the problem sentences, and exits 2; the snapshot draws that the search failed with those sentences and that 05 ran without search evidence, and the orchestrator does not rewrite the plan into an empty successful result"
     },
     {
       "id": 157,

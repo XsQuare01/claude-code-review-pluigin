@@ -32,6 +32,7 @@ import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path
 import { writeOutFile } from './lib/atomic-write.mjs'
 import { withFileLock } from './lib/file-lock.mjs'
 import { TOOL_COMPARISON_TREES, TOOL_UNCOMPARED_REASONS } from './lib/flow-steps.mjs'
+import { hostCapabilities } from './lib/hosts.mjs'
 import { readJsonFile, readTextFile } from './lib/read-text.mjs'
 import { REUSE_MODULE, REUSE_STATUSES, reuseState, reuseStateBefore } from './lib/reuse-state.mjs'
 import { moduleOutcomes } from './lib/run-record.mjs'
@@ -170,7 +171,8 @@ const PHASES = new Map([
   // 정한다), `reuse.start`·`reuse.done`은 검색 스크립트가 직접 남긴다. 오케스트레이터가 끝을 만들어 채우지 않는다.
   ['reuse.planned', { required: ['searchId', 'scopeSha256', 'plan'], structured: [], allowed: ['runId', 'head', 'baseHead', 'waitSec'] }],
   ['reuse.start', { required: ['searchId', 'plan'], structured: [], allowed: ['planSha256'] }],
-  ['reuse.done', { required: ['searchId', 'status'], structured: ['targets'], allowed: ['reason', 'out', 'outSha256', 'planSha256', 'durationSec'] }],
+  // `problems`: 실패한 검색의 사유 문장(앞 5개) — 스냅숏이 실패를 그릴 때 사유 코드와 함께 적는다
+  ['reuse.done', { required: ['searchId', 'status'], structured: ['targets', 'problems'], allowed: ['reason', 'out', 'outSha256', 'planSha256', 'durationSec'] }],
   // `profile`: 3a(1)의 프로젝트 프로파일 한 줄 — 작업 대장이 모든 모듈 프롬프트에 붙인다
   ['modules.planned', { required: ['candidates', 'applied'], structured: ['skipped', 'unknown'], allowed: ['profile'] }],
   ['dispatch.start', { required: ['modules', 'inflight'], structured: [], allowed: [] }],
@@ -1304,7 +1306,14 @@ if (has('summary')) {
         out.push('', `> **끝을 남기지 않은 시도가 ${unfinished}개다.** 그 구간은 마지막 기록 시각까지의 **최소** 관측 시간으로 셌으므로, 합계와 실효 동시는 실제보다 작다. 시도가 정말 그때 끝났다는 뜻이 아니다.`)
       }
       if (waves > 1) {
-        out.push('', `> **인플라이트가 ${waves - 1}번 0으로 떨어졌다** (연속 구간 ${waves}개). 한 모듈이 끝나면 즉시 다음을 넣으라는 규칙대로면 구간은 하나다. ${
+        // 작업별 완료 알림이 없는 호스트(OpenCode·모르는 호스트)는 묶음을 한 번에 띄우고 모두 돌아온 뒤 다음 묶음을 띄우게
+        // 되어 있다(steps/dispatch.md). 그 호스트에 "구간은 하나다"라고 적으면 설계대로 돈 실행이 규칙 위반으로 읽힌다
+        // (2026-12-17 실행). 빈 시간은 호스트와 상관없이 그대로 센다.
+        const host = hostCapabilities(events.find(event => event?.phase === 'run.start')?.host)
+        const why = host.perTaskNotification
+          ? '한 모듈이 끝나면 즉시 다음을 넣으라는 규칙대로면 구간은 하나다.'
+          : `이 호스트(\`${host.name}\`)는 작업 하나가 끝나도 오케스트레이터를 깨우지 않아 묶음을 한 번에 띄우고 모두 돌아온 뒤 다음 묶음을 띄운다 — 구간이 여럿인 것은 그 방식대로다.`
+        out.push('', `> **인플라이트가 ${waves - 1}번 0으로 떨어졌다** (연속 구간 ${waves}개). ${why} ${
           batched.length ? `기록상 묶음 사이가 빈 시간은 ${seconds(idle)}s다 — 묶음 안에서 먼저 끝난 리뷰어가 기다린 시간은 여기 들어 있지 않다.` : `비어 있는 동안 ${seconds(idle)}s가 쌓였다.`}`)
       }
     }

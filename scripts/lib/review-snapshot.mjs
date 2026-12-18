@@ -306,6 +306,10 @@ function reuseSummaryOf(events, { context, routedReuse, now }) {
   // 그것을 "기다렸다"로만 그리면 검색이 돌지 않았다는 사실이 숨는다.
   const notStarted = !state.planned ? '검색 계획(`reuse.planned`)이 없다' : !state.started ? '계획했지만 시작하지 않았다(`reuse.start` 없음)' : null
   const reason = state.done?.reason ?? notStarted ?? state.reason
+  // 실패한 검색의 사유 문장 — 검색 스크립트가 끝(`reuse.done`)에 남긴다. 사유 코드만으로는 독자가 무엇이 틀렸는지 모른다
+  const problems = state.status === 'failed' && Array.isArray(state.done?.problems)
+    ? state.done.problems.filter(nonEmpty).map(String)
+    : []
   // 결과가 있어도 05가 받았는지는 따로다 — 상한에 풀려 05가 먼저 나갔으면 그 05는 근거 없이 돌았다
   const usable = one => one.state === 'done' && ['complete', 'partial'].includes(one.status)
   const five = usable(state) ? lastReuseModuleStart(events) : null
@@ -316,6 +320,7 @@ function reuseSummaryOf(events, { context, routedReuse, now }) {
     ...(state.searchId ? { searchId: state.searchId } : {}),
     ...(state.status ? { status: state.status } : {}),
     ...(reason ? { reason } : {}),
+    ...(problems.length ? { problems } : {}),
     ...(state.done && isObject(state.done.targets) ? { targets: state.done.targets } : {}),
     ...(atDispatch ? { givenTo05: usable(atDispatch) && atDispatch.searchId === state.searchId } : {}),
     ...(omitted ? { omitted } : {}),
@@ -531,6 +536,7 @@ export function snapshotProblems(snapshot) {
       if ('status' in reuse && !REUSE_STATUSES.includes(reuse.status)) problems.push('reuse.status가 닫힌 목록 밖이다')
       if ((reuse.state === 'done') === ('started' in reuse) || ('started' in reuse && typeof reuse.started !== 'boolean')) problems.push('reuse.started는 끝나지 않은 검색에만 있는 참·거짓이다')
       if ('givenTo05' in reuse && typeof reuse.givenTo05 !== 'boolean') problems.push('reuse.givenTo05는 참·거짓이다')
+      if ('problems' in reuse && (!Array.isArray(reuse.problems) || !reuse.problems.length || !reuse.problems.every(nonEmpty))) problems.push('reuse.problems는 빈 문자열이 아닌 문장의 배열이다')
       for (const key of ['targets', 'omitted', 'verification']) {
         if (key in reuse && (!isObject(reuse[key]) || !Object.values(reuse[key]).every(value => count(value) || (key === 'verification' && Number.isInteger(value))))) {
           problems.push(`reuse.${key}이 수의 묶음이 아니다`)
@@ -801,10 +807,12 @@ export function renderSnapshotMarkdown(snapshot) {
     const shown = target.baseOverlap.slice(0, 5).map(codeSpan).join(', ')
     const rest = target.baseOverlapCount - Math.min(5, target.baseOverlap.length)
     // 도구를 돌렸는지는 기록(`tools`)으로 정한다. 2026-11-10 fast 실행은 도구를 돌리지 않았는데 "돌았다"고 그렸다.
+    // 도구가 모두 통과한 실행에도 맞는 문장이어야 한다 — 이 스냅숏은 도구의 통과·실패를 싣지 않는다
+    const sortOut = '실패가 있으면 그것이 base를 따라잡지 않은 탓인지는 이 브랜치를 base에 합친 트리에서 다시 돌려 봐야 가릴 수 있다 — 파일이 겹친다는 것만으로 이 변경의 실패가 아니라고 하지 않는다(C-6).'
     const toolLine = !Array.isArray(snapshot.tools)
-      ? 'lint·typecheck·test를 돌렸다면 base를 따라잡지 않은 HEAD에서 돈 것이다. 실패가 그 때문인지는 이 브랜치를 base에 합친 트리에서 다시 재 가린다 — 파일이 겹친다는 것만으로 이 변경의 실패가 아니라고 하지 않는다(C-6).'
+      ? `lint·typecheck·test를 돌렸다면 base를 따라잡지 않은 HEAD에서 돈 것이다. ${sortOut}`
       : snapshot.tools.length
-        ? `${snapshot.tools.map(codeSpan).join('·')}는 base를 따라잡지 않은 HEAD에서 돌았다. 실패가 그 때문인지는 이 브랜치를 base에 합친 트리에서 다시 재 가린다 — 파일이 겹친다는 것만으로 이 변경의 실패가 아니라고 하지 않는다(C-6).`
+        ? `${snapshot.tools.map(codeSpan).join('·')}는 base를 따라잡지 않은 HEAD에서 돌았다. ${sortOut}`
         : '도구(lint·typecheck·test)는 돌리지 않았다 — 이 실행이 본 코드는 base를 따라잡지 않은 HEAD다. base에 합친 뒤에도 같은지는 합친 트리에서 다시 봐야 안다(C-6).'
     lines.push('', `**base가 앞서 있다** — ${codeSpan(target.base)}이 merge-base 뒤로 ${target.baseAhead}커밋 앞서 있고, 이 브랜치와 같은 파일 ${target.baseOverlapCount}개를 바꿨다: ${shown}${rest > 0 ? ` 외 ${rest}개` : ''}. ${toolLine}`)
   } else if (target.baseAhead > 0) {
@@ -826,7 +834,7 @@ const REUSE_STATUS_TEXT = [['complete', '완료'], ['partial', '부분 완료'],
 function reuseLine(reuse, target, verificationState) {
   const unanswered = '05는 검색 근거 없이 돌았다.'
   if (reuse.state === 'done' && reuse.status === 'not-applicable') return '**기존 구현 검색** — 검색 대상이 없다. 리뷰 파일마다 제외 사유를 남겼다.'
-  if (reuse.state === 'done' && reuse.status === 'failed') return `**기존 구현 검색이 실패했다**${reuse.reason ? ` (${reuse.reason})` : ''}. ${unanswered}`
+  if (reuse.state === 'done' && reuse.status === 'failed') return `**기존 구현 검색이 실패했다**${reuse.reason ? ` (${reuse.reason})` : ''}${reuse.problems?.length ? ` — ${reuse.problems.join('; ')}` : ''}. ${unanswered}`
   if (reuse.state !== 'done') {
     const why = reuse.reason ?? (reuse.state === 'running' ? '검색이 아직 돌고 있다' : reuse.state)
     return `**기존 구현 검색이 ${reuse.started ? '끝나지 않았다' : '돌지 않았다'}** — ${why}. ${unanswered}`
