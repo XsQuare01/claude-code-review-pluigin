@@ -655,8 +655,8 @@ diff만 보는 모듈은 A를 볼 수 없어, 같은 판정·변환을 다시 �
 기다리므로 쓰지 않는다 — 검색 하나를 기다리려고 모든 도구를 기다리면 없앤 직렬 병목이 돌아온다.
 
 **검색이 풀리는 조건은 셋이다.** 검색의 끝(`reuse.done`)이 남았거나(`done` — 상태가 `failed`여도), 감싼
-`review-tool`이 끝났는데 검색의 끝이 없거나(`lost`), `reuse.planned`부터 `waitSec`(기본 1800초)이 지났거나
-(`timed-out`)다. 어느 경우든 `05`는 다른 구조 규칙을 그대로 돈다 — 중복 검색만 미완료로 보고한다. 대기 조건이
+`review-tool`이 끝났는데 검색의 끝이 없거나(`lost` — 프로세스를 띄우지 못한 호출의 끝 `launched: false`는 빼고 센다),
+`reuse.planned`부터 `waitSec`(기본 1800초)이 지났거나(`timed-out`)다. 어느 경우든 `05`는 다른 구조 규칙을 그대로 돈다 — 중복 검색만 미완료로 보고한다. 대기 조건이
 영구히 남지 않는다. 실행 전체의 한도(C-12)에 닿으면 기존 중단·부분 보고를 따른다 — 호출 예산이 바닥났으면 잡아 둔 `05`가
 남아 있어도 검색 해제를 기다리지 않고 그 자리에서 멈춘다.
 
@@ -688,6 +688,14 @@ launch는 검사에서 하나라도 어긋나면 검색을 띄우지 않고 기�
 밖이라고 짚었는데도 검색이 떠서 `plan-invalid`로 끝났고, 같은 검색 ID로는 다시 띄울 수 없어 `05`가 검색 근거 없이
 돌았다. 이미 띄운 검색 ID로 launch를 다시 부르면 띄우지 않고 `alreadyStarted: true`로 0을 낸다. `check`는 같은
 검사를 기록 없이 돌리는 진단용으로 남는다.
+
+**띄웠는지는 launch와 흐름이 같은 기준으로 본다.** 지금 시도(마지막 `reuse.planned`) 뒤에 그 검색의 `reuse.start`가
+있거나, 감싼 `review-tool`의 `tool.start`(`reuse-search`)가 있고 그 호출의 끝이 `launched: false`가 아니면 띄운 것이다.
+`review-tool`은 프로세스를 띄우기 전에 `tool.start`를 남기므로, 띄우기에 실패한 호출은 `launched: false`인 끝으로 가른다.
+2.31.6은 launch가 `tool.start`만, 흐름이 `reuse.start`만 봤다 — 띄우기에 실패하면 launch는 "이미 띄웠다", 흐름은
+"띄워라"를 되풀이해 검색이 끝내 돌지 않았고, 띄우기에 성공해도 바로 부른 `next`가 같은 단계를 다시 냈다(PR #125
+리뷰). 띄우지 못했으면 launch는 `reason: launch-failed`와 2로 끝나고, 오케스트레이터는 계획을 고치지 않고 원인을
+확인해 같은 줄을 다시 부른다.
 
 검색 스크립트(`search`)도 시작하면서 같은 검사를 다시 한다 — launch가 검사한 뒤 계획이 바뀌었을 수 있다. 하나라도
 어긋나면 검색하지 않고 `reuse.done`을 `failed`(사유 `plan-invalid`·`plan-unreadable`·`scope-unreadable`·`git-failed`)와

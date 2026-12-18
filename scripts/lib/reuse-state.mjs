@@ -23,6 +23,26 @@ export const REUSE_TOOL_NAME = 'reuse-search'
 const indexOf = (events, event) => events.indexOf(event)
 
 /**
+ * 지금 시도(마지막 `reuse.planned`)의 검색을 띄웠는가 — 띄웠다는 근거인 줄, 아니면 `null`.
+ *
+ * 띄운 검색은 아직 `reuse.start`를 남기기 전일 수 있다. 감싼 review-tool은 프로세스를 띄우기 **전에** `tool.start`를
+ * 남기므로 그 줄도 띄운 것으로 본다. 단 같은 `callId`의 끝이 `launched: false`면 프로세스를 띄우지 못한 호출이다 —
+ * 띄운 것이 아니므로 다시 띄울 수 있어야 한다.
+ *
+ * launch(다시 띄울지)와 흐름(다음 단계로 갈지)이 이 함수 하나로 판단한다. 2.31.6은 launch가 `tool.start`를, 흐름이
+ * `reuse.start`를 봤다 — 띄우기에 실패하면 launch는 "이미 띄웠다", 흐름은 "띄워라"를 되풀이해 검색이 끝내 돌지 않았고,
+ * 띄우기에 성공해도 바로 부른 next가 띄우라는 단계를 다시 냈다(PR #125 리뷰).
+ */
+export function reuseLaunched(events) {
+  const planned = events.filter(event => event?.phase === 'reuse.planned').at(-1)
+  if (typeof planned?.searchId !== 'string') return null
+  const after = events.slice(indexOf(events, planned) + 1)
+  const notLaunched = new Set(after.filter(event => event?.phase === 'tool.done' && event.name === REUSE_TOOL_NAME && event.launched === false).map(event => event.callId))
+  return after.find(event => (event?.phase === 'reuse.start' && event.searchId === planned.searchId)
+    || (event?.phase === 'tool.start' && event.name === REUSE_TOOL_NAME && !notLaunched.has(event.callId))) ?? null
+}
+
+/**
  * 지금 시도(마지막 `reuse.planned`의 `searchId`)의 상태.
  *
  * - `required`: 시작(`run.start.reuseSearch`)이 검색을 예정했는가. 없으면 예전 기록이고 기다릴 것이 없다
@@ -42,7 +62,8 @@ export function reuseState(events, { now = Date.now() } = {}) {
   const ofThis = phase => (searchId ? after.filter(event => event?.phase === phase && event.searchId === searchId).at(-1) ?? null : null)
   const started = ofThis('reuse.start')
   const done = ofThis('reuse.done')
-  const wrapperEnd = after.find(event => event?.phase === 'tool.done' && event.name === REUSE_TOOL_NAME) ?? null
+  // 띄우지 못한 호출의 끝(`launched: false`)은 검색이 사라진 것이 아니다 — 그 뒤에 다시 띄운 검색을 기다린다
+  const wrapperEnd = after.find(event => event?.phase === 'tool.done' && event.name === REUSE_TOOL_NAME && event.launched !== false) ?? null
   const waitSec = Number.isInteger(planned?.waitSec) && planned.waitSec > 0 ? planned.waitSec : DEFAULT_REUSE_WAIT_SEC
   // 계획 줄이 없으면 첫 디스패치부터 잰다 — 그것도 없으면 시작부터
   const firstDispatch = events.find(event => event?.phase === 'dispatch.start' || event?.phase === 'module.start')

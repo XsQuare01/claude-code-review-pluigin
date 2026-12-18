@@ -7,7 +7,8 @@
 //   review-reuse.mjs launch --dir D --run R --search-id S [--out <reuse-context 경로>] [--plan <계획 경로>] [--repo .]
 //       오케스트레이터가 부르는 명령. 계획을 검사하고, 통과했을 때만 search를 review-tool --detach --name reuse-search로
 //       감싸 띄운 뒤 바로 돌아온다. 틀리면 띄우지 않고 기록도 남기지 않는다 — 고쳐서 같은 줄을 다시 부른다. 이미 띄운
-//       검색 ID면 다시 띄우지 않는다. 띄웠거나 이미 띄웠으면 0, 띄우지 않았으면 2. 표준 출력은 { ok, launched, … } 하나.
+//       검색 ID면 다시 띄우지 않는다(띄우지 못한 호출은 띄운 것으로 치지 않는다).
+//       띄웠거나 이미 띄웠으면 0, 띄우지 않았으면 2. 표준 출력은 { ok, launched, … } 하나.
 //   review-reuse.mjs check --dir D --run R --search-id S [--plan <계획 경로>] [--repo .]
 //       launch·search와 같은 계획 검사를 기록 없이 돌린다. 통과하면 0, 아니면 2. 표준 출력은 { ok, problems } 하나.
 //   review-reuse.mjs search --dir D --run R --search-id S --out <reuse-context 경로> [--plan <계획 경로>] [--repo .]
@@ -38,7 +39,7 @@ import { readJsonFile, readTextFile } from './lib/read-text.mjs'
 import {
   REUSE_LIMITS, REUSE_SCHEMA_VERSION, anchorProblems, anchorQuote, changedRanges, gitReader, overallStatus, planProblems, searchTarget, sha256, shareCandidates, summarizeTargets,
 } from './lib/reuse-context.mjs'
-import { REUSE_TOOL_NAME, reuseState } from './lib/reuse-state.mjs'
+import { REUSE_TOOL_NAME, reuseLaunched, reuseState } from './lib/reuse-state.mjs'
 import { hostCapabilities } from './lib/hosts.mjs'
 import { readEvents, recordPhase, requireStartedTimeline } from './lib/run-record.mjs'
 
@@ -208,11 +209,12 @@ if (mode === 'launch') {
     process.stdout.write(`${JSON.stringify({ searchId, ...value })}\n`)
     process.exit(code)
   }
-  // 같은 줄을 다시 불러도 검색을 두 번 띄우지 않는다 — 대화 압축 뒤에 오케스트레이터가 띄웠는지 잊을 수 있다. 띄운 검색이
-  // 아직 `reuse.start`를 남기기 전일 수 있으므로, 이 등록 뒤에 감싼 review-tool이 시작한 기록도 띄운 것으로 본다
-  const begun = events.slice(events.indexOf(planned) + 1)
-    .find(event => (event?.phase === 'reuse.start' && event.searchId === searchId) || (event?.phase === 'tool.start' && event.name === REUSE_TOOL_NAME))
-  if (begun) answer({ ok: true, launched: false, alreadyStarted: true, note: `이 검색 ID는 이미 띄웠다(${begun.phase} seq ${begun.seq ?? '?'}) — 다시 띄우지 않는다. 끝은 검색 스크립트가 남긴다` }, 0)
+  const already = begun => answer({ ok: true, launched: false, alreadyStarted: true, note: `이 검색 ID는 이미 띄웠다(${begun.phase} seq ${begun.seq ?? '?'}) — 다시 띄우지 않는다. 끝은 검색 스크립트가 남긴다` }, 0)
+  // 같은 줄을 다시 불러도 검색을 두 번 띄우지 않는다 — 대화 압축 뒤에 오케스트레이터가 띄웠는지 잊을 수 있다. 띄웠는지는
+  // 흐름(review-flow)과 같은 함수로 본다: 띄운 검색이 `reuse.start`를 남기기 전이어도 띄운 것이고, 띄우지 못한 호출
+  // (`launched: false`)은 띄운 것이 아니다
+  const begun = reuseLaunched(events)
+  if (begun) already(begun)
   const checked = checkPlan()
   if (checked.problems) answer({ ok: false, launched: false, reason: checked.reason, problems: checked.problems, note: '검색을 띄우지 않았다 — problems대로 계획을 고쳐 같은 줄을 다시 부른다' }, 2)
   const scripts = dirname(fileURLToPath(import.meta.url))
@@ -230,7 +232,11 @@ if (mode === 'launch') {
     // 아래에서 띄우지 못한 것으로 낸다
   }
   if (launched.status !== 0 || !tool) {
-    answer({ ok: false, launched: false, reason: 'launch-failed', problems: [`검색을 띄우지 못했다(review-tool 종료 코드 ${launched.status ?? launched.signal ?? launched.error?.message}) — ${String(launched.stderr || launched.stdout || '').trim().slice(0, 500)}`] }, 2)
+    answer({
+      ok: false, launched: false, reason: 'launch-failed',
+      problems: [`검색을 띄우지 못했다(review-tool 종료 코드 ${launched.status ?? launched.signal ?? launched.error?.message}) — ${String(launched.stderr || launched.stdout || '').trim().slice(0, 500)}`],
+      note: '띄우지 못한 호출은 띄운 것으로 치지 않는다 — 원인을 없앤 뒤 같은 줄을 다시 부른다',
+    }, 2)
   }
   answer({ ok: true, launched: true, out: outPath, tool }, 0)
 }

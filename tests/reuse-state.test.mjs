@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { DEFAULT_REUSE_WAIT_SEC, REUSE_MODULE, reuseState, reuseStateBefore } from '../scripts/lib/reuse-state.mjs'
+import { DEFAULT_REUSE_WAIT_SEC, REUSE_MODULE, reuseLaunched, reuseState, reuseStateBefore } from '../scripts/lib/reuse-state.mjs'
 
 // 기존 구현 검색의 상태를 기록에서 읽는다. 작업 대장은 이 값으로 05를 붙잡거나 풀고, 기록 검사는 이 값으로 05가
 // 너무 일찍 시작했는지 본다 — 두 곳이 같은 기록을 다르게 읽지 않도록 정의는 하나다.
@@ -79,4 +79,25 @@ test('05를 띄운 순간의 상태는 그 줄 앞의 기록과 그 시각으로
   const atDispatch = reuseStateBefore(events, events[4])
   assert.deepEqual([atDispatch.searchId, atDispatch.state, atDispatch.status, atDispatch.released], ['s1', 'done', 'failed', true])
   assert.equal(reuseState(events, { now: Date.parse(at(60)) }).searchId, 's2')
+})
+
+// PR #125 리뷰: launch는 감싼 review-tool의 `tool.start`만 보고 "이미 띄웠다"고 답했고, 흐름은 `reuse.start`만 보고 띄우라는
+// 단계를 다시 냈다. review-tool은 프로세스를 띄우기 전에 `tool.start`를 남기므로, 띄우기에 실패하면 둘이 서로 다른 답을 내
+// 검색이 끝내 돌지 않았다. 띄웠는지는 이 함수 하나가 판단한다.
+test('검색을 띄웠는지는 한 함수가 판단한다 — 띄우지 못한 호출(launched: false)은 띄운 것이 아니다', () => {
+  const planned = [start(), ev(5, 'reuse.planned', { searchId: 's1', scopeSha256: 'h', plan: 'p' })]
+  assert.equal(reuseLaunched(planned), null)
+  // 앞 시도의 호출은 이 시도를 띄운 것이 아니다
+  assert.equal(reuseLaunched([start(), ev(1, 'tool.start', { name: 'reuse-search', callId: 'c0' }), planned[1]]), null)
+  // 띄운 검색이 `reuse.start`를 남기기 전이어도 띄운 것이다 — launch 직후의 next가 다시 띄우라고 하지 않는다
+  const launching = [...planned, ev(6, 'tool.start', { name: 'reuse-search', callId: 'c1', detached: true })]
+  assert.equal(reuseLaunched(launching)?.callId, 'c1')
+  const failed = [...launching, ev(7, 'tool.done', { name: 'reuse-search', exit: null, treeSha: 'x', callId: 'c1', launched: false })]
+  assert.equal(reuseLaunched(failed), null)
+  const retried = [...failed, ev(9, 'tool.start', { name: 'reuse-search', callId: 'c2', detached: true })]
+  assert.equal(reuseLaunched(retried)?.callId, 'c2')
+  assert.equal(reuseLaunched([...planned, ev(8, 'reuse.start', { searchId: 's1', plan: 'p' })])?.phase, 'reuse.start')
+  // 띄우지 못한 호출의 끝은 검색이 사라진 것(lost)이 아니다 — 05는 다시 띄운 검색을 기다린다
+  const state = reuseState(retried, { now: Date.parse(at(20)) })
+  assert.deepEqual([state.state, state.released], ['planned', false])
 })

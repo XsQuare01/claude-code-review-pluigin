@@ -11,6 +11,7 @@
 import { join } from 'node:path'
 
 import { stepFile } from './full-skill.mjs'
+import { reuseLaunched } from './reuse-state.mjs'
 
 /** 도구 셋 — 각각 돌린 기록(`tool.start`)이나 돌리지 않은 이유(`tool.skipped`)가 있어야 한다(C-6). */
 export const TOOL_NAMES = ['lint', 'typecheck', 'test']
@@ -190,20 +191,22 @@ export function decideStep(ctx) {
     })
   }
   const registered = lastRegistered >= 0 ? events[lastRegistered] : null
-  const searchStarted = registered && events.some(event => event?.phase === 'reuse.start' && event.searchId === registered.searchId)
+  // 띄웠는지는 launch와 같은 함수로 본다. 띄운 검색이 `reuse.start`를 남기기 전이어도 띄운 것이고, 띄우지 못한 호출
+  // (`launched: false`)은 띄운 것이 아니다(PR #125 리뷰 — 둘이 다르게 읽어 검색이 끝내 돌지 않았다)
+  const searchStarted = registered && reuseLaunched(events) !== null
   // 작업별 완료 알림이 없는 호스트(OpenCode)는 첫 디스패치 전에 계획·검사·띄우기를 마친다. 있는 호스트는 첫 묶음을
   // 띄운 뒤 그동안 한다(C-6C).
   const planBeforeDispatch = ctx.ledger?.perTaskNotification !== true
   // 검사와 띄우기는 한 명령(launch)이다. 둘을 따로 내면 순서는 오케스트레이터가 지킨다 — 2026-12-17 OpenCode 실행은
   // check와 띄우기를 `;`로 이어 불러, check가 계획의 틀린 곳을 짚었는데도 검색이 떠서 plan-invalid로 끝났다.
-  // launch가 띄우지 않았으면 `reuse.start`가 없으므로 다음 `next`도 이 단계를 다시 낸다.
+  // launch가 띄우지 않았으면 다음 `next`도 이 단계를 다시 낸다.
   const reusePlanStep = () => result('reuse-plan', {
     searchId: registered.searchId,
     do: [
       judge('register가 낸 plan 자리에 계획을 쓴다 — planHeader를 머리로, files의 모든 파일에 fileDecisions 하나, 새 구현마다 targets', null,
         [join(dir, '.timing', `${run}.reuse-plan.json`)]),
       shell(node('review-reuse.mjs', 'launch', ...base, '--search-id', registered.searchId, '--out', join(dir, '.timing', `${run}.reuse-context.json`), '--repo', '.'),
-        '계획을 검사하고 통과했을 때만 검색을 띄운 뒤 바로 돌아온다(기다리지 않는다). ok:false면 띄우지 않은 것이다 — problems대로 계획을 고쳐 이 줄을 다시 부른다. 이 줄의 결과를 본 뒤에 next를 부른다'),
+        '계획을 검사하고 통과했을 때만 검색을 띄운 뒤 바로 돌아온다(기다리지 않는다). ok:false면 띄우지 않은 것이다 — problems대로 계획을 고쳐 이 줄을 다시 부른다(reason이 launch-failed면 계획은 맞다 — 계획을 고치지 않고 problems의 원인을 확인해 이 줄을 다시 부른다). 이 줄의 결과를 본 뒤에 next를 부른다'),
     ],
     then: 'review-flow.mjs next',
   })

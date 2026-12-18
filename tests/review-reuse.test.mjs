@@ -7,6 +7,9 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { reuseLaunched } from '../scripts/lib/reuse-state.mjs'
+import { recordPhase } from '../scripts/lib/run-record.mjs'
+
 // 기존 구현 검색(C-6C)의 흐름을 실제 저장소에서 고정한다: preflight → 예정 등록(register) → 모델이 쓴 계획 → 검색(search).
 // 계획은 PowerShell이 쓴 것처럼 BOM을 붙인다. 검색은 고정된 commit에서 하고, 원문도 그 commit에서 읽는다.
 
@@ -19,12 +22,29 @@ const RUN = 'code-review-full-feat-reuse-2026-10-15'
 const SPLIT = ".split('/').filter(Boolean)"
 const hash = data => createHash('sha256').update(data).digest('hex')
 
+// 폴더가 풀릴 때까지 지우기를 다시 시도한다(30초까지). 띄운 검색을 감싼 review-tool은 끝(tool.done)을 남긴 뒤에도 로그·결과
+// 파일을 쓰느라 잠시 살고, 그동안 Windows는 그 프로세스의 작업 폴더를 지우지 못한다(EPERM). node 24의 rmSync는 EPERM이면
+// maxRetries와 상관없이 바로 실패하고, 띄운 프로세스의 pid가 끝난 뒤에도 EPERM이 난 적이 있다 — 기다릴 프로세스를 고르지
+// 않고 지우기를 다시 시도한다
+const removeDir = async path => {
+  const until = Date.now() + 30000
+  for (;;) {
+    try {
+      rmSync(path, { recursive: true, force: true })
+      return
+    } catch (error) {
+      if (!['EPERM', 'EBUSY', 'ENOTEMPTY'].includes(error.code) || Date.now() > until) throw error
+      await new Promise(resolve => setTimeout(resolve, 200))
+    }
+  }
+}
+
 const setup = t => {
   const repo = mkdtempSync(join(tmpdir(), 'reuse-repo-'))
   const reports = mkdtempSync(join(tmpdir(), 'reuse-reports-'))
-  t.after(() => {
-    rmSync(repo, { recursive: true, force: true })
-    rmSync(reports, { recursive: true, force: true })
+  t.after(async () => {
+    await removeDir(repo)
+    await removeDir(reports)
   })
   const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'init.defaultBranch=main', ...args], { cwd: repo, encoding: 'utf8' }).trim()
   const commit = (files, message) => {
@@ -354,4 +374,34 @@ test('launch는 계획이 틀리면 띄우지 않고 problems를 내며, 검색 
   assert.equal(again.status, 0, again.stderr)
   assert.deepEqual([JSON.parse(again.stdout).launched, JSON.parse(again.stdout).alreadyStarted], [false, true])
   assert.equal(events(ctx).filter(event => event.phase === 'tool.start' && event.name === 'reuse-search').length, 1)
+})
+
+// PR #125 리뷰: review-tool은 프로세스를 띄우기 전에 tool.start를 남긴다. 띄우기에 실패해도 그 줄이 남아, launch는 다시 불러도
+// "이미 띄웠다"(alreadyStarted)고 답했고 흐름은 reuse.start가 없어 같은 단계를 다시 냈다 — 검색은 끝내 돌지 않았다.
+test('launch가 검색을 띄우지 못했으면 같은 줄을 다시 불러 띄울 수 있다', t => {
+  const ctx = setup(t)
+  const registered = JSON.parse(reuse(ctx, 'register').stdout)
+  writePlan(registered.plan, planFor(ctx, registered))
+  const args = ['launch', '--search-id', registered.searchId, '--out', registered.out, '--repo', ctx.repo]
+  if (process.platform === 'win32') {
+    // powershell.exe를 찾지 못하게 PATH를 git 폴더로만 둔다 — review-tool이 Start-Process로 띄우지 못한다
+    const gitDir = dirname(execFileSync('where', ['git'], { encoding: 'utf8' }).split(/\r?\n/)[0].trim())
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== 'path'))
+    const failed = spawnSync(process.execPath, [SCRIPT, ...args, '--dir', ctx.reports, '--run', RUN], { encoding: 'utf8', cwd: ctx.repo, env: { ...env, PATH: gitDir } })
+    assert.equal(failed.status, 2, failed.stdout + failed.stderr)
+    assert.equal(JSON.parse(failed.stdout).reason, 'launch-failed')
+  } else {
+    // 다른 OS에서는 띄우기를 실패시킬 방법이 없다 — review-tool이 띄우지 못했을 때 남기는 두 줄을 그대로 남긴다
+    recordPhase(ctx.reports, RUN, 'tool.start', { name: 'reuse-search', callId: 'deadbeef', detached: true, command: 'review-reuse.mjs search' })
+    recordPhase(ctx.reports, RUN, 'tool.done', { name: 'reuse-search', exit: null, treeSha: ctx.git('rev-parse', 'HEAD'), callId: 'deadbeef', launched: false })
+  }
+  assert.deepEqual(events(ctx).filter(event => event.name === 'reuse-search').map(event => [event.phase, event.launched ?? null]), [['tool.start', null], ['tool.done', false]])
+
+  const retried = reuse(ctx, ...args)
+  assert.equal(retried.status, 0, retried.stdout + retried.stderr)
+  assert.deepEqual([JSON.parse(retried.stdout).launched, JSON.parse(retried.stdout).alreadyStarted], [true, undefined])
+  // 띄운 직후 — 검색이 reuse.start를 남기기 전에도 launch와 흐름이 함께 쓰는 판단은 띄운 것으로 본다
+  assert.notEqual(reuseLaunched(events(ctx)), null)
+  assert.ok(waitFor(ctx, event => event.phase === 'tool.done' && event.name === 'reuse-search' && event.launched !== false), '다시 띄운 검색이 끝나지 않았다')
+  assert.equal(events(ctx).find(event => event.phase === 'reuse.done')?.status, 'complete')
 })

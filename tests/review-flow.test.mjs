@@ -145,6 +145,17 @@ test('검색 계획은 완료 알림이 없는 호스트에서 첫 디스패치 
   assert.equal(decide([...registered, ev('reuse.start', { searchId: 's1' })]).step, 'dispatch')
 })
 
+// PR #125 리뷰: review-tool은 검색 프로세스를 띄우기 전에 `tool.start`를 남긴다. 흐름이 `reuse.start`만 보면 launch가 띄운 직후의
+// next가 다시 띄우라는 단계를 냈고, 띄우기에 실패한 뒤에는 launch("이미 띄웠다")와 흐름("띄워라")이 서로 다른 답을 내 실행이 멈췄다.
+test('검색을 띄웠는지는 launch와 같은 기준으로 본다 — 띄운 직후는 다음으로, 띄우지 못했으면 다시 띄우게 한다', () => {
+  const registered = [start({ reuseSearch: 'planned' }), ...tools(), ev('modules.planned'), ev('reuse.planned', { searchId: 's1' })]
+  const launched = [...registered, ev('tool.start', { name: 'reuse-search', callId: 'c1', detached: true })]
+  assert.equal(decide(launched).step, 'dispatch')
+  const failed = [...launched, ev('tool.done', { name: 'reuse-search', exit: null, treeSha: 'x', callId: 'c1', launched: false })]
+  assert.equal(decide(failed).step, 'reuse-plan')
+  assert.equal(decide([...failed, ev('tool.start', { name: 'reuse-search', callId: 'c2', detached: true })]).step, 'dispatch')
+})
+
 test('검증 대상이 없어 crossverify.start가 없으면 검증·집계를 건너뛰고, 렌더는 검증 꺼짐으로 그린다', () => {
   const prepared = [start(), ...tools(), ev('modules.planned'), ev('dispatch.start'), ev('dispatch.end'),
     ev('script.start', { script: 'prepare-verification' }), ev('script.done')]
