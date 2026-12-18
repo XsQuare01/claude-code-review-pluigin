@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { reuseLaunched } from '../scripts/lib/reuse-state.mjs'
@@ -428,4 +428,22 @@ test('같은 launch를 동시에 두 번 불러도 검색은 한 번만 띄운�
   assert.ok(waitFor(ctx, event => event.phase === 'tool.done' && event.name === 'reuse-search'), '띄운 검색이 끝나지 않았다')
   const count = phase => events(ctx).filter(event => event.phase === phase && (event.name === 'reuse-search' || event.searchId === registered.searchId)).length
   assert.deepEqual(['tool.start', 'reuse.start', 'reuse.done'].map(count), [1, 1, 1])
+})
+
+// PR #125 리뷰: launch는 안의 search에는 --repo를 넘기지만 그것을 띄우는 review-tool에는 넘기지 않았다. review-tool은 작업 폴더에서
+// HEAD를 읽으므로, 저장소 밖에서 부르면 "not a git repository"로 띄우지 못했고, 다른 저장소에서 부르면 그 저장소의 HEAD를 적었다.
+test('launch를 저장소 밖에서 불러도 --repo의 저장소에서 검색하고, 상대 경로로 준 --dir도 찾는다', t => {
+  const ctx = setup(t)
+  const registered = JSON.parse(reuse(ctx, 'register').stdout)
+  writePlan(registered.plan, planFor(ctx, registered))
+  const elsewhere = mkdtempSync(join(tmpdir(), 'reuse-cwd-'))
+  // 띄운 review-tool의 작업 폴더는 launch를 부른 이 폴더다
+  t.after(() => removeDir(elsewhere))
+  const launched = spawnSync(process.execPath, [SCRIPT, 'launch', '--search-id', registered.searchId, '--repo', ctx.repo, '--dir', relative(elsewhere, ctx.reports), '--run', RUN], { encoding: 'utf8', cwd: elsewhere })
+  assert.equal(launched.status, 0, launched.stdout + launched.stderr)
+  assert.equal(JSON.parse(launched.stdout).launched, true)
+  assert.ok(waitFor(ctx, event => event.phase === 'tool.done' && event.name === 'reuse-search'), '띄운 검색이 끝나지 않았다')
+  const done = events(ctx).find(event => event.phase === 'tool.done' && event.name === 'reuse-search')
+  assert.deepEqual([done.exit, done.treeSha], [0, ctx.git('rev-parse', 'HEAD')])
+  assert.equal(events(ctx).find(event => event.phase === 'reuse.done')?.status, 'complete')
 })

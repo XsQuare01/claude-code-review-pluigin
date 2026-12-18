@@ -697,6 +697,8 @@ launch는 검사에서 하나라도 어긋나면 검색을 띄우지 않고 기�
 리뷰). 띄우지 못했으면 launch는 `reason: launch-failed`와 2로 끝나고, 오케스트레이터는 계획을 고치지 않고 원인을
 확인해 같은 줄을 다시 부른다.
 두 launch가 같은 때 불려도 검색은 한 번만 뜬다 — launch는 실행별 잠금을 쥔 채 기록을 다시 읽고 띄운다.
+검색은 `--repo`의 저장소를 작업 폴더로 돌고, 감싼 `review-tool`도 같은 저장소에서 HEAD를 읽는다 — launch를 저장소
+밖에서 불러도 된다.
 
 검색 스크립트(`search`)도 시작하면서 같은 검사를 다시 한다 — launch가 검사한 뒤 계획이 바뀌었을 수 있다. 하나라도
 어긋나면 검색하지 않고 `reuse.done`을 `failed`(사유 `plan-invalid`·`plan-unreadable`·`scope-unreadable`·`git-failed`)와

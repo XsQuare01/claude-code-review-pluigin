@@ -7,7 +7,7 @@
 //   review-reuse.mjs launch --dir D --run R --search-id S [--out <reuse-context 경로>] [--plan <계획 경로>] [--repo .]
 //       오케스트레이터가 부르는 명령. 계획을 검사하고, 통과했을 때만 search를 review-tool --detach --name reuse-search로
 //       감싸 띄운 뒤 바로 돌아온다. 틀리면 띄우지 않고 기록도 남기지 않는다 — 고쳐서 같은 줄을 다시 부른다. 이미 띄운
-//       검색 ID면 다시 띄우지 않는다(띄우지 못한 호출은 띄운 것으로 치지 않는다).
+//       검색 ID면 다시 띄우지 않는다(띄우지 못한 호출은 띄운 것으로 치지 않는다). 띄운 검색은 --repo의 저장소에서 돈다.
 //       띄웠거나 이미 띄웠으면 0, 띄우지 않았으면 2. 표준 출력은 { ok, launched, … } 하나.
 //   review-reuse.mjs check --dir D --run R --search-id S [--plan <계획 경로>] [--repo .]
 //       launch·search와 같은 계획 검사를 기록 없이 돌린다. 통과하면 0, 아니면 2. 표준 출력은 { ok, problems } 하나.
@@ -219,8 +219,13 @@ if (mode === 'launch') {
   const checked = checkPlan()
   if (checked.problems) answer({ ok: false, launched: false, reason: checked.reason, problems: checked.problems, note: '검색을 띄우지 않았다 — problems대로 계획을 고쳐 같은 줄을 다시 부른다' }, 2)
   const scripts = dirname(fileURLToPath(import.meta.url))
-  const passed = ['plan', 'max-candidates', 'time-limit'].flatMap(name => (values.has(name) ? [`--${name}`, values.get(name)] : []))
-  const search = [process.execPath, join(scripts, 'review-reuse.mjs'), 'search', '--dir', dir, '--run', run, '--search-id', searchId, '--out', outPath, '--repo', resolve(values.get('repo') ?? process.cwd()), ...passed]
+  // 검색은 --repo의 저장소를 작업 폴더로 돈다 — review-tool에도 같은 저장소를 넘겨야 그 저장소의 HEAD를 적는다. 넘기지
+  // 않으면 review-tool은 launch를 부른 폴더에서 HEAD를 읽어, 저장소 밖에서 부르면 띄우지 못하고 다른 저장소에서 부르면 그
+  // 저장소의 HEAD를 적었다(PR #125 리뷰). 작업 폴더가 바뀌므로 경로는 모두 절대 경로로 넘긴다 — 상대 경로는 launch를 부른
+  // 폴더 기준이다
+  const repo = resolve(values.get('repo') ?? process.cwd())
+  const passed = ['max-candidates', 'time-limit'].flatMap(name => (values.has(name) ? [`--${name}`, values.get(name)] : []))
+  const search = [process.execPath, join(scripts, 'review-reuse.mjs'), 'search', '--dir', resolve(dir), '--run', run, '--search-id', searchId, '--out', resolve(outPath), '--plan', resolve(planPath), '--repo', repo, ...passed]
   // 기록을 다시 읽고 띄우는 동안 잠금을 쥔다. 두 launch가 같은 때 기록을 읽으면 둘 다 띄우지 않았다고 보고 검색을 두 번
   // 띄웠다(PR #125 리뷰). review-tool은 `tool.start`를 남긴 뒤 돌아오므로, 잠금을 풀 때는 다음 launch가 볼 줄이 이미 있다
   const LAUNCH_TIMEOUT_MS = 120000
@@ -230,7 +235,7 @@ if (mode === 'launch') {
       const now = reuseLaunched(readEvents(sidecar))
       if (now) return { begun: now }
       // 표준 입출력을 이 프로세스가 받는다 — review-tool은 띄우고 바로 끝나고, 띄운 검색은 호스트의 출력 통로를 물지 않는다
-      return { launched: spawnSync(process.execPath, [join(scripts, 'review-tool.mjs'), '--dir', dir, '--run', run, '--detach', '--name', REUSE_TOOL_NAME, '--', ...search], {
+      return { launched: spawnSync(process.execPath, [join(scripts, 'review-tool.mjs'), '--dir', resolve(dir), '--run', run, '--repo', repo, '--detach', '--name', REUSE_TOOL_NAME, '--', ...search], {
         encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, timeout: LAUNCH_TIMEOUT_MS,
       }) }
     }, { timeoutMs: LAUNCH_TIMEOUT_MS + 10000, staleMs: LAUNCH_TIMEOUT_MS + 30000 })
@@ -253,7 +258,7 @@ if (mode === 'launch') {
       note: '띄우지 못한 호출은 띄운 것으로 치지 않는다 — 원인을 없앤 뒤 같은 줄을 다시 부른다',
     }, 2)
   }
-  answer({ ok: true, launched: true, out: outPath, tool }, 0)
+  answer({ ok: true, launched: true, out: resolve(outPath), tool }, 0)
 }
 const startedAt = Date.now()
 const planSha256 = existsSync(planPath) ? sha256(readFileSync(planPath)) : null
