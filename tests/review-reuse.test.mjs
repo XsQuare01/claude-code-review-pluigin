@@ -447,3 +447,30 @@ test('launch를 저장소 밖에서 불러도 --repo의 저장소에서 검색�
   assert.deepEqual([done.exit, done.treeSha], [0, ctx.git('rev-parse', 'HEAD')])
   assert.equal(events(ctx).find(event => event.phase === 'reuse.done')?.status, 'complete')
 })
+
+// PR #125 리뷰: 실패 사유 문장은 계획 검사에서 멈춘 경우에만 남았다. 모든 대상이 시간 상한에 걸리면 reuse.done에 failed만,
+// 결과 파일을 쓰지 못하면 write-failed만 남아 리포트가 무엇 때문에 실패했는지 적지 못했다.
+test('모든 대상이 한 번도 검색하지 못해 실패하면 끝에 사유와 대상마다의 사유 문장을 남긴다', t => {
+  const ctx = setup(t)
+  const registered = JSON.parse(reuse(ctx, 'register').stdout)
+  writePlan(registered.plan, planFor(ctx, registered))
+  const search = reuse(ctx, 'search', '--search-id', registered.searchId, '--out', registered.out, '--repo', ctx.repo, '--time-limit', '0')
+  assert.equal(search.status, 0, search.stdout + search.stderr)
+  const done = events(ctx).find(event => event.phase === 'reuse.done')
+  assert.deepEqual([done.status, done.reason], ['failed', 'limits-or-errors'])
+  assert.deepEqual(done.problems?.map(problem => problem.split(':')[0]), ['t1', 't2'])
+  assert.match(done.problems[0], /시간 상한 0초/)
+})
+
+test('결과 파일을 쓰지 못하면 끝에 쓰지 못한 사유 문장을 남긴다', t => {
+  const ctx = setup(t)
+  const registered = JSON.parse(reuse(ctx, 'register').stdout)
+  writePlan(registered.plan, planFor(ctx, registered))
+  const blocked = join(ctx.reports, 'not-a-folder')
+  writeFileSync(blocked, '')
+  const search = reuse(ctx, 'search', '--search-id', registered.searchId, '--out', join(blocked, 'reuse-context.json'), '--repo', ctx.repo)
+  assert.equal(search.status, 2, search.stdout + search.stderr)
+  const done = events(ctx).find(event => event.phase === 'reuse.done')
+  assert.deepEqual([done.status, done.reason], ['failed', 'write-failed'])
+  assert.match(done.problems?.[0] ?? '', /검색 결과를 쓰지 못했다: .*not-a-folder/)
+})

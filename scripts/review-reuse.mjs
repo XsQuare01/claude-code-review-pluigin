@@ -284,18 +284,21 @@ const base = {
 const finish = (doc, exitCode) => {
   const text = `${JSON.stringify(doc, null, 2)}\n`
   let written = null
+  let writeError = null
   try {
     written = writeOutFile(outPath, text)
   } catch (error) {
-    process.stderr.write(`검색 결과를 쓰지 못했다: ${outPath} — ${error.message}\n`)
+    writeError = `검색 결과를 쓰지 못했다: ${outPath} — ${error.message}`
+    process.stderr.write(`${writeError}\n`)
   }
+  // 실패 사유의 문장도 끝에 남긴다. 리포트(스냅숏)는 실패한 검색의 결과 파일을 읽지 않고 기록으로 그린다 — 사유 코드
+  // (`plan-invalid`·`write-failed`)만으로는 독자가 무엇이 틀렸는지 모른다(2026-12-17 실행, PR #125 리뷰)
+  const problems = [...(writeError ? [writeError] : []), ...(Array.isArray(doc.problems) ? doc.problems : [])]
   const durationSec = Math.round((Date.now() - startedAt) / 100) / 10
   try {
     recordPhase(dir, run, 'reuse.done', {
       searchId, status: written ? doc.status : 'failed', ...(doc.reason || !written ? { reason: written ? doc.reason : 'write-failed' } : {}),
-      // 실패 사유의 문장도 끝에 남긴다. 리포트(스냅숏)는 실패한 검색의 결과 파일을 읽지 않고 기록으로 그린다 — 사유 코드
-      // (`plan-invalid`)만으로는 독자가 무엇이 틀렸는지 모른다(2026-12-17 실행)
-      ...(Array.isArray(doc.problems) && doc.problems.length ? { problems: doc.problems.slice(0, 5).map(problem => String(problem).slice(0, 300)) } : {}),
+      ...(problems.length ? { problems: problems.slice(0, 5).map(problem => String(problem).slice(0, 300)) } : {}),
       targets: summarizeTargets(doc.targets), ...(written ? { out: written.out, outSha256: written.sha256 } : {}),
       ...(planSha256 ? { planSha256 } : {}), durationSec,
     })
@@ -320,5 +323,15 @@ const deadline = startedAt + limits.timeLimitSec * 1000
 const searched = plan.targets.map(target => searchTarget(target, { git: repoGit, head: start.head, mergeBase: start.mergeBase, baseHead: start.baseHead ?? null, limits, deadline }))
 const targets = shareCandidates(searched, limits.candidatesTotal)
 const status = overallStatus(targets, { planOk: true })
+// 모든 대상이 한 번도 검색하지 못했으면(실패) 대상마다 왜 못 했는지를 문장으로 남긴다 — 사유 코드만 남기면 리포트가 시간
+// 상한 때문인지 git 오류 때문인지 적지 못한다(PR #125 리뷰: 모든 대상이 시간 상한에 걸린 검색이 `failed`만 남겼다)
+const targetFailure = target => {
+  const causes = [...(target.limits?.reached?.includes('time') ? [`시간 상한 ${limits.timeLimitSec}초에 닿았다`] : []), ...(target.errors ?? []).slice(0, 1)]
+  return `${target.targetId}: 검색어를 하나도 돌리지 못했다 — ${causes.join(' · ') || '사유가 남지 않았다'}`
+}
+const failures = status === 'failed' ? targets.map(targetFailure) : []
 const decisions = plan.fileDecisions.map(({ path, decision, reason, targetIds }) => ({ path, decision, ...(reason ? { reason } : {}), ...(targetIds ? { targetIds } : {}) }))
-finish({ ...base, status, ...(status === 'partial' ? { reason: 'limits-or-errors' } : {}), scopeSha256: planned.scopeSha256, fileDecisions: decisions, targets }, 0)
+finish({
+  ...base, status, ...(status === 'partial' || status === 'failed' ? { reason: 'limits-or-errors' } : {}), ...(failures.length ? { problems: failures } : {}),
+  scopeSha256: planned.scopeSha256, fileDecisions: decisions, targets,
+}, 0)
