@@ -56,7 +56,7 @@ import { TOOL_COMPARISON_TREES, replacementOf, toolPackageRoots } from './lib/fl
 import { packageManagerOf } from './lib/package-manager.mjs'
 import { REUSE_TOOL_NAME } from './lib/reuse-state.mjs'
 import { logPhase, readEvents, recordPhase, requireStartedTimeline } from './lib/run-record.mjs'
-import { classifyFailures, failureCounts, failureLocations } from './lib/tool-failures.mjs'
+import { classifyFailures, failureCounts, failureLocations, outputSummary } from './lib/tool-failures.mjs'
 import { windowsCommandLine } from './lib/windows-arg.mjs'
 
 const die = message => {
@@ -587,9 +587,12 @@ const header = [
 writeFileSync(logPath, Buffer.concat([Buffer.from(header, 'utf8'), stdout, Buffer.from('\n--- stderr ---\n', 'utf8'), stderr]))
 
 const tail = `${stdout.toString('utf8')}\n${stderr.toString('utf8')}`.split(/\r?\n/).filter(line => line.trim() !== '').slice(-30)
+// 맺음 줄(테스트 파일·테스트 수, lint 문제 수, tsc 오류 수). 통과한 도구에도 붙인다 — 리포트가 "통과"만 적지 않게 한다.
+// vitest는 요약을 표준 출력에, 처리되지 않은 오류를 표준 오류에 내므로 `tail`(끝 30줄)에는 요약이 없을 수 있다
+const summary = name === REUSE_TOOL_NAME ? null : outputSummary(`${stdout.toString('utf8')}\n${stderr.toString('utf8')}`)
 const output = {
   name, callId, command: commandText, ...comparison, exit, timedOut, signal: result.signal ?? null, ...(spawnError ? { spawnError } : {}), durationSec, treeSha, log: logPath,
-  ...(failures ? { failures } : {}), tail,
+  ...(failures ? { failures } : {}), ...(summary ? { summary } : {}), tail,
 }
 writeTextAtomic(resultPath, `${JSON.stringify({ status: 'done', output })}\n`)
 process.stdout.write(`${JSON.stringify(output, null, 2)}\n`)
