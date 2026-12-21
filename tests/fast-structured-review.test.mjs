@@ -140,7 +140,7 @@ test('fast 실행은 full과 같은 스크립트로 결과를 받고 상세 지�
   }
   assert.match(run.findings, /^### 정확성\n\n#### 🔴 `CR-1`/m)
   assert.doesNotMatch(run.findings, /결과 없음/)
-  assert.match(run.findings, /\*\*높은 영향의 차단 후보\*\* — 검증 유지 0건 · 반박 후 정책상 유지 0건 · 검증 판정 없음\/대상 아님\/꺼짐 1건/)
+  assert.match(run.findings, /\*\*높은 영향의 차단 후보\*\* — 1건 — 교차검증 `꺼짐` 1건\./)
 
   // 스냅숏: 적용 1개(리뷰어 하나)를 모았으면 완료
   assert.match(run.plan, /\*\*검토 상태: 완료\*\* — 적용 1개 중 수집 1/)
