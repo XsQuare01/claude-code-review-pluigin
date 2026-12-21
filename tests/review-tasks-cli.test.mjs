@@ -505,6 +505,11 @@ test('검색을 예정한 실행에서 05는 검색이 풀릴 때까지 띄우�
   assert.deepEqual(first.held.map(one => one.task), ['05-structure'])
   assert.match(first.held[0].reason, /기존 구현 검색/)
   assert.equal(first.complete, false)
+  // 05를 처음 잡아 둔 때를 한 번만 남긴다 — 타임라인이 05가 기다린 시간을 이 줄부터 잰다
+  const heldLines = () => eventsOf(dir).filter(event => event.phase === 'reuse.held')
+  assert.deepEqual(heldLines().map(({ module, searchId, state }) => ({ module, searchId, state })), [{ module: '05-structure', searchId: 's1', state: 'planned' }])
+  json(next(dir, 'module', ['--inflight', '4']))
+  assert.equal(heldLines().length, 1)
   // 검색이 끝났다 — 결과 파일 자리를 05와 함께 낸다
   const events = eventsOf(dir).map(({ seq, ...event }) => event)
   plant(dir, [...events, { phase: 'reuse.start', searchId: 's1', plan: 'p' }, { phase: 'reuse.done', searchId: 's1', status: 'partial', out: '/x/ctx.json', reason: 'limits-or-errors' }])

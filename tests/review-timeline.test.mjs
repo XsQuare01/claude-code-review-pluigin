@@ -2650,12 +2650,13 @@ test('--check의 무기록 구간은 검색이 도는 동안을 비었다고 하
 })
 
 // 검색은 다른 모듈과 겹쳐 돈다. 단계 시간을 더해 전체 지연으로 읽지 않도록 --summary가 네 값을 따로 낸다:
-// 첫 디스패치까지, 검색 경과, 05가 검색을 기다린 시간(첫 디스패치→검색 해제), 전체.
+// 첫 디스패치까지, 검색 경과, 05가 검색을 기다린 시간(작업 대장이 05를 잡아 둔 때→검색 해제), 전체.
 test('--summary는 첫 디스패치까지·검색 경과·05 대기·전체를 따로 낸다', t => {
   const dir = freshDir(t)
   plant(dir, numbered([reuseStart(),
     reuseLine(5, 'reuse.planned', { searchId: 's1', scopeSha256: 'h', plan: 'p' }),
     reuseLine(20, 'module.start', { module: '04-state', attempt: 1 }),
+    reuseLine(20, 'reuse.held', { module: '05-structure', searchId: 's1', state: 'planned' }),
     reuseLine(21, 'tool.start', { name: 'reuse-search', callId: 'c' }),
     reuseLine(22, 'reuse.start', { searchId: 's1', plan: 'p' }),
     reuseLine(142, 'reuse.done', { searchId: 's1', status: 'complete', targets: { complete: 2 }, durationSec: 120 }),
@@ -2667,20 +2668,39 @@ test('--summary는 첫 디스패치까지·검색 경과·05 대기·전체를 �
   ]))
   const out = summary(dir)
   assert.equal(out.status, 0, out.stderr)
-  assert.match(out.stdout, /\*\*기존 구현 검색\*\* 첫 디스패치까지 20s · 검색 120s\(complete\) · 05 대기 122s\(첫 디스패치→검색 해제\) · 전체 400s — 검색은 모듈과 겹쳐 돌므로 더하지 않는다/)
+  assert.match(out.stdout, /\*\*기존 구현 검색\*\* 첫 디스패치까지 20s · 검색 120s\(complete\) · 05 대기 122s\(작업 대장이 05를 잡아 둔 때→검색 해제\) · 전체 400s — 검색은 모듈과 겹쳐 돌므로 더하지 않는다/)
+})
+
+// 2026-12-21 실행: 05는 둘째 묶음(345초)에서 띄워졌고 검색은 그 전에 풀렸다 — 기다린 적이 없는데 첫 디스패치부터 재서
+// 「05 대기 47s」로 적었다. 잡아 둔 기록이 없는 05는 기다리지 않은 것이고, 그 기록을 남기기 전의 기록은 재지 않는다.
+test('--summary는 작업 대장이 05를 잡아 둔 적이 없으면 05 대기를 0으로 세지 않고 「대기 없음」으로, 예전 기록은 미측정으로 낸다', t => {
+  const events = version => numbered([reuseStart({ version }),
+    reuseLine(5, 'reuse.planned', { searchId: 's1', scopeSha256: 'h', plan: 'p' }),
+    reuseLine(20, 'module.start', { module: '04-state', attempt: 1 }),
+    reuseLine(22, 'reuse.start', { searchId: 's1', plan: 'p' }),
+    reuseLine(67, 'reuse.done', { searchId: 's1', status: 'complete', targets: { complete: 2 }, durationSec: 45 }),
+    reuseLine(345, 'module.start', { module: '05-structure', attempt: 1 }),
+    reuseLine(400, 'module.done', { module: '05-structure', attempt: 1, status: 'ok' }),
+  ])
+  const fresh = freshDir(t)
+  plant(fresh, events('2.31.8'))
+  assert.match(summary(fresh).stdout, /검색 45s\(complete\) · 05 대기 없음\(05 차례에 검색이 이미 풀렸다\)/)
+  const legacy = freshDir(t)
+  plant(legacy, events('2.31.7'))
+  assert.match(summary(legacy).stdout, /05 대기 미측정\(05를 잡아 둔 기록 `reuse\.held`가 없는 2\.31\.8 이전 기록\)/)
 })
 
 test('--summary는 시작하지 않은 검색의 경과를 재지 않고, 예전 기록에는 검색 줄을 내지 않는다', t => {
   const unstarted = freshDir(t)
   plant(unstarted, numbered([reuseStart(),
     reuseLine(5, 'reuse.planned', { searchId: 's1', scopeSha256: 'h', plan: 'p', waitSec: 60 }),
-    reuseLine(20, 'module.start', { module: '05-structure', attempt: 1 }),
+    reuseLine(20, 'reuse.held', { module: '05-structure', searchId: 's1', state: 'planned' }),
     reuseLine(70, 'module.start', { module: '05-structure', attempt: 1 }),
     reuseLine(90, 'module.done', { module: '05-structure', attempt: 1, status: 'ok' }),
   ]))
   const out = summary(unstarted)
   assert.equal(out.status, 0, out.stderr)
-  assert.match(out.stdout, /\*\*기존 구현 검색\*\* 첫 디스패치까지 20s · 검색 시작 기록 없음\(timed-out\) · 05 대기 45s\(첫 디스패치→검색 해제\) · 전체 90s/)
+  assert.match(out.stdout, /\*\*기존 구현 검색\*\* 첫 디스패치까지 70s · 검색 시작 기록 없음\(timed-out\) · 05 대기 45s\(작업 대장이 05를 잡아 둔 때→검색 해제\) · 전체 90s/)
 
   const legacy = freshDir(t)
   plant(legacy, numbered([reuseStart({ reuseSearch: undefined }), reuseLine(20, 'module.start', { module: '05-structure', attempt: 1 }), reuseLine(90, 'module.done', { module: '05-structure', attempt: 1, status: 'ok' })]))
@@ -2792,4 +2812,37 @@ test('fast 실행의 기록 — 리뷰어 한 번의 시작·끝으로 소요가
   log(dir, 'run.end', { verdict: 'high-impact-2' })
   const checked = check(dir)
   assert.equal(checked.status, 0, checked.stdout + checked.stderr)
+})
+
+// 지침 파일이 비교를 막았다는 이유는 그 파일 경로와 함께만 받는다. 2026-12-21 sidiz 실행은 사용자 홈의 전역 지침을
+// `no-comparison-tree`의 사유 문장에 "저장소 지침"으로 적었다 — 경로가 기록에 있으면 조립이 그대로 옮긴다.
+test('tool.uncompared의 instructions는 있는 지침 파일의 경로(source)가 있어야 남긴다', t => {
+  const dir = freshDir(t)
+  log(dir, 'run.start', { host: 'test', rules: 'r', version: 'v', branch: 'b', changedFiles: 1 })
+  const base = { name: 'test', callId: 'c1', reasonCode: 'instructions', reason: '지침이 새 worktree를 만들지 말라고 한다' }
+  let out = log(dir, 'tool.uncompared', base)
+  assert.equal(out.status, 2)
+  assert.match(out.stderr, /source\(비교를 막은 지침 파일의 경로\)가 필요하다/)
+  out = log(dir, 'tool.uncompared', { ...base, source: join(dir, 'CLAUDE.md') })
+  assert.equal(out.status, 2)
+  assert.match(out.stderr, /source .*가 없다/)
+  writeFileSync(join(dir, 'CLAUDE.md'), '# 지침\n', 'utf8')
+  out = log(dir, 'tool.uncompared', { ...base, source: join(dir, 'CLAUDE.md') })
+  assert.equal(out.status, 0, out.stderr)
+  assert.doesNotMatch(out.stderr, /닫힌 목록에 없다/)
+  assert.equal(linesOf(dir).at(-1).source, join(dir, 'CLAUDE.md'))
+})
+
+// 판정은 조립이 고른다. render.wrote에 남은 판정과 다른 run.end는 받지 않는다 — 리포트와 기록의 판정이 갈린다.
+test('run.end의 verdict는 render.wrote에 남은 조립의 판정과 같아야 남긴다', t => {
+  const dir = freshDir(t)
+  log(dir, 'run.start', { host: 'test', rules: 'r', version: 'v', branch: 'b', changedFiles: 1 })
+  log(dir, 'render.start', {})
+  log(dir, 'render.wrote', { path: join(dir, 'r.md'), lines: 10, verdict: 'blocking' })
+  let out = log(dir, 'run.end', { verdict: 'no-high-impact' })
+  assert.equal(out.status, 2)
+  assert.match(out.stderr, /리포트를 조립한 판정\(render\.wrote의 "blocking"\)과 다르다/)
+  assert.notEqual(linesOf(dir).at(-1).phase, 'run.end')
+  out = log(dir, 'run.end', { verdict: 'blocking' })
+  assert.equal(out.status, 0, out.stderr)
 })

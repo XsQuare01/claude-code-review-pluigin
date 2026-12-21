@@ -470,6 +470,13 @@ const next = () => {
     const round = stage === 'verify' ? verifyRoundOf(events) : null
     if (decision.dispatch.length) mkdirSync(join(timing, `${run}.attempts`, ...(round ? [round] : [])), { recursive: true })
     for (const { phase, data } of decisionRecords({ stage, decision, plan, fold, events, runId, inflight })) record(phase, data)
+    // 05를 검색 때문에 처음 잡아 둔 때를 남긴다. 타임라인은 05가 기다린 시간을 이 줄부터 잰다 — 이 줄이 없던 2.31.7까지는
+    // 첫 디스패치부터 재서, 차례가 왔을 때 검색이 이미 풀려 기다리지 않은 05도 「05 대기 47s」로 적었다(2026-12-21 실행).
+    const reuseHeld = decision.held.find(entry => entry.task === REUSE_MODULE)
+    const reuseStarted = events.some(event => event?.phase === 'module.start' && event.module === REUSE_MODULE)
+    if (reuseHeld && !reuseStarted && !events.some(event => event?.phase === 'reuse.held')) {
+      record('reuse.held', { module: REUSE_MODULE, searchId: reuse.searchId ?? null, state: reuseHeld.state, until: reuseHeld.until })
+    }
 
     const claims = decision.dispatch.map(one => {
       const entry = byTask.get(one.task)

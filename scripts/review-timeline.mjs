@@ -171,6 +171,8 @@ const PHASES = new Map([
   // 정한다), `reuse.start`·`reuse.done`은 검색 스크립트가 직접 남긴다. 오케스트레이터가 끝을 만들어 채우지 않는다.
   ['reuse.planned', { required: ['searchId', 'scopeSha256', 'plan'], structured: [], allowed: ['runId', 'head', 'baseHead', 'waitSec'] }],
   ['reuse.start', { required: ['searchId', 'plan'], structured: [], allowed: ['planSha256'] }],
+  // 작업 대장이 검색 때문에 05를 처음 잡아 둔 때(`review-tasks.mjs next`). 05가 기다린 시간을 이 줄부터 잰다
+  ['reuse.held', { required: ['module'], structured: [], allowed: ['searchId', 'state', 'until'] }],
   // `problems`: 실패한 검색의 사유 문장(앞 5개) — 스냅숏이 실패를 그릴 때 사유 코드와 함께 적는다
   ['reuse.done', { required: ['searchId', 'status'], structured: ['targets', 'problems'], allowed: ['reason', 'out', 'outSha256', 'planSha256', 'durationSec'] }],
   // `profile`: 3a(1)의 프로젝트 프로파일 한 줄 — 작업 대장이 모든 모듈 프롬프트에 붙인다
@@ -202,14 +204,14 @@ const PHASES = new Map([
   ['tool.skipped', { required: ['name', 'reasonCode'], structured: [], allowed: ['reason'] }],
   // 실패한 도구를 다른 트리와 비교하지 않은 이유(C-6). `reasonCode`는 닫힌 목록(`TOOL_UNCOMPARED_REASONS`)이다.
   // 흐름(review-flow)은 실패한 도구마다 비교 실행이나 이 줄이 있어야 렌더로 간다.
-  ['tool.uncompared', { required: ['name', 'callId', 'reasonCode', 'reason'], structured: [], allowed: [] }],
+  ['tool.uncompared', { required: ['name', 'callId', 'reasonCode', 'reason'], structured: [], allowed: ['source'] }],
   ['tool.done', { required: ['name', 'exit', 'treeSha'], structured: ['failing', 'failureFiles'], allowed: ['failedNow', 'failedBaseline', 'attempt', 'callId', 'candidateId', 'evidenceId', 'compares', 'tree', 'launched', 'packageRoot', 'folderReason'] }],
   ['crossverify.start', { required: ['targets'], structured: [], allowed: ['round'] }],
   ['crossverify.end', { required: ['upheld', 'rejected'], structured: [], allowed: ['needsContext', 'noVerdict', 'malformedTasksCorrected', 'countsFrom'] }],
   ['synthesis.start', { required: [], structured: [], allowed: ['findings'] }],
   ['synthesis.end', { required: [], structured: [], allowed: ['clusters'] }],
   ['render.start', { required: ['findings'], structured: [], allowed: [] }],
-  ['render.wrote', { required: ['path', 'lines'], structured: [], allowed: [] }],
+  ['render.wrote', { required: ['path', 'lines'], structured: [], allowed: ['verdict'] }],
   ['run.end', { required: ['verdict'], structured: [], allowed: ['usageSource', 'costUsd', 'tokensCacheRead'] }],
 ])
 
@@ -274,6 +276,14 @@ const TOOL_SKIP_REASONS = ['user-request', 'no-script', 'deps-missing', 'no-pack
 
 /** full이 기본으로 돌리는 도구(C-6). 도구마다 `tool.start`나 `tool.skipped`가 있어야 한다 — 이름은 `review-tool.mjs --name` 그대로다. */
 const GATE_TOOLS = ['lint', 'typecheck', 'test']
+
+/** `reuse.held`를 남기는 버전(2.31.8)부터의 기록인가. 버전을 읽지 못하면(개발 · 테스트 기록) 그렇다고 본다. */
+function recordsReuseHold(version) {
+  const parts = String(version ?? '').match(/^(\d+)\.(\d+)\.(\d+)/)
+  if (!parts) return true
+  const [major, minor, patch] = parts.slice(1).map(Number)
+  return major !== 2 ? major > 2 : minor !== 31 ? minor > 31 : patch >= 8
+}
 
 const CLOSED_VALUES = new Map([
   ['run.start', { reuseSearch: ['planned'], toolRun: ['required'], modulePrompts: ['script'], verify: ['selective', 'exhaustive', 'off'] }],
@@ -1335,7 +1345,9 @@ if (has('summary')) {
   }
 
   // 기존 구현 검색(C-6C)의 시간. 검색은 다른 모듈과 겹쳐 돌므로 단계 시간을 더하면 지연이 부풀려진다 —
-  // 첫 디스패치까지, 검색 경과, 05가 검색을 기다린 시간(첫 디스패치→검색 해제), 전체를 따로 낸다.
+  // 첫 디스패치까지, 검색 경과, 05가 검색을 기다린 시간, 전체를 따로 낸다.
+  // 05가 기다린 시간은 작업 대장이 05를 처음 잡아 둔 때(`reuse.held`)부터 검색이 풀린 때까지다. 2.31.7까지는 첫 디스패치부터
+  // 재서, 둘째 묶음에서 띄워져 기다린 적 없는 05도 「05 대기 47s」로 적었다(2026-12-21 실행).
   // 검색을 예정하지 않은 예전 기록에는 이 줄이 없다.
   {
     const reuse = reuseState(events)
@@ -1348,9 +1360,13 @@ if (has('summary')) {
       const search = !reuse.started ? `검색 시작 기록 없음(${reuse.state})`
         : searchEnd ? `검색 ${secondsOf(ms(searchEnd) - ms(reuse.started))}(${reuse.done ? reuse.status : reuse.state})`
           : `검색 끝 기록 없음(${reuse.state})`
-      const waited = !firstDispatch ? '05 대기 미측정(디스패치 기록 없음)'
-        : reuse.released ? `05 대기 ${secondsOf(Math.max(0, Date.parse(reuse.releasedAt) - ms(firstDispatch)))}(첫 디스패치→검색 해제)`
-          : '05 대기 중(검색이 아직 풀리지 않았다)'
+      const reuseFirstStart = events.find(event => event?.phase === 'module.start' && event.module === REUSE_MODULE)
+      const held = events.find(event => event?.phase === 'reuse.held' && (!reuseFirstStart || ms(event) <= ms(reuseFirstStart)))
+      const waited = !reuse.released ? '05 대기 중(검색이 아직 풀리지 않았다)'
+        : held ? `05 대기 ${secondsOf(Math.max(0, Date.parse(reuse.releasedAt) - ms(held)))}(작업 대장이 05를 잡아 둔 때→검색 해제)`
+          : !recordsReuseHold(runStart?.version) ? '05 대기 미측정(05를 잡아 둔 기록 `reuse.held`가 없는 2.31.8 이전 기록)'
+            : reuseFirstStart ? '05 대기 없음(05 차례에 검색이 이미 풀렸다)'
+              : '05 대기 미측정(05 시작 기록 없음)'
       out.push('', `**기존 구현 검색** ${[
         firstDispatch ? `첫 디스패치까지 ${secondsOf(ms(firstDispatch) - ms(runStart))}` : '첫 디스패치 기록 없음',
         search, waited, `전체 ${secondsOf(ms(events.at(-1)) - ms(runStart))}`,
@@ -1609,6 +1625,14 @@ const data = (() => {
   if (phase === 'modules.planned' && Number.isInteger(data.applied) && Number.isInteger(data.candidates) && data.applied > data.candidates) {
     die(`\`modules.planned\`의 applied ${data.applied}가 candidates ${data.candidates}보다 크다 — 남기지 않았다. applied는 적용한 번호 모듈만 센다(Props·수학·예외·정확성 패스는 빼고 센다)`)
   }
+  // 지침 파일이 비교를 막았다는 이유에는 그 파일 경로를 남긴다. 2026-12-21 sidiz 리포트는 사용자 홈의 전역 지침을
+  // "저장소 지침"이라고 적었다 — 경로가 기록에 있으면 조립이 그대로 옮긴다. 거부해도 같은 명령을 source와 함께 다시 부르면 된다.
+  if (phase === 'tool.uncompared' && data.reasonCode === 'instructions') {
+    if (typeof data.source !== 'string' || !data.source.trim()) {
+      die('`tool.uncompared`의 reasonCode instructions에는 source(비교를 막은 지침 파일의 경로)가 필요하다 — 남기지 않았다. `--set source=<지침 파일의 절대 경로>`를 붙여 다시 부른다')
+    }
+    if (!existsSync(data.source)) die(`\`tool.uncompared\`의 source ${JSON.stringify(data.source)}가 없다 — 남기지 않았다. 비교를 막은 지침 파일의 실제 경로(절대 경로)를 준다`)
+  }
   if (absent.length) {
     process.stderr.write(`경고: \`${phase}\`에 ${absent.join(', ')}가 없다 (C-9 표가 요구한다)\n`)
   }
@@ -1627,6 +1651,16 @@ const data = (() => {
 }
 
 const { events } = readLines()
+
+// 조립(`assemble-report.mjs`)이 낸 판정을 `render.wrote`에 남겼으면 `run.end`는 그 값만 받는다. 판정은 조립이 렌더 결과와
+// 스냅숏에서 고른다 — 오케스트레이터가 다시 고르면 리포트의 판정과 기록의 판정이 갈린다.
+if (phase === 'run.end' && typeof data.verdict === 'string') {
+  const lastResume = events.map(event => event?.phase).lastIndexOf('run.resume')
+  const wrote = events.slice(lastResume + 1).filter(event => event?.phase === 'render.wrote').at(-1)
+  if (typeof wrote?.verdict === 'string' && wrote.verdict !== data.verdict) {
+    die(`\`run.end\`의 verdict ${JSON.stringify(data.verdict)}가 리포트를 조립한 판정(render.wrote의 ${JSON.stringify(wrote.verdict)})과 다르다 — 남기지 않았다. \`--set verdict=${wrote.verdict}\`로 다시 부른다`)
+  }
+}
 
 // full 워크플로우의 producer 결과는 받는 즉시 `<run>.<모듈>.json`으로 남는다 —
 // `prepare-verification.mjs --collect`가 그 파일에서 입력을 모은다. 2026-09-30 실행은
