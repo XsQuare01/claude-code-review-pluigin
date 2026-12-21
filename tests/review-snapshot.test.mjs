@@ -426,7 +426,9 @@ test('리포트 블록은 스냅숏 JSON만으로 그린다 — 상태와 모듈
   assert.equal(renderSnapshotMarkdown(JSON.parse(JSON.stringify(snapshot))), markdown)
   assert.match(markdown, /검토 상태: 부분 완료/)
   const { counts } = snapshot.scope
-  assert.ok(markdown.includes(`적용 ${counts.applied}개 중 수집 ${counts.ok}`), markdown)
+  // 적용 수가 무엇으로 이뤄졌는지 함께 적는다(2026-12-21: "적용 20개"와 요약의 "번호 모듈 19개"가 달라 보였다)
+  assert.ok(markdown.includes(`적용 ${counts.applied}개(번호 모듈 19 · 특수 패스 2) 중 수집 ${counts.ok}`), markdown)
+  assert.match(markdown, /`10-principles`\(개발 원칙\)는 독립 패스로 띄우지 않는다/)
   for (const module of snapshot.scope.modules.filter(entry => entry.state !== 'ok')) {
     assert.ok(markdown.includes(`\`${module.name}\``), `${module.name}이 리포트에 없다`)
   }
@@ -661,11 +663,12 @@ test('검색이 끝났으면 대상별 상태·생략 수·조사한 commit·늘
   const snapshot = buildSnapshot(fixture({ events: reuseEvents(reuseDone('partial', { targets: { complete: 6, partial: 2 }, reason: 'limits-or-errors' })), routed, reuseContext: reuseDoc }))
   assert.deepEqual(snapshot.reuse, {
     state: 'done', searchId: 's1', status: 'partial', reason: 'limits-or-errors', targets: { complete: 6, partial: 2 },
-    omitted: { candidates: 3, hits: 2, quotes: 0 }, verification: { crossFileEvidence: 2, newlyEligible: 1, movedToIsolated: 1, verificationTasksAdded: 1 },
+    omitted: { candidates: 3, hits: 2, quotes: 0 }, partialBy: { candidates: 1, hits: 0, quote: 0, quoteOnly: 0 },
+    verification: { crossFileEvidence: 2, newlyEligible: 1, movedToIsolated: 1, verificationTasksAdded: 1 },
   })
   assert.deepEqual(snapshotProblems(snapshot), [])
   const markdown = renderSnapshotMarkdown(snapshot)
-  assert.match(markdown, /\*\*기존 구현 검색\*\* — 검색 대상 8개 중 완료 6 · 부분 완료 2 \(상한으로 생략한 후보 3개 · hit 2개\)\. HEAD `[0-9a-f]{12}` · base 끝 `bbbbbbbbbbbb`에서 찾았다\. 다른 파일과 견준 05-7 지적 2개를 검증으로 보냈다\(검증 작업 \+1\)\./)
+  assert.match(markdown, /\*\*기존 구현 검색\*\* — 검색 대상 8개 중 완료 6 · 부분 완료 2 \(상한으로 생략한 후보 3개 · hit 2개\)\. 부분 완료 대상이 닿은 상한: 후보 상한 1\. HEAD `[0-9a-f]{12}` · base 끝 `bbbbbbbbbbbb`에서 찾았다\. 다른 파일과 견준 05-7 지적 2개를 검증으로 보냈다\(검증 작업 \+1\)\./)
 })
 
 test('검색 대상이 없거나 실패·유실·시간 초과로 끝났으면 그대로 적는다 — 05가 근거 없이 돌았다는 것까지', () => {
