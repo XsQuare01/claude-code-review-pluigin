@@ -341,7 +341,7 @@ export function decideStep(ctx) {
           shell([...node('review-tool.mjs', ...base, '--repo', '<비교할 트리>', ...(one.packageRoot ? ['--package-root', one.packageRoot] : []), '--name', one.name, '--compares', one.callId, '--tree', needBaseTip ? 'base-tip' : `<${TOOL_COMPARISON_TREES.join('|')}>`, '--shell', '--'), `<${one.command ?? `처음과 같은 ${one.name} 명령`}>`],
             '--repo에는 비교할 트리의 맨 위 폴더를 준다 — 그 안의 같은 패키지 루트에서 돈다. --compares가 이 비교를 실패한 호출에 잇는다 — 없으면 비교로 세지 않는다. 끝나면 review-flow.mjs next가 결과를 다시 받게 한다. 두 결과를 리포트의 도구 실행 결과에 함께 적는다'),
           shell(node('review-timeline.mjs', ...base, '--phase', 'tool.uncompared', '--set', `name=${one.name}`, '--set', `callId=${one.callId}`, '--set', `reasonCode=<${TOOL_UNCOMPARED_REASONS.join('|')}>`, '--set', 'reason=<시도한 작업과 본 오류>', '--set', 'source=<instructions일 때만 — 비교를 막은 지침 파일의 절대 경로>'),
-            '비교하지 않을 때만 — 이유는 닫힌 목록에서 고르고, reason에 무엇을 시도했고 어떤 오류를 봤는지 적는다(없으면 이유로 치지 않는다). 지침 파일이 비교할 트리를 만드는 일을 막았으면 instructions를 고르고 source에 그 파일 경로를 준다 — 다른 이유면 source를 빼고 부른다. 리포트에 「baseline 미측정」과 같은 내용을 적는다. 시간이 걸린다는 것은 이유가 아니다'),
+            '비교하지 않을 때만 — 이유는 닫힌 목록에서 고르고, reason에 무엇을 시도했고 어떤 오류를 봤는지 적는다(없으면 이유로 치지 않는다). 지침 파일이 비교할 트리를 만드는 일을 막았으면 instructions를 고르고 source에 그 파일 경로를 준다 — 다른 이유면 source를 빼고 부른다. 리포트의 「baseline 미측정」은 조립이 이 기록에서 쓴다. 시간이 걸린다는 것은 이유가 아니다'),
           ...(one.unlinked?.length ? [judge(`${one.name} 호출 ${one.unlinked.join(', ')}은 다른 트리에서 돌았지만 --compares가 없어 비교로 세지 않았다. 이 실패의 비교였다면 같은 명령을 --compares ${one.callId} --tree <종류>와 함께 다시 돌린다`)] : []),
           ...(one.unreadable?.length ? [judge(`비교 호출 ${one.unreadable.join(', ')}은 끝났지만 어느 트리에서 어떤 코드로 끝났는지 기록에 없다. 로그 머리의 「# cwd … · HEAD …」 「# exit …」를 확인한다 — 확인할 수 없으면 같은 비교를 다시 돌린다`, null, one.unreadable.map(id => join(dir, '.timing', `${run}.tool.${one.name}.${id}.log`)))] : []),
         ]
@@ -390,18 +390,20 @@ export function decideStep(ctx) {
     return result('report', {
       do: [
         shell(node('review-timeline.mjs', ...base, '--check', '--before-end'), '종료 코드 1이면 짚은 빈 곳을 실행 타임라인 칸에 적는다'),
-        judge('report-template.md의 틀을 파일 쓰기 도구로 template.md에 쓴다 — {…} 칸(리뷰 기준·판정·요약·도구 실행 결과·미해결)만 채우고 {{plan}}·{{findings}}·{{synthesis}}·{{timeline}} 줄은 그대로',
+        judge('report-template.md의 틀을 파일 쓰기 도구로 template.md에 쓴다 — 오케스트레이터가 쓰는 것은 제목 · 리뷰 기준 · 타임라인 검사 결과의 {…} 칸뿐이다. {{verdict}}·{{plan}}·{{findings}}·{{summary}}·{{synthesis}}·{{tools}}·{{timeline}}·{{followups}} 줄은 그대로 둔다 — 판정 · 요약 · 도구 실행 결과 · 미해결은 assemble-report.mjs가 기록에서 쓰고, 그 섹션에 다른 글을 두면 거부한다',
           join(dir, '.timing', `${run}.template.md`), [join(rules ?? '', 'report-template.md')]),
         shell(node('assemble-report.mjs', ...base, '--template', join(dir, '.timing', `${run}.template.md`)), '거부하면 메시지대로 틀이나 조각을 고쳐 다시'),
-        shell(node('review-timeline.mjs', ...base, '--phase', 'render.wrote', '--set', 'path=<assemble이 낸 path>', '--set', 'lines=<lines>')),
+        shell(node('review-timeline.mjs', ...base, '--phase', 'render.wrote', '--set', 'path=<assemble이 낸 path>', '--set', 'lines=<lines>', '--set', 'verdict=<assemble이 낸 verdict>')),
       ],
       then: 'review-flow.mjs next',
     })
   }
   done.push('report')
 
+  // 판정은 조립이 고른 값을 그대로 쓴다 — `render.wrote`에 남았으면 명령에 그 값을 넣어 준다
+  const wroteVerdict = segment.filter(event => event?.phase === 'render.wrote').at(-1)?.verdict
   return result('end', {
-    do: [shell(node('review-timeline.mjs', ...base, '--phase', 'run.end', '--set', 'verdict=<partial|blocking|no-high-impact>'), '마지막 줄이다 — 뒤에 아무것도 덧붙이지 않는다')],
+    do: [shell(node('review-timeline.mjs', ...base, '--phase', 'run.end', '--set', `verdict=${typeof wroteVerdict === 'string' ? wroteVerdict : '<assemble이 낸 verdict — partial|blocking|no-high-impact>'}`), '마지막 줄이다 — 뒤에 아무것도 덧붙이지 않는다')],
     then: '사용자에게 리포트 경로와 판정을 알린다',
   })
 }

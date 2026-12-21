@@ -185,23 +185,29 @@ test('fast 리뷰어가 실패해 결과를 모으지 못했으면 규칙 모듈
   assert.match(findings, /^### 정확성\n\n결과 없음 — 수집된 결과 파일이 없다/m)
 })
 
-test('fast 실행도 full과 같은 세 조각(실행 계획·상세 지적·타임라인)으로 조립하고, 기록 검사를 통과한다', t => {
+test('fast 실행도 full과 같은 세 조각(실행 계획·상세 지적·타임라인)과 네 섹션으로 조립하고, 기록 검사를 통과한다', t => {
   const run = runFast(t, { schemaVersion: 1, findings: [HIGH_CR], openQuestions: [] })
   const { env } = run
   ok(call(env, 'review-timeline.mjs', ['--summary', '--out', timing(env, 'timeline.md')]), 'summary')
   ok(call(env, 'review-timeline.mjs', ['--check', '--before-end']), 'check --before-end')
   const template = timing(env, 'template.md')
   writeFileSync(template, [
-    '# `feat/x` 빠른 코드 리뷰 리포트', '', '## 판정', '', '높은 영향 지적 1건.', '',
-    '## 실행 계획', '', '{{plan}}', '', '{{findings}}', '', '## 실행 타임라인', '', '{{timeline}}', '',
+    '# `feat/x` 빠른 코드 리뷰 리포트', '', '## 리뷰 기준', '', '> **기준**: `main`', '', '## 판정', '', '{{verdict}}', '',
+    '## 실행 계획', '', '{{plan}}', '', '{{findings}}', '', '## 요약', '', '{{summary}}', '', '## 도구 실행 결과', '', '{{tools}}', '',
+    '## 실행 타임라인', '', '{{timeline}}', '', '## 미해결 / 후속 확인', '', '{{followups}}', '',
   ].join('\n'), 'utf8')
   const assembled = JSON.parse(ok(call(env, 'assemble-report.mjs', ['--template', template]), 'assemble').stdout)
   const report = readFileSync(assembled.path, 'utf8')
   assert.match(report, /\*\*검토 상태: 완료\*\*/)
   assert.match(report, /^## 상세 지적$/m)
   assert.match(report, /^## 특수 패스$/m)
+  // fast의 네 섹션도 조립이 쓴다 — 패스 표의 첫 행은 `fast` 리뷰어, 도구는 fast 기본값
+  assert.match(report, /## 판정\n\n높은 영향 지적 1건 — 머지 전에 고치거나 확인한다\.\n- 🔴 `CR-1` 선택 prop을 확인 없이 읽어 화면이 깨진다 — 교차검증 `꺼짐`\n/)
+  assert.match(report, /\| `fast` 리뷰어 \| 적용 1개 · 수집 1 · `FAILED` 0 · 결과 없음 0 \| 1 \|/)
+  assert.match(report, /## 도구 실행 결과\n\n실행하지 않음 — fast 기본값\(lint · typecheck · test를 돌리지 않는다\)\.\n/)
+  assert.equal(assembled.verdict, 'blocking')
   ok(call(env, 'review-timeline.mjs', ['--phase', 'render.wrote', '--set', `path=${assembled.path}`, '--set', `lines=${assembled.lines}`]), 'render.wrote')
-  ok(call(env, 'review-timeline.mjs', ['--phase', 'run.end', '--set', 'verdict=blocking']), 'run.end')
+  ok(call(env, 'review-timeline.mjs', ['--phase', 'run.end', '--set', `verdict=${assembled.verdict}`]), 'run.end')
   const check = call(env, 'review-timeline.mjs', ['--check'])
   assert.equal(check.status, 0, check.stdout + check.stderr)
   assert.doesNotMatch(check.stdout, /applied/)

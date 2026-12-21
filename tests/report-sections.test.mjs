@@ -1,0 +1,142 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+
+import { lintOrchestratorText } from '../scripts/lib/report-parts.mjs'
+import { reportSections } from '../scripts/lib/report-sections.mjs'
+
+// 리포트의 판정 · 요약 · 도구 실행 결과 · 미해결은 조립이 기록에서 쓴다. 2.31.7까지 오케스트레이터가 이 네 섹션을 다시
+// 썼고, 2026-12-21 두 실행(sidiz · modified-at)은 같은 사실을 서로 다른 말로 적었다. 아래 데이터는 그 두 실행의 기록을
+// 줄인 것이다 — 같은 기록이면 같은 문장이 나오고, 그 문장에 조립이 거부하는 말이 없어야 한다.
+
+const RUN = 'code-review-full-x-2026-12-21'
+const entry = (label, title, extra = {}) => ({
+  candidateId: `${label.split(' ')[0]}#1`, label, ruleId: label.split(' ')[0], title, impact: 'low', confidence: 'high', severity: '🟡',
+  crossLabel: '대상 아님', disposition: null, anchor: '`src/a.ts:1`', locationCheck: 'ok', group: 'module', ...extra,
+})
+const high = (label, title) => entry(label, title, { impact: 'high', severity: '🔴', crossLabel: '유지', disposition: 'confirmed' })
+const facts = extra => ({
+  runId: 'r-1', workflow: 'full', blockingLine: '0건', entries: [], passStates: [], moved: [], removals: { high: [], lowCount: 0 },
+  synthesis: { state: 'ok', clusters: [], dropped: [] }, ...extra,
+})
+const snapshot = extra => ({
+  run: { runId: 'r-1', name: RUN, workflow: 'full' }, status: 'complete', drift: [], dispatch: { halted: null }, reuse: null, openQuestions: [],
+  target: { base: 'origin/main', mergeBase: '1d8fdff5c46539c49f97fc27ae439bfcc9fb1bcc', baseAhead: 0, baseOverlapCount: 0, outside: { files: 0 } },
+  scope: { modules: [{ name: '04-state', kind: 'module', state: 'ok' }], counts: { applied: 1, ok: 1, failed: 0, missing: 0, skipped: 0, unknown: 0 } },
+  ...extra,
+})
+const sections = ({ f = facts(), s = snapshot(), tools = null, events = [] } = {}) => reportSections({ facts: f, snapshot: s, tools, events, run: RUN })
+const allLines = out => [out.verdict, out.summary, out.tools, out.followups].join('\n').split('\n')
+
+test('sidiz 실행의 기록 — 높은 영향 3건, 그중 둘을 담은 묶음, 지침 파일이 막은 baseline, 부분 완료 검색', () => {
+  const entries = [
+    high('04-3', '프로필 전환 중 이전 프로필 이름으로 새 아이템 상태를 저장할 수 있습니다'),
+    high('17-2', '프로필 전환 응답 순서에 따라 다른 프로필의 아이템 순서가 적용됩니다'),
+    { ...high('EX-1', '저장 실패를 성공처럼 처리해 순서 변경 UI가 조용히 되돌아갑니다'), group: 'exception' },
+    entry('01-4', '아이템 순서 변경 행동이 pages 레이어에 구현되어 있습니다'),
+  ]
+  const f = facts({
+    entries, blockingLine: '3건 — 교차검증 `유지` 3건',
+    synthesis: { state: 'ok', clusters: [{ title: '프로필 전환 중 서로 다른 프로필의 비동기 결과가 결합됨', labels: ['04-3', '17-2'] }, { title: '책임 경계 없음', labels: ['01-4', '05-2'] }], dropped: [] },
+  })
+  const s = snapshot({
+    drift: [{ field: 'head', recorded: '9d53c3262e85aaaa', current: 'dd581188ee2abbbb' }],
+    reuse: { state: 'done', status: 'partial', givenTo05: true, targets: { complete: 5, partial: 7 }, partialBy: { candidates: 4, hits: 0, quote: 3, quoteOnly: 2 } },
+  })
+  const tools = { done: [
+    { name: 'lint', callId: 'a1', command: 'npm run lint', packageRoot: 'apps/frontend', exit: 0, durationSec: 172.9, summary: null },
+    { name: 'test', callId: 'f616f172', command: 'npm run test', packageRoot: 'apps/frontend', exit: 1, durationSec: 972.3, log: 'C:/d/.timing/x.tool.test.f616f172.log',
+      summary: { kind: 'vitest', files: { total: 606, failed: 0 }, tests: { total: 5898, failed: 0 }, errors: 8 },
+      failures: { parsed: true, inChange: [], outsideChange: ['src/CorrectionSettings.test.tsx', 'src/header-update.test.tsx'], untracked: [], unlocated: [],
+        unhandledFiles: [{ path: 'src/CorrectionSettings.test.tsx', errors: 3 }, { path: 'src/header-update.test.tsx', errors: 5 }] } },
+  ] }
+  const events = [{ phase: 'tool.uncompared', name: 'test', callId: 'f616f172', reasonCode: 'instructions', source: 'C:/Users/u/.claude/CLAUDE.md', reason: '새 worktree를 만들지 말라는 지침' }]
+  const out = sections({ f, s, tools, events })
+
+  assert.equal(out.verdictCode, 'blocking')
+  assert.match(out.verdict, /^높은 영향 지적 3건 — 머지 전에 고치거나 확인한다\.\n- 🔴 `04-3` [^\n]* — 교차검증 `유지`\n/)
+  // 높은 영향 지적 둘을 담은 묶음만 판정에 적는다 — 영향 낮은 지적끼리의 묶음은 요약에만 있다
+  assert.match(out.verdict, /`04-3` · `17-2`는 공통 원인 묶음 「프로필 전환 중 서로 다른 프로필의 비동기 결과가 결합됨」에 함께 들었다/)
+  assert.doesNotMatch(out.verdict, /책임 경계 없음/)
+  assert.match(out.verdict, /검토 도중 대상이 바뀌었다 — head `9d53c3262e85` → `dd581188ee2a`/)
+  // 도구 결과: 처리되지 않은 오류가 난 파일과 건수, 지침 파일의 경로 그대로
+  assert.match(out.tools, /\| `test` \| `npm run test` \| `apps\/frontend` \| 리뷰 대상 \| 1 \| 972\.3초 \| 실패 — 테스트 파일 606개 · 테스트 5,898개 중 실패한 테스트 0건 · 실패한 테스트 파일 0개 · 처리되지 않은 오류 8건 \|/)
+  assert.match(out.tools, /`src\/CorrectionSettings\.test\.tsx`\(처리되지 않은 오류 3건\), `src\/header-update\.test\.tsx`\(처리되지 않은 오류 5건\)/)
+  assert.match(out.tools, /baseline 미측정 — 지침 파일이 비교할 트리를 만드는 일을 막았다 \(지침 파일 `C:\/Users\/u\/\.claude\/CLAUDE\.md`\)/)
+  assert.doesNotMatch(out.tools, /저장소 지침/)
+  // 미해결: 검색의 영향은 05의 중복 구현 판단, 다시 잴 트리 · 폴더 · 명령
+  assert.match(out.followups, /기존 구현 검색이 부분 완료다 — 대상 12개 중 7개가 상한에 닿았다\(후보 상한 4개 · 원문 길이 상한 3개 — 한 대상이 여러 상한에 닿을 수 있다\)\. 검색 결과는 `05` 리뷰어만 받는다 — `05`의 중복 구현 판단이 영향을 받는다/)
+  assert.match(out.followups, /`test` 실패를 baseline과 비교하지 않았다 — merge-base `1d8fdff5c465`를 꺼낸 트리의 같은 폴더\(`apps\/frontend`\)에서 같은 명령\(`npm run test`\)을 돌려/)
+  assert.match(out.followups, /검토 도중 대상이 바뀌었다 — 바뀐 뒤의 코드로 다시 리뷰한다/)
+  assert.deepEqual(lintOrchestratorText(allLines(out)), [])
+})
+
+test('modified-at 실행의 기록 — 높은 영향 0건, 반박된 지적은 교차검증 표기로만, base 앞섬 · 검토 안 한 파일', () => {
+  const entries = [
+    entry('01-4', '컨베이어 저장 후처리가 app provider에 들어갔습니다', { crossLabel: '유지', disposition: 'confirmed' }),
+    entry('13-3', '아이템 목록 갱신 패턴이 세 가지로 갈라져 있습니다', { crossLabel: '반박됨 — 관찰 중', disposition: 'rejected' }),
+  ]
+  const s = snapshot({ target: { base: 'origin/main', mergeBase: 'b'.repeat(40), baseAhead: 5, baseOverlapCount: 5, outside: { files: 11 } } })
+  const tools = { done: [{ name: 'test', callId: 't1', command: 'npx vitest run --changed origin/main', packageRoot: 'apps/frontend', exit: 0, durationSec: 873.4,
+    summary: { kind: 'vitest', files: { total: 606 }, tests: { total: 5898, skipped: 3 } } }] }
+  const out = sections({ f: facts({ entries }), s, tools })
+
+  assert.equal(out.verdictCode, 'no-high-impact')
+  assert.match(out.verdict, /^확인한 범위에서 영향이 높은 지적은 없다\.\n검토하지 않은 변경 파일 11개는 이 판정에 들지 않는다/)
+  // 요약 목록은 지적 블록의 표기만 옮긴다 — 내부 단계 이름이나 출처 문장을 붙이지 않는다
+  assert.match(out.summary, /- 🟡 `13-3` 아이템 목록 갱신 패턴이 세 가지로 갈라져 있습니다 — `src\/a\.ts:1` · 교차검증 `반박됨 — 관찰 중`\n/)
+  assert.match(out.summary, /\*\*높은 영향의 차단 후보\*\* — 0건\./)
+  assert.match(out.tools, /통과 — 테스트 파일 606개 · 테스트 5,898개\(건너뜀 3\)/)
+  assert.match(out.followups, /base `origin\/main`이 merge-base 뒤로 5커밋 앞서 있고 이 브랜치와 같은 파일 5개를 바꿨다 — base를 따라잡은\(rebase\) 뒤/)
+  assert.match(out.followups, /검토하지 않은 변경 파일 11개/)
+  assert.deepEqual(lintOrchestratorText(allLines(out)), [])
+  assert.doesNotMatch(allLines(out).join('\n'), /rollout-shadow|중복 검색|반박 후 정책상 유지/)
+})
+
+test('검토 상태가 완료가 아니면 판정 첫 줄이 FAILED orchestration이고, 모으지 못한 모듈을 미해결에 옮긴다', () => {
+  const s = snapshot({ status: 'partial', scope: {
+    modules: [{ name: '04-state', kind: 'module', state: 'ok' }, { name: '06-jsx', kind: 'module', state: 'failed' }, { name: '07-naming', kind: 'module', state: 'missing' }],
+    counts: { applied: 3, ok: 1, failed: 1, missing: 1, skipped: 0, unknown: 0 } } })
+  const out = sections({ s, f: facts({ entries: [high('04-3', '상태가 반영되지 않는다')] }) })
+  assert.equal(out.verdictCode, 'partial')
+  assert.match(out.verdict, /^`FAILED orchestration` — 검토 상태 부분 완료: 적용 3개 중 수집 1 · `FAILED` 1 · 결과 없음 1\./)
+  assert.match(out.followups, /결과를 모으지 못한 모듈 2개\(`06-jsx`, `07-naming`\) — `review-tasks\.mjs resume`/)
+})
+
+test('fast — 패스 표의 첫 행은 `fast` 리뷰어, 도구는 fast 기본값, 지적이 없으면 「지적 없음.」과 미해결 「없음」', () => {
+  const s = snapshot({ run: { runId: 'r-1', name: RUN, workflow: 'fast' }, scope: { modules: [{ name: 'fast', kind: 'digest', state: 'ok' }], counts: { applied: 1, ok: 1, failed: 0, missing: 0, skipped: 0, unknown: 0 } } })
+  const out = sections({ s, f: facts({ workflow: 'fast', synthesis: { state: 'not-applicable', clusters: [], dropped: [] } }) })
+  assert.match(out.summary, /^지적 없음\.\n/)
+  assert.match(out.summary, /\| `fast` 리뷰어 \| 적용 1개 · 수집 1 · `FAILED` 0 · 결과 없음 0 \| 0 \| 압축 규칙\(`fast\.md`\) · 공통 규칙 · 정확성 기준을 한 패스에서 봤다 \|/)
+  assert.equal(out.tools, '실행하지 않음 — fast 기본값(lint · typecheck · test를 돌리지 않는다).')
+  assert.equal(out.followups, '없음')
+})
+
+test('묶음에 높은 영향 지적이 하나뿐이면 판정에 묶음을 적지 않는다 — 공통 원인 수로 세지 않는다', () => {
+  const f = facts({ entries: [high('04-3', '상태'), entry('07-1', '이름')], synthesis: { state: 'ok', clusters: [{ title: '이름과 상태', labels: ['04-3', '07-1'] }], dropped: [] } })
+  assert.doesNotMatch(sections({ f }).verdict, /공통 원인/)
+})
+
+test('미해결은 범위 미확정 · 지운 지적 · 종합 실패 · 검색 실패 · 재확인 필요를 모두 옮긴다', () => {
+  const f = facts({
+    moved: [{ label: '12-2', title: '포커스가 사라진다', reason: '부모 컴포넌트를 봐야 한다', anchor: '`src/b.tsx:4`' }],
+    removals: { high: [{ ruleId: '04-1', path: 'src/c.ts', rebuttalKind: 'guarded' }], lowCount: 2 },
+    synthesis: { state: 'missing', clusters: [], dropped: [] },
+  })
+  const s = snapshot({
+    reuse: { state: 'done', status: 'failed', targets: {} },
+    comparison: { counts: { persisting: 1, resolved: 0, recheck: 2 }, current: { new: 0, linked: 1, recheck: 1 } },
+    openQuestions: [{ source: '17-async', title: '재시도 정책', reason: '서버 계약을 봐야 한다', location: { kind: 'verified', path: 'src/d.ts', line: 9 } }],
+  })
+  const out = sections({ f, s })
+  for (const pattern of [
+    /`17-async` · `src\/d\.ts:9` · 재시도 정책 — 추가 확인 이유: 서버 계약을 봐야 한다/,
+    /`12-2` 포커스가 사라진다 · `src\/b\.tsx:4` — 교차검증 `범위 미확정`: 검증자가 더 봐야 할 것으로 남겼다\(부모 컴포넌트를 봐야 한다\)/,
+    /반박돼 상세 지적에서 지운 높은 영향 지적: `04-1` \(`src\/c\.ts`\)/,
+    /반박돼 상세 지적에서 지운 영향 낮음 지적 2건/,
+    /공통 원인 묶음을 만들지 못했다 — 종합 결과\(`synthesis\.json`\)가 없다/,
+    /기존 구현 검색이 실패했다 — 검색 결과는 `05` 리뷰어만 받는다/,
+    /이전 리뷰의 지적 2개가 재확인 필요다 — 해결로 세지 않는다/,
+    /이번 지적 1개는 이전 리뷰의 지적과 같은 결함인지 확인하지 못했다/,
+  ]) assert.match(out.followups, pattern)
+  assert.deepEqual(lintOrchestratorText(allLines(out)), [])
+})

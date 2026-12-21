@@ -278,11 +278,23 @@ test('조각 검사 — 없거나, 다른 실행의 것이거나, 이 구간의 
   assert.ok(Object.values(none).every(one => one.ok === false && /없다/.test(one.problem)))
 
   const mark = '실행 ID `r-1`'
+  const findingsText = `지적\n출처: ${mark}\n`
   writeFileSync(part('plan'), `블록\n출처: .timing/${run}.snapshot.json · ${mark}\n`, 'utf8')
-  writeFileSync(part('findings'), `지적\n출처: ${mark}\n`, 'utf8')
+  writeFileSync(part('findings'), findingsText, 'utf8')
   writeFileSync(part('synthesis'), `묶음\n출처: ${mark}\n`, 'utf8')
   writeFileSync(part('timeline'), `표\n> 출처: \`${sidecar}\` · 이벤트 ${events.length}개 · 마지막 \`render.start\`\n`, 'utf8')
+  // 판정 · 요약의 재료가 같은 조각에 딸려 있다 — 렌더 결과 · 스냅숏 JSON이 없으면 조각이 맞아도 맞지 않은 것이다
+  assert.match(inspect().findings.problem, /render\.json이 없다/)
+  assert.match(inspect().plan.problem, /snapshot\.json이 없다/)
+  const renderJson = join(dir, '.timing', `${run}.render.json`)
+  const renderFacts = text => JSON.stringify({ runId: 'r-1', findingsSha256: createHash('sha256').update(text).digest('hex'), entries: [] })
+  writeFileSync(renderJson, renderFacts(findingsText), 'utf8')
+  writeFileSync(join(dir, '.timing', `${run}.snapshot.json`), JSON.stringify({ run: { runId: 'r-1' }, status: 'complete', scope: { modules: [] } }), 'utf8')
   assert.ok(Object.values(inspect()).every(one => one.ok === true), JSON.stringify(inspect()))
+  // 상세 지적만 다시 썼다 — 렌더 결과는 앞 렌더의 것이다
+  writeFileSync(renderJson, renderFacts('앞 렌더의 지적\n'), 'utf8')
+  assert.match(inspect().findings.problem, /다른 렌더의 결과다/)
+  writeFileSync(renderJson, renderFacts(findingsText), 'utf8')
 
   // 앞 구간(부분 보고)의 조각 — 실행 ID는 같지만 이 구간의 render.start보다 먼저 썼다
   const before = new Date(renderAt.getTime() - 30_000)

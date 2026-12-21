@@ -1,0 +1,299 @@
+// 리포트의 판정 · 요약 · 도구 실행 결과 · 미해결 / 후속 확인 — 조립(`assemble-report.mjs`)이 기록에서 쓴다.
+//
+// 왜 스크립트가 쓰는가: 2.31.7까지 이 네 칸은 오케스트레이터가 틀을 보고 채웠다. 2026-12-21 두 실행은 같은 플러그인으로
+// 돌았는데 칸마다 다른 말이 들어갔다 — "반박 후 정책상 유지"(렌더러 집계 줄의 옛 표기)와 "rollout-shadow 정책상
+// 관찰용"(내부 단계 이름), "중복 검색이 미완료"(스냅숏은 "기존 구현 검색"), 지침 출처를 "저장소 지침"으로 잘못 적은
+// 미해결, 공통 원인 묶음의 수를 그대로 받은 판정. 고칠 때마다 다음 실행에서 다른 칸이 틀렸다 — 같은 사실을 사람이
+// 다시 쓰는 자리가 남아 있는 한 그렇다. 그래서 네 칸을 기록(렌더 결과 · 스냅숏 · 도구 결과 · 타임라인)에서 바로 쓴다.
+//
+// 입력은 모두 이 실행의 파일이다. 조립이 실행 ID와 상세 지적의 해시로 같은 실행 · 같은 렌더인지 먼저 본다.
+
+import { codeSpan, escapeProse } from '../render-findings.mjs'
+
+const short = sha => String(sha ?? '').slice(0, 12)
+// 표 칸 안의 code span — GFM 표는 code span 안의 `|`에서도 칸을 가른다. `\|`로 막는다(표 안에서는 `|`로 보인다)
+const cellCode = text => codeSpan(text).replace(/\|/g, '\\|')
+const number = value => Number(value ?? 0).toLocaleString('en-US')
+
+/** `run.end`의 `verdict` — 판정 첫 줄과 같은 근거로 고른다. */
+export function verdictCode({ facts, snapshot }) {
+  if (snapshot.status !== 'complete') return 'partial'
+  return facts.entries.some(entry => entry.impact === 'high') ? 'blocking' : 'no-high-impact'
+}
+
+const STATUS_WORD = { complete: '완료', partial: '부분 완료', failed: '실패' }
+
+/** 지적 하나의 상태 — 확신과 교차검증 표기. 리포트의 지적 블록과 같은 말을 쓴다. */
+const entryState = (entry, { explain }) => [
+  ...(entry.confidence === 'low' ? [explain ? '확신 낮음 — 확인하지 못한 경로가 남았다' : '확신 낮음'] : []),
+  ...(entry.crossLabel ? [`교차검증 ${codeSpan(entry.crossLabel)}`] : []),
+  // 판정에서만 풀어 쓴다 — 요약 목록은 지적 블록의 표기만 옮긴다
+  ...(explain && entry.disposition === 'rejected' ? ['검증자가 반박했다(확인된 결함 아님) — 남은 등급은 원 지적의 등급이다'] : []),
+].join(' · ')
+
+const entryLine = (entry, { withAnchor }) => {
+  const state = entryState(entry, { explain: !withAnchor })
+  const where = withAnchor ? (entry.anchor ?? '위치 미확인') : null
+  return `- ${entry.severity} ${codeSpan(entry.label)} ${escapeProse(entry.title)}${[where, state].filter(Boolean).length ? ` — ${[where, state].filter(Boolean).join(' · ')}` : ''}`
+}
+
+/**
+ * 판정. 틀(`report-template.md`)의 「판정 쓰는 법」을 코드로 옮긴 것이다.
+ *
+ * 공통 원인 묶음은 렌더러가 정의(서로 다른 모듈의 지적 둘 이상)로 거른 것만 쓰고, 높은 영향 지적을 둘 이상 담은 묶음만
+ * 판정에 적는다. 2026-12-21 sidiz 판정은 "이 중 3건은 공통 원인 2개에서 나왔다"고 적었는데, 그 두 묶음 중 하나는 지적
+ * 1건짜리였다.
+ */
+export function verdictSection({ facts, snapshot }) {
+  const lines = []
+  if (snapshot.status !== 'complete') {
+    const counts = snapshot.scope?.counts ?? {}
+    lines.push(`\`FAILED orchestration\` — 검토 상태 ${STATUS_WORD[snapshot.status] ?? snapshot.status}: 적용 ${counts.applied ?? 0}개 중 수집 ${counts.ok ?? 0} · \`FAILED\` ${counts.failed ?? 0} · 결과 없음 ${counts.missing ?? 0}. 아래 지적은 모은 결과만 담았다 — 완료된 리뷰가 아니다.`)
+  }
+  const high = facts.entries.filter(entry => entry.impact === 'high')
+  if (high.length) {
+    lines.push(`높은 영향 지적 ${high.length}건 — 머지 전에 고치거나 확인한다.`)
+    lines.push(...high.map(entry => entryLine(entry, { withAnchor: false })))
+    const highLabels = new Set(high.map(entry => entry.label))
+    for (const cluster of facts.synthesis?.clusters ?? []) {
+      const inCluster = cluster.labels.filter(label => highLabels.has(label))
+      if (inCluster.length >= 2) {
+        lines.push(`${inCluster.map(codeSpan).join(' · ')}는 공통 원인 묶음 「${escapeProse(cluster.title)}」에 함께 들었다 — 원인이 하나일 수 있다(\`요약\`의 공통 원인 묶음).`)
+      }
+    }
+  } else {
+    lines.push('확인한 범위에서 영향이 높은 지적은 없다.')
+  }
+  if (snapshot.drift?.length) {
+    lines.push(`검토 도중 대상이 바뀌었다 — ${snapshot.drift.map(entry => `${entry.field} ${codeSpan(short(entry.recorded))} → ${codeSpan(short(entry.current))}`).join(' · ')}. 이 판정은 한 시점의 코드에 대한 것이 아니다.`)
+  }
+  if (snapshot.target?.outside?.files) {
+    lines.push(`검토하지 않은 변경 파일 ${snapshot.target.outside.files}개는 이 판정에 들지 않는다 — \`실행 계획\`의 「검토 안 함」.`)
+  }
+  return lines.join('\n')
+}
+
+const PASS_STATE = { ran: '실행', skipped: '`SKIPPED`', 'not-collected': '결과 없음' }
+
+/**
+ * 요약 — 지적 목록, 차단 후보 집계, 패스 표.
+ *
+ * 패스 표의 첫 행은 주 리뷰 패스다(full은 번호 모듈, fast는 압축 규칙 리뷰어). 수는 스냅숏(`scope.modules`)에서,
+ * 특수 패스 행은 렌더러가 그 패스 자리에 그린 상태(`passStates`)에서 옮긴다.
+ */
+export function summarySection({ facts, snapshot }) {
+  const order = { '🔴': 0, '🟡': 1, '🔵': 2 }
+  const entries = [...facts.entries].sort((a, b) => (order[a.severity] ?? 3) - (order[b.severity] ?? 3))
+  const lines = entries.length ? entries.map(entry => entryLine(entry, { withAnchor: true })) : ['지적 없음.']
+  if (facts.blockingLine) lines.push('', `**높은 영향의 차단 후보** — ${facts.blockingLine}.`)
+
+  const modules = snapshot.scope?.modules ?? []
+  const primary = modules.filter(module => module.kind === 'module' || module.kind === 'digest')
+  const count = state => primary.filter(module => module.state === state).length
+  const notRun = primary.filter(module => module.state === 'skipped' || module.state === 'unknown')
+  const applied = primary.length - notRun.length
+  const fast = primary.some(module => module.kind === 'digest')
+  const primaryCount = fast ? facts.entries.length : facts.entries.filter(entry => entry.group === 'module').length
+  const primaryState = `적용 ${applied}개 · 수집 ${count('ok')} · \`FAILED\` ${count('failed')} · 결과 없음 ${count('missing')}`
+  const primaryReason = notRun.length
+    ? notRun.map(module => `${module.state === 'skipped' ? '`SKIPPED`' : '`UNKNOWN`'} ${codeSpan(module.name)} — ${module.reason ? escapeProse(module.reason) : '사유가 기록되지 않았다'}`).join(' · ')
+    : fast ? '압축 규칙(`fast.md`) · 공통 규칙 · 정확성 기준을 한 패스에서 봤다' : ''
+  const rows = [
+    `| ${fast ? '`fast` 리뷰어' : '번호 모듈'} | ${primaryState} | ${primaryCount} | ${primaryReason} |`,
+    ...(facts.passStates ?? []).map(pass => `| ${escapeProse(pass.title)} | ${PASS_STATE[pass.state] ?? pass.state} | ${pass.state === 'ran' ? pass.count : '—'} | ${pass.state === 'skipped' ? pass.reason : pass.state === 'not-collected' ? '수집된 결과 파일이 없다 — 지적 0건과 다르다' : pass.count ? '' : '지적 없음'} |`),
+  ]
+  lines.push('', '| 패스 | 상태 | 지적 수 | 사유 |', '|---|---|---:|---|', ...rows)
+  return lines.join('\n')
+}
+
+const SKIP_REASON = {
+  'user-request': '사용자가 돌리지 말라고 했다',
+  'no-script': '패키지에 그 스크립트가 없다',
+  'deps-missing': '의존성이 설치되지 않았다',
+  'no-package-root': '도구를 돌릴 패키지 폴더를 정하지 못했다',
+}
+export const UNCOMPARED_REASON = {
+  'untracked-only': '실패한 자리가 모두 저장소가 추적하지 않는 파일이다',
+  'prep-stage': '도구가 본체에 닿기 전 준비 단계에서 멈췄다',
+  'rerun-passed': '시간 초과로 실패한 파일만 다시 돌려 통과했다',
+  'no-comparison-tree': '비교할 트리를 만들지 못했다',
+  'user-request': '사용자가 비교하지 말라고 했다',
+  instructions: '지침 파일이 비교할 트리를 만드는 일을 막았다',
+}
+
+/** 도구 출력의 건수(`review-tool.mjs`의 `summary`)를 한 칸의 문장으로. */
+function resultText(call) {
+  if (call.spawnError) return `띄우지 못했다 — ${escapeProse(call.spawnError)}`
+  if (call.timedOut) return '시간 초과로 멈췄다'
+  const summary = call.summary
+  const passed = call.exit === 0
+  const unhandled = summary?.errors ? ` · 처리되지 않은 오류 ${number(summary.errors)}건` : ''
+  if (summary?.kind === 'vitest' || summary?.kind === 'jest') {
+    const files = summary.files?.total !== undefined ? `테스트 파일 ${number(summary.files.total)}개` : null
+    const tests = summary.tests?.total !== undefined ? `테스트 ${number(summary.tests.total)}개` : null
+    const scope = [files, tests].filter(Boolean).join(' · ')
+    if (passed) return `통과 — ${scope}${summary.tests?.skipped ? `(건너뜀 ${number(summary.tests.skipped)})` : ''}${unhandled}`
+    return `실패 — ${scope} 중 실패한 테스트 ${number(summary.tests?.failed ?? 0)}건 · 실패한 테스트 파일 ${number(summary.files?.failed ?? 0)}개${unhandled}`
+  }
+  if (summary?.kind === 'eslint') return `${passed ? '통과' : '실패'} — 문제 ${number(summary.problems)}건(오류 ${number(summary.errors)} · 경고 ${number(summary.warnings)})`
+  if (summary?.kind === 'tsc') return `${passed ? '통과' : '실패'} — 타입 오류 ${number(summary.errors)}건`
+  return passed ? '통과' : '실패 — 출력에서 건수를 읽지 못했다'
+}
+
+const pathList = paths => paths.map(codeSpan).join(', ')
+
+/** 실패한 호출 하나의 실패 자리 — `failures`(`lib/tool-failures.mjs`)의 무리를 그대로. */
+function failurePlaces(call) {
+  const failures = call.failures
+  if (!failures) return '실패 자리를 가르지 않았다(실패 위치를 읽지 않는 도구다) — 로그를 본다'
+  if (!failures.parsed) return '실패한 파일을 출력에서 가려내지 못했다 — 로그를 직접 본다'
+  const errorsOf = new Map((failures.unhandledFiles ?? []).map(one => [one.path, one.errors]))
+  const withErrors = paths => paths.map(path => `${codeSpan(path)}${errorsOf.has(path) ? `(처리되지 않은 오류 ${errorsOf.get(path)}건)` : ''}`).join(', ')
+  const groups = [
+    failures.inChange?.length ? `이 변경이 바꾼 파일: ${withErrors(failures.inChange)}` : null,
+    failures.outsideChange?.length ? `이 변경이 바꾸지 않은 파일(바꾼 코드를 쓰는 파일일 수 있다): ${withErrors(failures.outsideChange)}` : null,
+    failures.untracked?.length ? `저장소가 추적하지 않는 파일: ${withErrors(failures.untracked)}` : null,
+    failures.unlocated?.length ? `경로를 파일 하나로 정하지 못함: ${pathList(failures.unlocated)}` : null,
+    failures.timedOutFiles?.length ? `시간 초과: ${pathList(failures.timedOutFiles)}` : null,
+  ].filter(Boolean)
+  return groups.length ? groups.join(' · ') : '실패한 파일이 출력에 없다 — 로그를 본다'
+}
+
+const toolCalls = tools => (Array.isArray(tools?.done) ? tools.done : []).filter(call => call?.name !== 'reuse-search')
+
+/**
+ * 도구 실행 결과. 도구 결과(`review-tool.mjs --wait`가 쓴 tools.json)와 기록의 `tool.skipped` · `tool.uncompared`만 쓴다.
+ * 비교하지 않은 이유의 출처(지침 파일 경로)도 기록에 남은 값 그대로다 — 2026-12-21 sidiz 리포트는 전역 지침을 "저장소
+ * 지침"이라고 적었다.
+ */
+export function toolsSection({ tools, events, run, workflow }) {
+  const calls = toolCalls(tools)
+  const skipped = events.filter(event => event?.phase === 'tool.skipped')
+  const uncompared = events.filter(event => event?.phase === 'tool.uncompared')
+  if (!calls.length && !skipped.length) {
+    return workflow === 'fast'
+      ? '실행하지 않음 — fast 기본값(lint · typecheck · test를 돌리지 않는다).'
+      : '실행하지 않음 — 기록에 도구 실행도, 건너뛴 이유(`tool.skipped`)도 없다.'
+  }
+  const lines = []
+  if (calls.length) {
+    lines.push('| 도구 | 명령 | 폴더 | 트리 | 종료 코드 | 시간 | 결과 |', '|---|---|---|---|---:|---:|---|')
+    for (const call of calls) {
+      const tree = call.compares ? `비교 — ${codeSpan(call.tree)}` : '리뷰 대상'
+      lines.push(`| ${cellCode(call.name)} | ${cellCode(call.command)} | ${cellCode(call.packageRoot ?? '.')} | ${tree} | ${call.exit ?? '—'} | ${call.durationSec ?? '—'}초 | ${resultText(call)} |`)
+    }
+  }
+  for (const call of calls.filter(one => !one.compares && (one.exit !== 0 || one.timedOut || one.spawnError))) {
+    const head = `${codeSpan(call.name)} 실패(호출 ${codeSpan(call.callId)})`
+    lines.push('', `- ${head}의 자리 — ${failurePlaces(call)}. 로그: ${codeSpan(`.timing/${String(call.log ?? '').split(/[\\/]/).pop()}`)}`)
+    for (const comparison of calls.filter(one => one.compares === call.callId)) {
+      lines.push(`  - baseline 비교: ${codeSpan(comparison.tree)} 트리에서 종료 코드 ${comparison.exit} — ${resultText(comparison)}`)
+    }
+    for (const reason of uncompared.filter(event => event.callId === call.callId)) {
+      const source = reason.source ? ` (지침 파일 ${codeSpan(reason.source)})` : ''
+      lines.push(`  - baseline 미측정 — ${UNCOMPARED_REASON[reason.reasonCode] ?? codeSpan(reason.reasonCode)}${source}: ${escapeProse(reason.reason ?? '')}`)
+    }
+  }
+  if (skipped.length) {
+    lines.push('', ...skipped.map(event => `- ${codeSpan(event.name)}: 실행하지 않음 — ${SKIP_REASON[event.reasonCode] ?? codeSpan(event.reasonCode)}${event.reason ? `: ${escapeProse(event.reason)}` : ''}`))
+  }
+  lines.push('', `출처: \`review-tool.mjs --wait\`가 쓴 ${codeSpan(`.timing/${run}.tools.json`)}과 기록의 \`tool.skipped\` · \`tool.uncompared\`.`)
+  return lines.join('\n')
+}
+
+const REUSE_LIMIT = { candidates: '후보 상한', hits: 'hit 상한', quote: '원문 길이 상한' }
+
+/**
+ * 기존 구현 검색이 다 끝나지 않았을 때의 후속 확인. 검색 결과는 `05` 리뷰어만 받는다 — 그래서 결과가 모자라면 영향을
+ * 받는 것은 `05`의 중복 구현 판단이다. 2026-12-21 두 리포트는 이를 "중복 검색 미완료", "중복 구현 판단은 해당 대상의
+ * 검색을 끝내고 다시 확인한다"처럼 서로 다르게 적었다.
+ */
+function reuseFollowup(reuse) {
+  if (!reuse) return null
+  const consequence = '검색 결과는 `05` 리뷰어만 받는다 — `05`의 중복 구현 판단이 영향을 받는다'
+  if (reuse.state === 'done' && reuse.status === 'failed') return `기존 구현 검색이 실패했다 — ${consequence}: 검색 근거 없이 리뷰했다. 검색이 남긴 사유를 고친 뒤 다시 리뷰한다.`
+  if (reuse.state !== 'done') return `기존 구현 검색이 ${reuse.started ? '끝나지 않았다' : '돌지 않았다'} — ${consequence}: 검색 근거 없이 리뷰했다.`
+  if (reuse.givenTo05 === false) return `기존 구현 검색은 끝났지만 \`05\`가 그 결과보다 먼저 돌았다 — \`05\`의 중복 구현 판단은 검색 근거 없이 나왔다.`
+  if (reuse.status !== 'partial') return null
+  const by = reuse.partialBy
+  const detail = by ? Object.entries(REUSE_LIMIT).filter(([key]) => by[key]).map(([key, text]) => `${text} ${by[key]}개`).join(' · ') : ''
+  const total = Object.values(reuse.targets ?? {}).reduce((sum, value) => sum + value, 0)
+  // 원문 길이만 잘린 대상은 후보를 다 받았다 — 그 대상까지 "후보를 보지 못했다"고 하면 틀린다
+  const omitted = by && by.quoteOnly === reuse.targets?.partial
+    ? '후보는 다 받았고 일부 원문만 잘렸다'
+    : `상한으로 생략된 후보는 보지 못했다${by?.quoteOnly ? `(원문만 잘린 대상 ${by.quoteOnly}개는 후보를 다 받았다)` : ''}`
+  return `기존 구현 검색이 부분 완료다 — 대상 ${total}개 중 ${reuse.targets?.partial ?? 0}개가 상한에 닿았다${detail ? `(${detail} — 한 대상이 여러 상한에 닿을 수 있다)` : ''}. ${consequence}: ${omitted}. 그 대상들의 기존 구현은 따로 확인한다.`
+}
+
+/**
+ * 미해결 / 후속 확인. 리포트의 다른 자리가 "다시 봐야 한다"고 말한 것을 모두 옮긴다(틀의 「쓰는 법」 5). 이 모두가
+ * 없을 때만 `없음`이다.
+ */
+export function followupsSection({ facts, snapshot, tools, events }) {
+  const items = []
+  const counts = snapshot.scope?.counts ?? {}
+  if (snapshot.status !== 'complete') {
+    const lost = (snapshot.scope?.modules ?? []).filter(module => module.state === 'failed' || module.state === 'missing').map(module => codeSpan(module.name))
+    items.push(`결과를 모으지 못한 모듈 ${counts.failed + counts.missing}개(${lost.join(', ')}) — \`review-tasks.mjs resume\`으로 다시 띄우고 리포트를 다시 조립한다.`)
+  }
+  if (snapshot.dispatch?.halted) items.push('디스패치가 상한에서 멈췄다 — 띄우지 못한 모듈과 검증 작업은 검토하지 않은 범위다. 더 돌리려면 `review-tasks.mjs resume`으로 이어 간다.')
+  for (const question of snapshot.openQuestions ?? []) {
+    const where = question.location && question.location.kind !== 'unverified' && question.location.path
+      ? ` · ${codeSpan(`${question.location.path}${question.location.line ? `:${question.location.line}` : ''}`)}` : ''
+    items.push(`${codeSpan(question.source)}${where} · ${escapeProse(question.title ?? '')} — 추가 확인 이유: ${escapeProse(question.reason ?? '')}`)
+  }
+  for (const moved of facts.moved ?? []) {
+    items.push(`${codeSpan(moved.label)} ${escapeProse(moved.title)}${moved.anchor ? ` · ${moved.anchor}` : ''} — 교차검증 \`범위 미확정\`: 검증자가 더 봐야 할 것으로 남겼다(${moved.reason ? escapeProse(moved.reason) : '사유 없음'}). 상세 지적에서 뺐다.`)
+  }
+  for (const removed of facts.removals?.high ?? []) {
+    items.push(`반박돼 상세 지적에서 지운 높은 영향 지적: ${codeSpan(removed.ruleId)}${removed.path ? ` (${codeSpan(removed.path)})` : ''} — 반박 종류 ${codeSpan(removed.rebuttalKind ?? '미상')}. 지운 판단이 맞는지 확인한다.`)
+  }
+  if (facts.removals?.lowCount) items.push(`반박돼 상세 지적에서 지운 영향 낮음 지적 ${facts.removals.lowCount}건(건별 내역 없음).`)
+  const synthesis = facts.synthesis
+  if (synthesis && synthesis.state !== 'not-applicable' && synthesis.state !== 'ok') {
+    const why = { missing: '종합 결과(`synthesis.json`)가 없다', unreadable: `종합 결과를 ${synthesis.problem ?? '읽지 못했다'}`, 'no-clusters-list': '종합 결과에 `clusters` 목록이 없다' }[synthesis.state]
+    items.push(`공통 원인 묶음을 만들지 못했다 — ${why}. 지적끼리의 관계는 묶지 않았다.`)
+  }
+  const reuse = reuseFollowup(snapshot.reuse)
+  if (reuse) items.push(reuse)
+  // 이전 리뷰와 비교했으면(C-13) 재확인 필요는 해결이 아니다 — 스냅숏이 그린 표의 수를 그대로 옮긴다
+  const comparison = snapshot.comparison
+  if (comparison?.counts?.recheck) items.push(`이전 리뷰의 지적 ${comparison.counts.recheck}개가 재확인 필요다 — 해결로 세지 않는다. 이유는 \`실행 계획\`의 「이전 리뷰와 비교」 표에 있다. 그 지적은 지금 코드에서 다시 확인한다.`)
+  if (comparison?.current?.recheck) items.push(`이번 지적 ${comparison.current.recheck}개는 이전 리뷰의 지적과 같은 결함인지 확인하지 못했다(재확인 필요) — \`실행 계획\`의 「이전 리뷰와 비교」.`)
+  const target = snapshot.target ?? {}
+  if (target.baseAhead > 0 && target.baseOverlapCount > 0) {
+    items.push(`base ${codeSpan(target.base)}이 merge-base 뒤로 ${target.baseAhead}커밋 앞서 있고 이 브랜치와 같은 파일 ${target.baseOverlapCount}개를 바꿨다 — base를 따라잡은(rebase) 뒤 겹친 파일을 다시 리뷰하고 도구를 다시 돌린다.`)
+  }
+  if (snapshot.drift?.length) items.push('검토 도중 대상이 바뀌었다 — 바뀐 뒤의 코드로 다시 리뷰한다.')
+  if (target.outside?.files) {
+    items.push(`검토하지 않은 변경 파일 ${target.outside.files}개(React 규칙이 다루지 않는 언어) — 이 리뷰의 판정에 들지 않았다. 그 변경은 해당 언어의 리뷰로 따로 확인한다.`)
+  }
+  const calls = toolCalls(tools)
+  const uncompared = events.filter(event => event?.phase === 'tool.uncompared')
+  for (const call of calls.filter(one => !one.compares && (one.exit !== 0 || one.timedOut || one.spawnError))) {
+    const reasons = uncompared.filter(event => event.callId === call.callId)
+    const comparisons = calls.filter(one => one.compares === call.callId)
+    if (reasons.length && !comparisons.length) {
+      const prep = reasons.some(event => event.reasonCode === 'prep-stage')
+      items.push(prep
+        ? `${codeSpan(call.name)}가 준비 단계에서 멈췄다 — \`도구 실행 결과\`의 복구 안내대로 고친 뒤 같은 명령(${codeSpan(call.command)}, 폴더 ${codeSpan(call.packageRoot ?? '.')})을 다시 돌린다.`
+        : `${codeSpan(call.name)} 실패를 baseline과 비교하지 않았다 — merge-base ${codeSpan(short(snapshot.target?.mergeBase))}를 꺼낸 트리의 같은 폴더(${codeSpan(call.packageRoot ?? '.')})에서 같은 명령(${codeSpan(call.command)})을 돌려 이 변경이 만든 실패인지 가린다.`)
+    }
+    if (comparisons.some(one => one.tree === 'merged' && one.exit === 0)) {
+      items.push(`${codeSpan(call.name)} 실패가 base에 합친 트리에서는 사라졌다 — rebase 뒤 다시 잰다.`)
+    }
+    if (call.failures && !call.failures.parsed) items.push(`${codeSpan(call.name)}의 실패 자리를 출력에서 가려내지 못했다 — 로그(${codeSpan(`.timing/${String(call.log ?? '').split(/[\\/]/).pop()}`)})를 직접 읽어 확인한다.`)
+  }
+  return items.length ? items.map(item => `- ${item}`).join('\n') : '없음'
+}
+
+/** 네 칸과 `run.end`의 `verdict`. */
+export function reportSections({ facts, snapshot, tools, events, run }) {
+  return {
+    verdict: verdictSection({ facts, snapshot }),
+    summary: summarySection({ facts, snapshot }),
+    tools: toolsSection({ tools, events, run, workflow: facts.workflow }),
+    followups: followupsSection({ facts, snapshot, tools, events }),
+    verdictCode: verdictCode({ facts, snapshot }),
+  }
+}

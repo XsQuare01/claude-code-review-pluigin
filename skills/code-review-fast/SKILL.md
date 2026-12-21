@@ -219,21 +219,21 @@ task(
 
 ### Step 5: 리포트 쓰기와 기록 닫기
 
-리포트는 **`$RULES_DIR/report-template.md`의 틀**로 쓴다 — full과 같은 틀이다. 틀 파일의 「판정 쓰는 법」대로 판정을 쓰고, 수는 스크립트가 낸 것을 옮긴다(렌더러의 `높은 영향의 차단 후보`, 스냅숏의 `검토 상태`). 판정에 고정 문장을 쓰지 않는다. 리뷰어 결과(`.timing/$REPORT_BASENAME.fast.json`)의 `openQuestions`는 `미해결 / 후속 확인`에 옮긴다. 리포트 저장은 `workflow-contract.md` C-7을 따른다(`workflow-name`은 `fast`).
+리포트는 **`$RULES_DIR/report-template.md`의 틀**로 쓴다 — full과 같은 틀이다. 오케스트레이터가 쓰는 것은 제목 · `리뷰 기준` · `실행 타임라인`의 검사 결과 줄뿐이다. 판정 · 요약 · 도구 실행 결과 · 미해결(리뷰어 결과의 `openQuestions` 포함)은 조립 스크립트가 렌더 결과 · 스냅숏 JSON · 기록에서 쓴다 — 그 섹션에는 자리표시자 줄만 두고, 다른 글을 두면 조립이 거부한다. 리포트 저장은 `workflow-contract.md` C-7을 따른다(`workflow-name`은 `fast`).
 
 순서대로 한다. 기록 명령의 `--dir`·`--run`은 Step 0과 같은 값이다.
 
 1. `review-timeline.mjs --summary --out "$REPORT_DIR/.timing/$REPORT_BASENAME.timeline.md"` — 표를 파일로 받는다. 셸 출력으로 받아 옮기지 않는다(PowerShell 5.1이 한글을 깨뜨린다)
 2. `review-timeline.mjs --check --before-end` — 종료 코드 1은 리뷰 실패가 아니다. 짚은 빈 곳을 틀의 `실행 타임라인` 섹션에 적는다
-3. 틀을 파일 쓰기 도구로 `$REPORT_DIR/.timing/$REPORT_BASENAME.template.md`에 쓴다. `{{plan}}`·`{{findings}}`·`{{timeline}}` 줄을 하나씩 둔다
-4. 조립한다. 스크립트가 세 조각을 끼워 `$REPORT_DIR/$REPORT_BASENAME.md`를 쓰고 `path`·`lines`를 낸다. 조각이 이 실행의 것이 아니거나 그 뒤로 기록이 늘었으면 쓰지 않는다 — 그 조각을 다시 만든다
+3. 틀을 파일 쓰기 도구로 `$REPORT_DIR/.timing/$REPORT_BASENAME.template.md`에 쓴다. `{{verdict}}`·`{{plan}}`·`{{findings}}`·`{{summary}}`·`{{tools}}`·`{{timeline}}`·`{{followups}}` 줄을 하나씩 두고 `{{synthesis}}` 줄은 지운다(fast는 종합을 하지 않는다)
+4. 조립한다. 스크립트가 세 조각과 네 섹션을 끼워 `$REPORT_DIR/$REPORT_BASENAME.md`를 쓰고 `path`·`lines`·`verdict`를 낸다. 조각 · 렌더 결과 · 스냅숏 JSON이 이 실행 · 이 렌더의 것이 아니거나 그 뒤로 기록이 늘었으면 쓰지 않는다 — 그 조각을 다시 만든다
 
    ```bash
    node "$RULES_DIR/../scripts/assemble-report.mjs" --dir "$REPORT_DIR" --run "$REPORT_BASENAME" --template "$REPORT_DIR/.timing/$REPORT_BASENAME.template.md"
    ```
 
-5. `--phase render.wrote --set path=<조립이 낸 path> --set lines=<조립이 낸 lines>`
-6. `--phase run.end --set verdict=<partial|blocking|no-high-impact>` — 틀 파일의 「판정 쓰는 법」대로 고른다. **`run.end`가 마지막 줄이다.** 그 뒤에 기록을 덧붙이지 않는다
+5. `--phase render.wrote --set path=<조립이 낸 path> --set lines=<조립이 낸 lines> --set verdict=<조립이 낸 verdict>`
+6. `--phase run.end --set verdict=<조립이 낸 verdict>` — `render.wrote`의 판정과 다르면 기록이 거부한다. **`run.end`가 마지막 줄이다.** 그 뒤에 기록을 덧붙이지 않는다
 
 리포트를 옮기라는 요청을 받으면 `.timing/`도 함께 옮긴다.
 
