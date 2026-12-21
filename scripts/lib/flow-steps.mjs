@@ -283,7 +283,7 @@ export function decideStep(ctx) {
     return result('synthesis', {
       do: [
         shell(node('review-timeline.mjs', ...base, '--phase', 'synthesis.start'), '띄우기 직전에'),
-        judge('10-principles 종합을 rule-module-reviewer 하나로 띄운다 — 입력은 반박되지 않은 지적 전량과 10-principles.md·00-rule.md. 새 지적을 만들지 않는다',
+        judge('10-principles 종합을 rule-module-reviewer 하나로 띄운다 — 입력은 반박되지 않은 지적 전량과 10-principles.md·00-rule.md. 새 지적을 만들지 않는다. 묶음 하나는 서로 다른 모듈의 지적 둘 이상이다 — 프롬프트에 이 정의를 그대로 넣고, 어느 지적끼리 묶으라고 미리 정해 주지 않는다. 정의에 맞지 않는 묶음은 렌더러가 빼고 뺀 이유를 리포트에 적는다',
           join(dir, '.timing', `${run}.synthesis.json`), [join(dir, '.timing', `${run}.routed.json`), join(dir, '.timing', `${run}.verdicts.json`), join(rules ?? '', '10-principles.md')]),
         shell(node('review-timeline.mjs', ...base, '--phase', 'synthesis.end', '--set', 'clusters=<묶음 수>'), '실패해도 남긴다 — 종합 실패는 리포트 실패가 아니다'),
       ],
