@@ -103,7 +103,7 @@ export function decideStep(ctx) {
       step: 'preflight',
       instructions: stepFile('preflight'),
       do: [judge('리포트 자리($REPORT_DIR)와 이름(code-review-full-{브랜치}-{날짜})을 정하고 preflight를 부른다. 대상 저장소 루트는 안 된다',
-        null, ['사용자가 이번 요청에서 정한 곳 → CLAUDE.md·AGENTS.md의 문서 저장 위치 → ./review-reports/'])],
+        null, ['사용자가 이번 요청에서 정한 곳 → CLAUDE.md·AGENTS.md의 문서 저장 위치(적힌 폴더 그대로 — 그 아래에 review-reports 같은 폴더를 덧붙이지 않는다) → ./review-reports/'])],
       then: 'preflight가 끝나면 review-flow.mjs next를 다시 부른다',
     }
   }
