@@ -153,3 +153,19 @@ test('결과를 받지 못한 도구 호출은 「실행하지 않음」 대신 
   assert.doesNotMatch(out.tools, /`c0`/)
   assert.match(out.followups, /`test`\(호출 `c2`\)의 결과를 받지 못했다\(기다린 시간 안에 끝나지 않았다\) — 같은 명령을 `--detach` 없이 다시 돌려 결과를 확인한다\./)
 })
+
+// `location-wrong`은 검증자가 결함을 인정한 반박이다(C-6B). 판정이 모든 반박을 「확인된 결함 아님」으로 풀어 쓰면, 지적 블록의
+// 「위치 이견 — 결함 유지」와 판정이 서로 반대 말을 한다(PR #126 리뷰에서 재현).
+test('판정은 반박을 종류대로 풀어 쓴다 — 위치 이견은 결함을 인정한 것이다', () => {
+  const rejected = (label, crossLabel, rebuttalKind) => ({ ...high(label, `제목 ${label}`), crossLabel, disposition: 'rejected', rebuttalKind })
+  const out = sections({ f: facts({ entries: [
+    rejected('04-3', '위치 이견 — 결함 유지', 'location-wrong'),
+    rejected('17-2', '반박 시도 — 분류 밖', 'other'),
+    rejected('13-1', '반박됨 — 관찰 중', 'not-reproducible'),
+  ] }) })
+  const line = label => out.verdict.split('\n').find(text => text.includes(`\`${label}\``))
+  assert.match(line('04-3'), /교차검증 `위치 이견 — 결함 유지` · 검증자는 결함을 인정하고 위치만 다르게 짚었다 — 등급은 원 지적의 등급이다$/)
+  assert.doesNotMatch(line('04-3'), /확인된 결함 아님/)
+  assert.match(line('17-2'), /검증자의 반박이 분류 밖이다 — 결함인지 정하지 않았고/)
+  assert.match(line('13-1'), /검증자가 반박했다\(확인된 결함 아님\)/)
+})

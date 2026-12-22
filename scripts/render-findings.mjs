@@ -1295,6 +1295,9 @@ export function render(candidates, verdictByCandidateId, phaseByImpact, vocabula
       candidateId: candidate.candidateId, label: candidate.renderedRuleId ?? candidate.ruleId, ruleId: candidate.ruleId,
       title: candidate.content.title, impact: candidate.impact, confidence: candidate.confidence,
       severity: severityOf(candidate.impact, candidate.confidence), crossLabel: labelById.get(candidate.candidateId), disposition,
+      // 반박의 종류(C-6B) — 판정이 반박을 풀어 쓸 때 종류마다 뜻이 다르다. `location-wrong`은 검증자가 결함을 인정한 반박이라
+      // 「확인된 결함 아님」으로 쓰면 틀린다(PR #126 리뷰에서 재현)
+      ...(disposition === 'rejected' ? { rebuttalKind: verdict?.rebuttalKind ?? null } : {}),
       anchor: candidate.location?.kind === 'unverified' ? null : anchorText(candidate.location), locationCheck: candidate.locationCheck, group,
     })
     return renderFinding(candidate, {

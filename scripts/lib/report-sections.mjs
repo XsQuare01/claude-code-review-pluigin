@@ -23,12 +23,22 @@ export function verdictCode({ facts, snapshot }) {
 
 const STATUS_WORD = { complete: '완료', partial: '부분 완료', failed: '실패' }
 
+/**
+ * 반박을 풀어 쓴 말 — 반박의 종류(C-6B)마다 뜻이 다르다. 지울 수 있는 종류의 반박만 「확인된 결함 아님」이다.
+ * `location-wrong`은 결함을 인정하고 위치만 다르게 짚은 것, `other`는 분류 밖의 이유로 결함인지 정하지 않은 것이다.
+ */
+const REBUTTAL_TEXT = {
+  'location-wrong': '검증자는 결함을 인정하고 위치만 다르게 짚었다 — 등급은 원 지적의 등급이다',
+  other: '검증자의 반박이 분류 밖이다 — 결함인지 정하지 않았고, 등급은 원 지적의 등급이다',
+}
+const rebuttalText = entry => REBUTTAL_TEXT[entry.rebuttalKind] ?? '검증자가 반박했다(확인된 결함 아님) — 남은 등급은 원 지적의 등급이다'
+
 /** 지적 하나의 상태 — 확신과 교차검증 표기. 리포트의 지적 블록과 같은 말을 쓴다. */
 const entryState = (entry, { explain }) => [
   ...(entry.confidence === 'low' ? [explain ? '확신 낮음 — 확인하지 못한 경로가 남았다' : '확신 낮음'] : []),
   ...(entry.crossLabel ? [`교차검증 ${codeSpan(entry.crossLabel)}`] : []),
   // 판정에서만 풀어 쓴다 — 요약 목록은 지적 블록의 표기만 옮긴다
-  ...(explain && entry.disposition === 'rejected' ? ['검증자가 반박했다(확인된 결함 아님) — 남은 등급은 원 지적의 등급이다'] : []),
+  ...(explain && entry.disposition === 'rejected' ? [rebuttalText(entry)] : []),
 ].join(' · ')
 
 const entryLine = (entry, { withAnchor }) => {

@@ -1268,6 +1268,19 @@ test('rebuttal.kind가 other면 rollout-shadow에서도 분류 밖으로 남는�
   assert.equal(labelFor(ok({ eligibility: 'VERIFY' }), verdicts, { high: 'rollout-shadow', low: 'rollout-shadow' }, vocab), '반박 시도 — 분류 밖')
 })
 
+// 판정 · 요약을 쓰는 스크립트는 렌더 결과의 entries만 본다 — 반박의 종류가 없으면 위치 이견(결함 인정)도 「확인된 결함
+// 아님」으로 풀어 쓴다(PR #126 리뷰에서 재현).
+test('그린 지적의 목록(entries)은 반박된 지적의 반박 종류를 싣는다', () => {
+  const verdicts = new Map([
+    ['04-3#1', { disposition: 'rejected', rebuttalKind: 'location-wrong', rebuttalLocation: { kind: 'verified', path: 'src/real.ts', line: 5, quote: 'real()' } }],
+    ['04-4#1', { disposition: 'upheld' }],
+  ])
+  const vocab = { ...VOCAB, crossVerification: { ...VOCAB.crossVerification, 'rejected-location-wrong': '위치 이견 — 결함 유지', upheld: '유지' } }
+  const { entries } = render([ok({ eligibility: 'VERIFY' }), ok({ candidateId: '04-4#1', ruleId: '04-4', eligibility: 'VERIFY' })], verdicts,
+    { high: 'rollout-shadow', low: 'rollout-shadow' }, vocab, [{ kind: 'module', id: '04', title: '상태' }], 'ran')
+  assert.deepEqual(entries.map(entry => [entry.label, entry.disposition, entry.rebuttalKind]), [['04-3', 'rejected', 'location-wrong'], ['04-4', 'upheld', undefined]])
+})
+
 test('rebuttal.kind가 other가 아니면 active-deletion에서 그대로 사라진다', () => {
   const verdicts = new Map([['04-3#1', { disposition: 'rejected', rebuttalKind: 'guard-exists' }]])
   assert.equal(labelFor(ok({ eligibility: 'VERIFY' }), verdicts, { high: 'active-deletion', low: 'active-deletion' }, VOCAB), null)
