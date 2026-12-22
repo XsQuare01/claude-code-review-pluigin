@@ -169,3 +169,19 @@ test('판정은 반박을 종류대로 풀어 쓴다 — 위치 이견은 결함
   assert.match(line('17-2'), /검증자의 반박이 분류 밖이다 — 결함인지 정하지 않았고/)
   assert.match(line('13-1'), /검증자가 반박했다\(확인된 결함 아님\)/)
 })
+
+// 범위 미확정으로 옮긴 지적은 `미해결 / 후속 확인`이 유일한 자리다 — 본문 · 근거 · 출처 패스 · 위치를 함께 싣고, 판정에는
+// 판정에 들지 않았다는 사실을 적는다. 요약 · 패스 표도 그 지적을 「지적 없음」으로 적지 않는다(PR #126 리뷰).
+test('범위 미확정으로 옮긴 지적의 본문 · 근거 · 출처 패스를 미해결에 싣고, 판정 · 요약 · 패스 표는 0건으로 적지 않는다', () => {
+  const f = facts({
+    moved: [{ label: 'A-1', title: '행렬 저장 순서', reason: '호출자를 봐야 한다', impact: 'high', anchor: null,
+      locationText: '위치 미확인 사유: 인용한 줄이 diff에 없다', body: '열 우선으로\n읽는다', evidence: '`m[i][j]`를 쓴다', sources: ['math', '04-state'] }],
+    passStates: [{ id: 'math', title: '수학', state: 'ran', count: 0, left: { moved: 1, removed: 0 } }],
+  })
+  const out = sections({ f })
+  assert.match(out.followups, /^- `A-1` 행렬 저장 순서 — 교차검증 `범위 미확정`: 검증자가 더 봐야 할 것으로 남겼다\(호출자를 봐야 한다\)\. 상세 지적에서 뺐다\.\n  출처 패스: math, 04-state\n  위치 미확인 사유: 인용한 줄이 diff에 없다\n  본문: 열 우선으로 읽는다\n  근거: `m\[i\]\[j\]`를 쓴다$/m)
+  assert.match(out.verdict, /확인한 범위에서 영향이 높은 지적은 없다\.\n범위 미확정으로 옮긴 지적 1건\(높은 영향 1건\)은 이 판정에 들지 않는다/)
+  assert.match(out.summary, /^상세 지적에 남은 지적 없음 — 리뷰어가 낸 지적 1건\(범위 미확정 1건\)은 `미해결 \/ 후속 확인`에 있다\./)
+  assert.match(out.summary, /\| 수학 \| 실행 \| 0 \| 상세 지적에 남은 지적 없음 — 이 모듈의 지적 1건\(범위 미확정 1건\)은 `미해결 \/ 후속 확인`에 있다\. \|/)
+  assert.equal(out.verdictCode, 'no-high-impact')
+})

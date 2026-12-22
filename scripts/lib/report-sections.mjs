@@ -8,7 +8,7 @@
 //
 // 입력은 모두 이 실행의 파일이다. 조립이 실행 ID와 상세 지적의 해시로 같은 실행 · 같은 렌더인지 먼저 본다.
 
-import { codeSpan, escapeProse } from '../render-findings.mjs'
+import { codeSpan, escapeProse, leftAwayText } from '../render-findings.mjs'
 
 const short = sha => String(sha ?? '').slice(0, 12)
 // 표 칸 안의 code span — GFM 표는 code span 안의 `|`에서도 칸을 가른다. `\|`로 막는다(표 안에서는 `|`로 보인다)
@@ -74,6 +74,13 @@ export function verdictSection({ facts, snapshot }) {
   } else {
     lines.push('확인한 범위에서 영향이 높은 지적은 없다.')
   }
+  // 범위 미확정으로 옮긴 지적은 판정에 들지 않는다(C-6B) — 들지 않았다는 사실은 판정에 적는다. 높은 영향 지적이 옮겨졌는데
+  // "영향이 높은 지적은 없다"만 남으면, 검증자가 결론을 못 낸 지적이 없던 것처럼 읽힌다.
+  const moved = facts.moved ?? []
+  if (moved.length) {
+    const movedHigh = moved.filter(entry => entry.impact === 'high').length
+    lines.push(`범위 미확정으로 옮긴 지적 ${moved.length}건${movedHigh ? `(높은 영향 ${movedHigh}건)` : ''}은 이 판정에 들지 않는다 — 검증자가 더 봐야 한다고 남겼다. \`미해결 / 후속 확인\`에서 확인한다.`)
+  }
   if (snapshot.drift?.length) {
     lines.push(`검토 도중 대상이 바뀌었다 — ${snapshot.drift.map(entry => `${entry.field} ${codeSpan(short(entry.recorded))} → ${codeSpan(short(entry.current))}`).join(' · ')}. 이 판정은 한 시점의 코드에 대한 것이 아니다.`)
   }
@@ -94,7 +101,9 @@ const PASS_STATE = { ran: '실행', skipped: '`SKIPPED`', 'not-collected': '결�
 export function summarySection({ facts, snapshot }) {
   const order = { '🔴': 0, '🟡': 1, '🔵': 2 }
   const entries = [...facts.entries].sort((a, b) => (order[a.severity] ?? 3) - (order[b.severity] ?? 3))
-  const lines = entries.length ? entries.map(entry => entryLine(entry, { withAnchor: true })) : ['지적 없음.']
+  const away = { moved: facts.moved?.length ?? 0, removed: (facts.removals?.high?.length ?? 0) + (facts.removals?.lowCount ?? 0) }
+  const lines = entries.length ? entries.map(entry => entryLine(entry, { withAnchor: true }))
+    : [away.moved || away.removed ? leftAwayText(away).replace('이 모듈의 지적', '리뷰어가 낸 지적') : '지적 없음.']
   if (facts.blockingLine) lines.push('', `**높은 영향의 차단 후보** — ${facts.blockingLine}.`)
 
   const modules = snapshot.scope?.modules ?? []
@@ -110,7 +119,7 @@ export function summarySection({ facts, snapshot }) {
     : fast ? '압축 규칙(`fast.md`) · 공통 규칙 · 정확성 기준을 한 패스에서 봤다' : ''
   const rows = [
     `| ${fast ? '`fast` 리뷰어' : '번호 모듈'} | ${primaryState} | ${primaryCount} | ${primaryReason} |`,
-    ...(facts.passStates ?? []).map(pass => `| ${escapeProse(pass.title)} | ${PASS_STATE[pass.state] ?? pass.state} | ${pass.state === 'ran' ? pass.count : '—'} | ${pass.state === 'skipped' ? pass.reason : pass.state === 'not-collected' ? '수집된 결과 파일이 없다 — 지적 0건과 다르다' : pass.count ? '' : '지적 없음'} |`),
+    ...(facts.passStates ?? []).map(pass => `| ${escapeProse(pass.title)} | ${PASS_STATE[pass.state] ?? pass.state} | ${pass.state === 'ran' ? pass.count : '—'} | ${pass.state === 'skipped' ? pass.reason : pass.state === 'not-collected' ? '수집된 결과 파일이 없다 — 지적 0건과 다르다' : pass.count ? '' : pass.left ? leftAwayText(pass.left) : '지적 없음'} |`),
   ]
   lines.push('', '| 패스 | 상태 | 지적 수 | 사유 |', '|---|---|---:|---|', ...rows)
   return lines.join('\n')
@@ -265,8 +274,15 @@ export function followupsSection({ facts, snapshot, tools, events }) {
       ? ` · ${codeSpan(`${question.location.path}${question.location.line ? `:${question.location.line}` : ''}`)}` : ''
     items.push(`${codeSpan(question.source)}${where} · ${escapeProse(question.title ?? '')} — 추가 확인 이유: ${escapeProse(question.reason ?? '')}`)
   }
+  // 범위 미확정으로 옮긴 지적은 이 자리가 유일한 자리다 — 상세 지적의 블록처럼 출처 패스 · 위치 · 본문 · 근거를 함께 싣는다
   for (const moved of facts.moved ?? []) {
-    items.push(`${codeSpan(moved.label)} ${escapeProse(moved.title)}${moved.anchor ? ` · ${moved.anchor}` : ''} — 교차검증 \`범위 미확정\`: 검증자가 더 봐야 할 것으로 남겼다(${moved.reason ? escapeProse(moved.reason) : '사유 없음'}). 상세 지적에서 뺐다.`)
+    const detail = [
+      ...(moved.sources?.length ? [`출처 패스: ${moved.sources.map(escapeProse).join(', ')}`] : []),
+      ...(moved.locationText ? [moved.locationText] : []),
+      ...(moved.body ? [`본문: ${escapeProse(moved.body)}`] : []),
+      ...(moved.evidence ? [`근거: ${escapeProse(moved.evidence)}`] : []),
+    ]
+    items.push(`${codeSpan(moved.label)} ${escapeProse(moved.title)}${moved.anchor ? ` · ${moved.anchor}` : ''} — 교차검증 \`범위 미확정\`: 검증자가 더 봐야 할 것으로 남겼다(${moved.reason ? escapeProse(moved.reason) : '사유 없음'}). 상세 지적에서 뺐다.${detail.map(line => `\n  ${line}`).join('')}`)
   }
   for (const removed of facts.removals?.high ?? []) {
     items.push(`반박돼 상세 지적에서 지운 높은 영향 지적: ${codeSpan(removed.ruleId)}${removed.path ? ` (${codeSpan(removed.path)})` : ''} — 반박 종류 ${codeSpan(removed.rebuttalKind ?? '미상')}. 지운 판단이 맞는지 확인한다.`)

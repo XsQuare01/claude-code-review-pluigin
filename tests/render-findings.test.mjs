@@ -10,7 +10,7 @@ import {
   validateCandidates, loadVocabulary, renderFinding, severityOf, escapeProse, codeSpan,
   withInstanceNumbers, labelFor, dispositionOf, compareCandidates, loadModuleSections, loadSpecialistPasses, render, lineageLine,
   checkCardinality, deletionBasis, deletionPhaseLine, gateDeletion, validateDeletionApproval, renderSynthesisBlock,
-  quoteBlock, NO_FINDINGS_NOTE, validateClusters, relabelCandidateIds, moduleOfRule,
+  quoteBlock, NO_FINDINGS_NOTE, validateClusters, relabelCandidateIds, moduleOfRule, movedFact,
 } from '../scripts/render-findings.mjs'
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -1116,14 +1116,55 @@ test('needs-context finding은 상세 지적에서 빠지고 이동 목록으로
   assert.doesNotMatch(markdown, /범위 미확정 지적/, '상세 지적 본문에 그대로 남아있다')
   assert.doesNotMatch(markdown, /교차검증: `범위 미확정`/, '라벨을 단 채로 상세 지적에 남아있다')
   assert.match(markdown, /상세 표시 0건 \+ 범위 미확정 1건/)
+  // 지적이 모두 옮겨진 모듈은 「지적 없음.」이 아니다 — 리뷰어가 지적을 냈고 그 지적이 어디 있는지 적는다(PR #126 리뷰)
+  assert.match(markdown, /### 04 상태와 Effect\n\n상세 지적에 남은 지적 없음 — 이 모듈의 지적 1건\(범위 미확정 1건\)은 `미해결 \/ 후속 확인`에 있다\./)
+  assert.doesNotMatch(markdown, /^지적 없음\.$/m)
+  assert.doesNotMatch(markdown, /「지적 없음\.」은/, '「지적 없음.」 절이 없으면 그 뜻을 푼 문장도 없다')
   assert.deepEqual(movedToOpenQuestions, [{
     id: '04-3#1', ruleId: '04-3', title: '범위 미확정 지적',
-    reason: '호출자를 diff 밖에서 확인해야 한다',
+    reason: '호출자를 diff 밖에서 확인해야 한다', impact: 'high',
     content: { title: '범위 미확정 지적', body: 'B' },
     location: { kind: 'verified', path: 'src/a.ts', line: 1, quote: 'const a = 1' },
     locationCheck: 'location-ok',
     sources: [],
   }])
+})
+
+// 범위 미확정으로 옮긴 지적은 `미해결 / 후속 확인`이 유일한 자리다. 렌더 결과에 제목과 사유만 싣던 때에는 그 지적의 본문 ·
+// 근거 · 출처 패스가 리포트에서 사라졌고, 지적이 모두 옮겨진 패스·모듈은 「지적 없음.」으로 찍혔다(PR #126 리뷰).
+test('범위 미확정으로 옮긴 지적은 본문 · 근거 · 출처 패스 · 위치를 들고, 그 모듈은 빠진 지적의 행선지를 적는다', () => {
+  const candidates = [
+    ok({ candidateId: 'A-1#1', ruleId: 'A-1', eligibility: 'VERIFY', sources: ['math', '04-state'],
+      location: { kind: 'unverified', reason: '인용한 줄이 diff에 없다' },
+      content: { title: '행렬 저장 순서', body: '열 우선으로 읽는다', evidence: '`m[i][j]`를 `m[j][i]`로 쓴다' } }),
+    ok({ candidateId: '04-3#1', ruleId: '04-3', eligibility: 'VERIFY', content: { title: '상태 덮어쓰기', body: 'B' } }),
+  ]
+  const verdicts = new Map([
+    ['A-1#1', { disposition: 'needs-context', reason: '호출자의 저장 순서를 봐야 한다' }],
+    ['04-3#1', { disposition: 'upheld' }],
+  ])
+  const vocab = { ...VOCAB, crossVerification: { ...VOCAB.crossVerification, 'scope-open': '범위 미확정', upheld: '유지' } }
+  const sections = [{ kind: 'module', id: '04', title: '상태' }, { kind: 'pass', id: 'math', title: '수학', prefixes: ['A', 'C'], source: 'math' }]
+  const out = render(candidates, verdicts, { high: 'rollout-shadow', low: 'rollout-shadow' }, vocab, sections, 'ran')
+  assert.match(out.markdown, /### 수학\n\n상세 지적에 남은 지적 없음 — 이 모듈의 지적 1건\(범위 미확정 1건\)은 `미해결 \/ 후속 확인`에 있다\./)
+  assert.deepEqual(out.passStates, [{ id: 'math', title: '수학', state: 'ran', count: 0, left: { moved: 1, removed: 0 } }])
+  assert.deepEqual(movedFact(out.movedToOpenQuestions[0]), {
+    label: 'A-1', title: '행렬 저장 순서', reason: '호출자의 저장 순서를 봐야 한다', impact: 'high', anchor: null,
+    locationText: '위치 미확인 사유: 인용한 줄이 diff에 없다', body: '열 우선으로 읽는다', evidence: '`m[i][j]`를 `m[j][i]`로 쓴다',
+    sources: ['math', '04-state'],
+  })
+})
+
+// fast는 지적이 있는 모듈만 싣는다 — 지적이 모두 옮겨진 모듈을 빼면, 압축 규칙 줄 아래에 "규칙 모듈에서 나온 지적 없음"만 남는다
+test('fast에서 지적이 모두 범위 미확정으로 옮겨진 모듈도 싣고, 「지적 없음」으로 적지 않는다', () => {
+  const candidates = [ok({ candidateId: '04-3#1', ruleId: '04-3', eligibility: 'VERIFY', content: { title: '상태 덮어쓰기', body: 'B' } })]
+  const verdicts = new Map([['04-3#1', { disposition: 'needs-context', reason: '부모를 봐야 한다' }]])
+  const vocab = { ...VOCAB, crossVerification: { ...VOCAB.crossVerification, 'scope-open': '범위 미확정' } }
+  const digest = (id, title) => ({ kind: 'module', id, title, digest: 'fast.md', onlyWithFindings: true })
+  const { markdown } = render(candidates, verdicts, { high: 'rollout-shadow', low: 'rollout-shadow' }, vocab, [digest('01', '구조'), digest('04', '상태')], 'ran')
+  assert.match(markdown, /### 04 상태\n\n상세 지적에 남은 지적 없음 — 이 모듈의 지적 1건\(범위 미확정 1건\)/)
+  assert.doesNotMatch(markdown, /### 01 /)
+  assert.doesNotMatch(markdown, /에서 나온 지적 없음/)
 })
 
 // 2026-09-28 라운드 리뷰 지적 1 — 이 채널은 needs-context finding의 **유일한

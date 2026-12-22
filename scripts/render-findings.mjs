@@ -1144,6 +1144,8 @@ export function render(candidates, verdictByCandidateId, phaseByImpact, vocabula
   // impact=low는 건수만 — 계약이 그렇게 가른 이유는 high 쪽이 차단 후보라
   // 무엇이 지워졌는지가 더 크게 걸리기 때문이다.
   const activeDeletionRemovals = { high: [], lowCount: 0 }
+  // 승인된 삭제로 지운 지적의 규칙 ID — 영향 낮음은 위 흔적에 건수만 남으므로 모듈별 수를 세려고 따로 모은다
+  const removedRuleIds = []
   // 승인이 잰 검증 경로(C-6B). CLI가 승인 파일로 정해 넘긴다.
   const deletionRoutes = {
     high: options.deletionGate?.impacts?.high?.routes,
@@ -1170,6 +1172,7 @@ export function render(candidates, verdictByCandidateId, phaseByImpact, vocabula
         ruleId: candidate.ruleId,
         title: candidate.content.title,
         reason: verdict?.reason ?? null,
+        impact: candidate.impact,
         content: candidate.content,
         location: candidate.location,
         locationCheck: candidate.locationCheck,
@@ -1209,6 +1212,7 @@ export function render(candidates, verdictByCandidateId, phaseByImpact, vocabula
       } else {
         activeDeletionRemovals.lowCount += 1
       }
+      removedRuleIds.push(candidate.ruleId)
       continue
     }
     labelled.push({ candidate, label })
@@ -1235,6 +1239,19 @@ export function render(candidates, verdictByCandidateId, phaseByImpact, vocabula
     throw new Error(`render: sections[].kind는 'module' 또는 'pass'여야 한다 — 받은 값: ${JSON.stringify(section)}`)
   }
 
+  // 상세 지적에서 빠진 지적(범위 미확정으로 옮긴 것 · 승인된 삭제로 지운 것)을 모듈마다 센다. 그 모듈에 그린 지적이
+  // 없어도 「지적 없음.」이 아니다 — 리뷰어는 지적을 냈고, 그 지적은 `미해결 / 후속 확인`에 있다. 지적 하나가 범위
+  // 미확정으로 옮겨진 모듈이 「지적 없음.」으로 찍혀, 0건과 구분되지 않았다(PR #126 리뷰에서 재현).
+  const leftOf = new Map()
+  const countLeft = (ruleId, key) => {
+    const module = moduleOfRule(ruleId, specialistSections)
+    const left = leftOf.get(module) ?? { moved: 0, removed: 0 }
+    left[key] += 1
+    leftOf.set(module, left)
+  }
+  for (const entry of movedToOpenQuestions) countLeft(entry.ruleId, 'moved')
+  for (const ruleId of removedRuleIds) countLeft(ruleId, 'removed')
+
   // 결과를 수집한 모듈 이름(`prepare-verification.mjs --collect`의 `collected.sources`).
   // 이 목록이 있으면, 지적이 없는 섹션이 "0건"인지 "결과가 없다"인지 가를 수 있다 —
   // 실행이 실패한 모듈을 "지적 없음."으로 찍으면 0건과 구분되지 않는다. 목록이 없는
@@ -1245,6 +1262,11 @@ export function render(candidates, verdictByCandidateId, phaseByImpact, vocabula
   const emptyText = section => (collected && sourceOf(section) && !collected.has(sourceOf(section))
     ? NOT_COLLECTED
     : '지적 없음.')
+  // 그린 지적이 없는 섹션의 문장 — 빠진 지적이 있으면 그 수와 행선지를, 없으면 위의 판정을 쓴다
+  const emptyOrLeft = (section, module) => {
+    const left = leftOf.get(module)
+    return left ? leftAwayText(left) : emptyText(section)
+  }
 
   // 같은 자리(겹치는 줄)를 짚은 다른 규칙의 지적(`relatedCandidateIds`, prepare-verification이
   // 붙인다)을 리포트에서 부르는 이름. 이 리포트에 그려진 지적은 순번까지 붙은 이름으로,
@@ -1358,6 +1380,7 @@ export function render(candidates, verdictByCandidateId, phaseByImpact, vocabula
   const moduleKeys = [...new Set([
     ...moduleSections.map(section => section.id),
     ...numberedModules.map(candidate => candidate.ruleId.slice(0, 2)),
+    ...[...leftOf.keys()].filter(key => /^\d\d$/.test(key)),
   ])].sort()
 
   // 압축 규칙(fast)의 섹션은 모듈마다 따로 띄운 리뷰가 아니다. 그 사실을 섹션 앞에 적고, 지적이 있는 모듈만 그린다.
@@ -1368,7 +1391,8 @@ export function render(candidates, verdictByCandidateId, phaseByImpact, vocabula
     // 그릴 모듈 섹션이 없으면 그 이유를 적는다. 섹션이 하나도 없는 상세 지적은 잘린 것처럼 보인다 — 2026-11-10 PR #255 리포트가 그랬다.
     // 0건인지 결과를 모으지 못한 것인지는 다른 섹션과 같은 판정(`emptyText` — 수집 기록 대조)으로 가린다. 리뷰어가 실패한 실행에
     // "지적 없음"을 적으면, 같은 리뷰어의 결과가 여기서는 0건, 아래 `정확성`에서는 수집 실패로 읽힌다(PR #111 리뷰).
-    if (!numberedModules.length) {
+    // 빠진 지적이 있는 번호 모듈은 아래에서 제 섹션으로 그 사실을 적는다 — "지적 없음"이라고 하면 그 섹션과 어긋난다
+    if (!numberedModules.length && ![...leftOf.keys()].some(key => /^\d\d$/.test(key))) {
       const empty = emptyText(moduleSections[0])
       lines.push(empty === NOT_COLLECTED ? `규칙 모듈(${ids[0]}~${ids.at(-1)}): ${NOT_COLLECTED}` : `규칙 모듈(${ids[0]}~${ids.at(-1)})에서 나온 지적 없음.`, '')
     }
@@ -1376,10 +1400,11 @@ export function render(candidates, verdictByCandidateId, phaseByImpact, vocabula
 
   for (const key of moduleKeys) {
     const inModule = numberedModules.filter(candidate => candidate.ruleId.startsWith(`${key}-`))
-    if (!inModule.length && sectionById.get(key)?.onlyWithFindings) continue
+    // 지적이 있는 모듈만 싣는 섹션(fast)도, 지적이 모두 상세 지적에서 빠진 모듈은 싣는다 — 리뷰어가 지적을 낸 모듈이다
+    if (!inModule.length && !leftOf.has(key) && sectionById.get(key)?.onlyWithFindings) continue
     lines.push(`### ${key} ${titleById.get(key) ?? ''}`.trimEnd(), '')
     if (!inModule.length) {
-      lines.push(emptyText(sectionById.get(key)), '')
+      lines.push(emptyOrLeft(sectionById.get(key), key), '')
       continue
     }
     for (const candidate of inModule) {
@@ -1433,13 +1458,13 @@ export function render(candidates, verdictByCandidateId, phaseByImpact, vocabula
       if (!inPass.length) {
         // SKIPPED는 실행 계획(`--planned`)이 준 사유를 그대로 옮긴다. 사유가 없으면
         // 지어내지 않고 없다고 적는다.
-        const empty = pass.skipped ? null : emptyText(pass)
+        const empty = pass.skipped ? null : emptyOrLeft(pass, title)
         lines.push(pass.skipped
           ? `\`SKIPPED\` — ${pass.skipped.reason ? escapeProse(pass.skipped.reason) : '사유가 기록되지 않았다'} · 비차단`
           : empty, '')
         passStates.push(pass.skipped
           ? { id: pass.id, title, state: 'skipped', reason: pass.skipped.reason ? escapeProse(pass.skipped.reason) : '사유가 기록되지 않았다', count: 0 }
-          : { id: pass.id, title, state: empty === NOT_COLLECTED ? 'not-collected' : 'ran', count: 0 })
+          : { id: pass.id, title, state: empty === NOT_COLLECTED ? 'not-collected' : 'ran', count: 0, ...(leftOf.has(title) ? { left: leftOf.get(title) } : {}) })
         continue
       }
       passStates.push({ id: pass?.id ?? title, title, state: 'ran', count: inPass.length })
@@ -1459,6 +1484,34 @@ export function render(candidates, verdictByCandidateId, phaseByImpact, vocabula
   if (noteAt !== -1 && !lines.some(line => line === '지적 없음.' || /에서 나온 지적 없음\.$/.test(line))) lines.splice(noteAt, 1)
   const renderedById = new Map(numbered.map(candidate => [candidate.candidateId, candidate.renderedRuleId]))
   return { markdown: lines.join('\n'), movedToOpenQuestions, activeDeletionRemovals, reviewCounts, renderedById, moduleById, entries, synthesisCheck, passStates }
+}
+
+/**
+ * 범위 미확정으로 옮긴 지적 하나를 렌더 결과(`render.json`)에 싣는 모양. 그 지적은 `미해결 / 후속 확인`이 유일한
+ * 자리다 — 상세 지적의 블록이 싣는 본문 · 근거 · 출처 패스 · 위치 줄을 함께 싣는다. 제목과 사유만 싣던 때에는 그 지적이
+ * 무슨 주장이었는지 리포트에서 사라졌다(PR #126 리뷰).
+ */
+export function movedFact(entry) {
+  return {
+    label: entry.ruleId, title: entry.content?.title ?? entry.title ?? '', reason: entry.reason ?? null,
+    impact: entry.impact ?? null,
+    anchor: entry.location && entry.location.kind !== 'unverified' ? anchorText(entry.location) : null,
+    // 렌더러가 그린 위치 줄(이미 마크다운) — 위치를 확인하지 못했거나 인용이 맞지 않은 사실도 이 줄에 있다
+    locationText: entry.location ? locationLine(entry) : null,
+    body: entry.content?.body ?? null,
+    evidence: entry.content?.evidence ?? null,
+    sources: entry.sources ?? [],
+  }
+}
+
+/**
+ * 그린 지적이 없는데 상세 지적에서 빠진 지적이 있는 섹션의 문장. 요약의 패스 표도 같은 말을 쓴다.
+ *
+ * @param {{ moved: number, removed: number }} left
+ */
+export function leftAwayText(left) {
+  const parts = [left.moved ? `범위 미확정 ${left.moved}건` : null, left.removed ? `반박돼 지운 ${left.removed}건` : null].filter(Boolean)
+  return `상세 지적에 남은 지적 없음 — 이 모듈의 지적 ${left.moved + left.removed}건(${parts.join(' · ')})은 \`미해결 / 후속 확인\`에 있다.`
 }
 
 export const NO_FINDINGS_NOTE = '「지적 없음.」은 그 모듈의 리뷰어가 결과를 냈고 지적이 0건이라는 뜻이다. 리뷰어는 리뷰 diff와 규칙 문서를 받는다 — diff 밖의 소스 파일을 열었는지는 기록되지 않으므로, 0건은 결함이 없다는 증명이 아니다.'
@@ -1944,10 +1997,7 @@ if (process.argv[1] && process.argv[1].endsWith('render-findings.mjs')) {
       blockingLine: verificationState === 'ran' || verificationState === 'disabled' ? blockingBreakdown(output.reviewCounts, vocabulary.value) : null,
       entries: output.entries,
       passStates: output.passStates,
-      moved: output.movedToOpenQuestions.map(entry => ({
-        label: entry.ruleId, title: entry.content?.title ?? entry.title ?? '', reason: entry.reason ?? null,
-        anchor: entry.location && entry.location.kind !== 'unverified' ? anchorText(entry.location) : null,
-      })),
+      moved: output.movedToOpenQuestions.map(movedFact),
       removals: output.activeDeletionRemovals,
       synthesis: {
         state: synthesisState,
