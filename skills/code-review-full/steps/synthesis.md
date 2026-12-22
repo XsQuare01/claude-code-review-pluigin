@@ -12,6 +12,6 @@
 3. 응답을 고치지 않고 **`.timing/$REPORT_BASENAME.synthesis.json`** 에 쓴다. 모듈 결과 자리(`$REPORT_BASENAME.10-principles.json`)에 두지 않는다
 4. `review-timeline.mjs --phase synthesis.end --set clusters=<묶음 수>`. 실패해도 남긴다
 
-- 이 단계의 실패는 `FAILED orchestration`이 아니다. 묶음 없이 렌더하고 `미해결 / 후속 확인`에 적는다
+- 이 단계의 실패는 `FAILED orchestration`이 아니다. 묶음 없이 렌더한다 — 그 사실은 조립이 렌더 결과에서 `미해결 / 후속 확인`에 쓴다(그 섹션은 스크립트만 쓴다)
 - 리포트의 공통 원인 묶음은 렌더러가 `synthesis.json`에서 그리고(표기는 렌더러가 매긴 번호), 조립이 `요약` 안 `{{synthesis}}` 자리에 끼운다. 손으로 옮기지 않는다
 - 정의에 맞지 않는 묶음은 렌더러가 빼고 뺀 이유를 리포트에 적는다. 묶음은 지적의 글(제목 · 위치 · 본문)만 보고 세운 가설이다 — 종합은 코드를 다시 읽지 않는다

@@ -210,6 +210,34 @@ test('조립한 뒤에 리포트를 고치면 run.end를 받지 않고, 끝난 �
   assert.match(check.stdout + check.stderr, /리포트가 조립한 것과 다르다/)
 })
 
+// 2.31.8의 fast는 `--wait`에 `--out`을 주라고 하지 않았다. 실패한 test가 기록에는 있는데 tools.json이 없어, 리포트는 fast
+// 기본값 「실행하지 않음」을 실었다(PR #126 리뷰에서 재현). 기록의 도구 호출이 결과 파일에 없으면 조립하지 않는다.
+test('기록에 띄운 도구 호출의 결과가 tools.json에 없으면 조립하지 않고, 받으면 그 결과를 쓴다', t => {
+  const { dir, template } = readyRun(t, ASSEMBLING_START)
+  const toolsJson = join(timing(dir), `${RUN}.tools.json`)
+  appendFileSync(join(timing(dir), `${RUN}.jsonl`), `${[
+    { at: new Date().toISOString(), seq: 90, phase: 'tool.start', name: 'test', callId: 'c1', command: 'npm run test' },
+    { at: new Date().toISOString(), seq: 91, phase: 'tool.done', name: 'test', callId: 'c1', exit: 1, treeSha: 't' },
+    { at: new Date().toISOString(), seq: 92, phase: 'tool.start', name: 'reuse-search', callId: 'r1' },
+  ].map(line => JSON.stringify(line)).join('\n')}\n`, 'utf8')
+  summarize(dir, part(dir, 'timeline'))
+  let out = assemble(dir, template)
+  assert.equal(out.status, 2)
+  assert.match(out.stderr, /도구 호출 test\(c1\)의 결과가 없다\(.*tools\.json이 없다\) — review-tool\.mjs .*--wait --out/)
+  assert.equal(existsSync(reportOf(dir)), false)
+  // 결과 파일이 다른 호출만 담았다 — 기존 구현 검색(reuse-search)은 도구가 아니라 묻지 않는다
+  writeFileSync(toolsJson, JSON.stringify({ done: [{ name: 'lint', callId: 'c0', exit: 0 }], running: [], lost: [], timedOut: false }), 'utf8')
+  out = assemble(dir, template)
+  assert.equal(out.status, 2)
+  assert.match(out.stderr, /도구 호출 test\(c1\)의 결과가 .*tools\.json에 없다/)
+  writeFileSync(toolsJson, JSON.stringify({ done: [{ name: 'test', callId: 'c1', command: 'npm run test', exit: 1, durationSec: 12, log: 'x.tool.test.c1.log', failures: { parsed: true, inChange: ['src/a.test.ts'], outsideChange: [], untracked: [], unlocated: [] } }], running: [], lost: [], timedOut: false }), 'utf8')
+  out = assemble(dir, template)
+  assert.equal(out.status, 0, out.stderr)
+  const report = readFileSync(reportOf(dir), 'utf8')
+  assert.doesNotMatch(report, /실행하지 않음 — fast 기본값/)
+  assert.match(report, /\| `test` \| `npm run test` \|/)
+})
+
 test('자리표시자가 빠졌거나 두 번이거나 채우지 않은 칸이 남았으면 쓰지 않는다', t => {
   const { dir } = readyRun(t)
   const cases = [

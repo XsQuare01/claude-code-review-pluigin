@@ -140,3 +140,16 @@ test('미해결은 범위 미확정 · 지운 지적 · 종합 실패 · 검색 
   ]) assert.match(out.followups, pattern)
   assert.deepEqual(lintOrchestratorText(allLines(out)), [])
 })
+
+// 결과를 받지 못한 도구 호출(기다린 시간 안에 안 끝났거나 사라졌다)을 빼고 쓰면 돈 도구가 「실행하지 않음」으로 읽힌다.
+// fast는 기본값이 「실행하지 않음」이라 더 그렇다(PR #126 리뷰).
+test('결과를 받지 못한 도구 호출은 「실행하지 않음」 대신 받지 못했다고 쓰고 미해결에 다시 돌리라고 옮긴다', () => {
+  const tools = { done: [], running: [{ name: 'test', callId: 'c2' }], lost: [{ name: 'lint', callId: 'c1', reason: '프로세스를 띄우지 못했다 — 돌지 않았다' }, { name: 'lint', callId: 'c0', reason: '사라졌다', replacedBy: 'c1' }], timedOut: true }
+  const out = sections({ f: facts({ workflow: 'fast' }), tools })
+  assert.doesNotMatch(out.tools, /실행하지 않음/)
+  assert.match(out.tools, /- `test`\(호출 `c2`\): 결과를 받지 못했다 — 기다린 시간 안에 끝나지 않았다\. 통과로도 실패로도 세지 않는다/)
+  assert.match(out.tools, /- `lint`\(호출 `c1`\): 결과를 받지 못했다 — 돌지 않았다 — 프로세스를 띄우지 못했다/)
+  // 다시 돌린 호출이 대신한 것은 그 호출의 결과가 자리를 채운다
+  assert.doesNotMatch(out.tools, /`c0`/)
+  assert.match(out.followups, /`test`\(호출 `c2`\)의 결과를 받지 못했다\(기다린 시간 안에 끝나지 않았다\) — 같은 명령을 `--detach` 없이 다시 돌려 결과를 확인한다\./)
+})

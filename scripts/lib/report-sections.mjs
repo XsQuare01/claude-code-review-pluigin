@@ -160,6 +160,15 @@ function failurePlaces(call) {
 }
 
 const toolCalls = tools => (Array.isArray(tools?.done) ? tools.done : []).filter(call => call?.name !== 'reuse-search')
+/**
+ * 결과를 받지 못한 호출 — 기다린 시간 안에 끝나지 않았거나(`running`) 끝을 남기지 못하고 사라졌다(`lost`). 다시 돌린
+ * 호출이 대신한 것(`replacedBy`)은 빼고, 대신한 호출의 결과가 그 자리를 채운다. 이 호출들을 빼고 쓰면 돈 도구가
+ * 「실행하지 않음」으로 읽힌다.
+ */
+const unreceivedCalls = tools => [
+  ...(Array.isArray(tools?.running) ? tools.running : []).map(call => ({ ...call, why: '기다린 시간 안에 끝나지 않았다' })),
+  ...(Array.isArray(tools?.lost) ? tools.lost : []).filter(call => !call?.replacedBy).map(call => ({ ...call, why: `돌지 않았다${call.reason ? ` — ${call.reason}` : ''}` })),
+].filter(call => call?.name !== 'reuse-search')
 
 /**
  * 도구 실행 결과. 도구 결과(`review-tool.mjs --wait`가 쓴 tools.json)와 기록의 `tool.skipped` · `tool.uncompared`만 쓴다.
@@ -168,9 +177,10 @@ const toolCalls = tools => (Array.isArray(tools?.done) ? tools.done : []).filter
  */
 export function toolsSection({ tools, events, run, workflow }) {
   const calls = toolCalls(tools)
+  const unreceived = unreceivedCalls(tools)
   const skipped = events.filter(event => event?.phase === 'tool.skipped')
   const uncompared = events.filter(event => event?.phase === 'tool.uncompared')
-  if (!calls.length && !skipped.length) {
+  if (!calls.length && !unreceived.length && !skipped.length) {
     return workflow === 'fast'
       ? '실행하지 않음 — fast 기본값(lint · typecheck · test를 돌리지 않는다).'
       : '실행하지 않음 — 기록에 도구 실행도, 건너뛴 이유(`tool.skipped`)도 없다.'
@@ -193,6 +203,9 @@ export function toolsSection({ tools, events, run, workflow }) {
       const source = reason.source ? ` (지침 파일 ${codeSpan(reason.source)})` : ''
       lines.push(`  - baseline 미측정 — ${UNCOMPARED_REASON[reason.reasonCode] ?? codeSpan(reason.reasonCode)}${source}: ${escapeProse(reason.reason ?? '')}`)
     }
+  }
+  if (unreceived.length) {
+    lines.push('', ...unreceived.map(call => `- ${codeSpan(call.name)}(호출 ${codeSpan(call.callId)}): 결과를 받지 못했다 — ${escapeProse(call.why)}. 통과로도 실패로도 세지 않는다`))
   }
   if (skipped.length) {
     lines.push('', ...skipped.map(event => `- ${codeSpan(event.name)}: 실행하지 않음 — ${SKIP_REASON[event.reasonCode] ?? codeSpan(event.reasonCode)}${event.reason ? `: ${escapeProse(event.reason)}` : ''}`))
@@ -269,6 +282,9 @@ export function followupsSection({ facts, snapshot, tools, events }) {
     items.push(`검토하지 않은 변경 파일 ${target.outside.files}개(React 규칙이 다루지 않는 언어) — 이 리뷰의 판정에 들지 않았다. 그 변경은 해당 언어의 리뷰로 따로 확인한다.`)
   }
   const calls = toolCalls(tools)
+  for (const call of unreceivedCalls(tools)) {
+    items.push(`${codeSpan(call.name)}(호출 ${codeSpan(call.callId)})의 결과를 받지 못했다(${escapeProse(call.why)}) — 같은 명령${call.command ? `(${codeSpan(call.command)})` : ''}을 \`--detach\` 없이 다시 돌려 결과를 확인한다.`)
+  }
   const uncompared = events.filter(event => event?.phase === 'tool.uncompared')
   for (const call of calls.filter(one => !one.compares && (one.exit !== 0 || one.timedOut || one.spawnError))) {
     const reasons = uncompared.filter(event => event.callId === call.callId)

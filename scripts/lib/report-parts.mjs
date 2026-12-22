@@ -101,7 +101,7 @@ export function snapshotJsonProblem({ dir, run, runId }) {
  * 판정 · 요약 · 도구 실행 결과 · 미해결의 재료. 문제가 있으면 `{ problem }`.
  * 도구 결과(tools.json)는 없어도 된다 — 도구를 돌리지 않은 실행이다.
  */
-export function sectionInputs({ dir, run, runId, findingsText }) {
+export function sectionInputs({ dir, run, runId, findingsText, events }) {
   const rendered = renderFactsProblem({ dir, run, runId, findingsText })
   if (rendered.problem) return rendered
   const snap = snapshotJsonProblem({ dir, run, runId })
@@ -115,7 +115,35 @@ export function sectionInputs({ dir, run, runId, findingsText }) {
       return { problem: `${toolsPath}을 읽지 못했다(${error.message}) — review-tool.mjs --wait --out으로 다시 받는다` }
     }
   }
+  // 기록을 주면(조립) 기록의 도구 호출이 모두 도구 결과에 있는지 본다. 판정만 다시 고를 때(`recomputedVerdict`)는
+  // 도구 결과를 쓰지 않으므로 주지 않는다.
+  if (Array.isArray(events)) {
+    const missing = toolCallsWithoutResult(events, tools)
+    if (missing.length) {
+      return { problem: `도구 호출 ${missing.map(call => `${call.name}(${call.callId})`).join(', ')}의 결과가 ${tools ? `${toolsPath}에 없다` : `없다(${toolsPath}이 없다)`} — review-tool.mjs --dir … --run ${run} --wait --out "${toolsPath}"로 받은 뒤 다시 조립한다. 받지 않으면 돈 도구가 리포트에 「실행하지 않음」으로 실린다` }
+    }
+  }
   return { value: { facts: rendered.facts, snapshot: snap.snapshot, tools } }
+}
+
+/**
+ * 기록에서 띄운(`tool.start`·`tool.queued`) 도구 호출 가운데 도구 결과(`review-tool.mjs --wait --out`이 쓴 tools.json)의
+ * `done` · `running` · `lost` 어디에도 없는 것. 기존 구현 검색(`reuse-search`)은 도구가 아니다 — 상태는 `reuse.*` 기록이 말한다.
+ *
+ * 2.31.8의 fast는 `--wait`에 `--out`을 주라고 하지 않아, 실패한 test가 기록에는 있는데 리포트는 fast 기본값의 「실행하지
+ * 않음」을 실었다(PR #126 리뷰에서 재현). 조립이 이 목록이 비어 있지 않으면 쓰지 않는다.
+ */
+export function toolCallsWithoutResult(events, tools) {
+  const received = new Set(['done', 'running', 'lost'].flatMap(key => (Array.isArray(tools?.[key]) ? tools[key] : [])).map(call => call?.callId).filter(Boolean))
+  const seen = new Set()
+  const missing = []
+  for (const event of events) {
+    if ((event?.phase !== 'tool.start' && event?.phase !== 'tool.queued') || event.name === 'reuse-search' || typeof event.callId !== 'string') continue
+    if (seen.has(event.callId)) continue
+    seen.add(event.callId)
+    if (!received.has(event.callId)) missing.push({ name: event.name, callId: event.callId })
+  }
+  return missing
 }
 
 /**
