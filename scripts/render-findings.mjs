@@ -442,10 +442,17 @@ export function severityOf(impact, confidence) {
  * 열므로 `\$`로 막는다.
  */
 const PROSE_ESCAPES = { '[': '&#91;', ']': '&#93;' }
+const escapeText = text => text.replace(/[\\`*_[\]#>|<$]/g, match => PROSE_ESCAPES[match] ?? `\\${match}`)
 
+/**
+ * 리뷰어가 코드 이름을 backtick 한 쌍으로 감싼 것(`` `useMotionItemOrder` ``)은 code span으로 살린다. 예전에는 backtick도
+ * 글자로 막아 리포트 본문에 `\``가 그대로 보였고, 같은 이름이 요약에서는 코드 글꼴, 본문에서는 역슬래시 섞인 글자로
+ * 갈렸다(2026-12-21 두 리포트). code span 안은 Markdown이 해석하지 않으므로 그대로 둬도 구조를 만들지 못한다. 짝이 없는
+ * backtick, 그리고 `|`를 담은 쌍은 예전처럼 글자로 막는다 — 표 칸 안의 code span은 `|`에서 칸이 갈린다.
+ */
 export function escapeProse(text) {
   const collapsed = String(text).replace(/\s+/g, ' ').trim()
-  return collapsed.replace(/[\\`*_[\]#>|<$]/g, match => PROSE_ESCAPES[match] ?? `\\${match}`)
+  return collapsed.split(/(`[^`|]+`)/).map((part, at) => (at % 2 === 1 ? codeSpan(part.slice(1, -1)) : escapeText(part))).join('')
 }
 
 /**
@@ -474,6 +481,28 @@ export function codeSpan(text) {
   const fence = '`'.repeat(longest + 1)
   const pad = longest > 0 ? ' ' : ''
   return `${fence}${pad}${value}${pad}${fence}`
+}
+
+const FENCE_LANGUAGE = { ts: 'ts', tsx: 'tsx', js: 'js', jsx: 'jsx', mjs: 'js', cjs: 'js', css: 'css', scss: 'scss', json: 'json', py: 'python', vue: 'vue', svelte: 'svelte' }
+
+/**
+ * 인용이 여러 줄이면 code span 하나로 접지 않고 코드 블록으로 그린다. 2026-12-21 리포트의 `05-2`는 13줄을 한 줄짜리
+ * code span으로 붙여 읽을 수 없었다. 울타리(fence)는 인용 안의 가장 긴 backtick 연속보다 길게 잡아 인용이 블록을 닫지
+ * 못하게 한다. 한 줄이면 `null`이다 — 호출자가 code span을 쓴다.
+ */
+export function quoteBlock(text, path = '') {
+  const value = String(text).replace(/\r\n?/g, '\n').replace(/\n+$/, '')
+  if (!value.includes('\n')) return null
+  const longest = (value.match(/`+/g) ?? []).reduce((max, run) => Math.max(max, run.length), 0)
+  const fence = '`'.repeat(Math.max(3, longest + 1))
+  const language = FENCE_LANGUAGE[String(path).split('.').pop()?.toLowerCase()] ?? ''
+  return `${fence}${language}\n${value}\n${fence}`
+}
+
+/** 위치 줄 뒤에 붙일 인용 — 한 줄이면 같은 줄의 code span, 여러 줄이면 `N줄:`과 다음 줄부터의 코드 블록. */
+const quoteText = (quote, path) => {
+  const block = quoteBlock(quote, path)
+  return block ? `인용 ${block.split('\n').length - 2}줄:\n${block}` : codeSpan(quote)
 }
 
 /**
@@ -520,11 +549,11 @@ const locationLine = candidate => {
     // 때다. 그때는 "실제" 칸을 비워 두지 않고 줄에서 뺀다 — 빈 code span은
     // 무엇을 봤다는 뜻으로 읽힌다.
     const observed = typeof candidate.observed === 'string' && candidate.observed
-      ? ` · 실제 ${codeSpan(candidate.observed)}`
+      ? ` · 실제 ${quoteText(candidate.observed, location.path)}`
       : ''
     return `위치 확인 실패: ${anchor} — 인용과 실제 내용이 다릅니다${observed}`
   }
-  return `${anchor} — ${codeSpan(location.quote)}`
+  return `${anchor} — ${quoteText(location.quote, location.path)}`
 }
 
 /**
@@ -539,12 +568,15 @@ const locationLine = candidate => {
  * 이 되므로, 줄 머리에 대조하지 않았다고 적는다. 판정에 위치가 없으면(계약 위반) 빈 칸 대신
  * 그 사실을 적는다.
  */
+export const UNCHECKED_LOCATION = '실제 파일 내용과 맞춰 보지 않은 위치'
 const verifierLocationLine = (location, label = '검증자가 짚은 위치') => {
   if (!location || (location.kind !== 'verified' && location.kind !== 'deleted')) {
     return `${label}: 판정에 위치가 없다`
   }
-  const quote = typeof location.quote === 'string' && location.quote ? ` — ${codeSpan(location.quote)}` : ''
-  return `${label}(대조하지 않음): ${anchorText(location)}${quote}`
+  const quote = typeof location.quote === 'string' && location.quote ? ` — ${quoteText(location.quote, location.path)}` : ''
+  // 지적의 위치는 `prepare-verification.mjs`가 파일과 맞춰 본다. 검증자가 댄 위치는 그 대조를 거치지 않았다 — 예전
+  // 표기 "(대조하지 않음)"은 무엇과 대조하지 않았는지 말하지 않아 읽는 사람이 뜻을 몰랐다(2026-12-21 리포트의 `13-3`)
+  return `${label}(${UNCHECKED_LOCATION}): ${anchorText(location)}${quote}`
 }
 
 /**
@@ -585,7 +617,7 @@ const SLOTS = [
  * 이어붙이는 방식이면 다음 사람이 실수로 다시 합칠 수 있지만, 배열 + `\n`
  * join은 슬롯을 합칠 방법 자체가 없다.
  */
-export function renderFinding(candidate, { label, vocabulary, related = [], relatedNote = null, evidence = [], lineage = candidate.lineage, disposition, verifierLocation, rebuttal }) {
+export function renderFinding(candidate, { label, vocabulary, related = [], relatedNote = null, clusters = [], evidence = [], lineage = candidate.lineage, disposition, verifierLocation, rebuttal }) {
   const severity = severityOf(candidate.impact, candidate.confidence)
   // category는 계약상 impact가 high일 때만 존재한다(low는 category 자체를
   // 금지한다) — 그래도 candidate.category를 한 번 더 확인해 방어적으로 둔다.
@@ -616,6 +648,9 @@ export function renderFinding(candidate, { label, vocabulary, related = [], rela
     // 같은 자리(겹치는 줄)를 짚은 다른 규칙의 지적. 합치지 않고 잇기만 한다 — 근거가 다른 두
     // 지적이 같은 결함인지는 이 렌더러가 정하지 않는다. 값은 호출자가 이미 code span으로 만든다.
     ...(related.length ? [`관련 지적: ${related.join(', ')}${relatedNote ? ` — ${relatedNote}` : ''}`] : []),
+    // 같은 공통 원인 묶음에 든 다른 지적(`10-principles` 종합). 같은 자리가 아니어도 잇는다 — 2026-12-21 리포트의
+    // `04-3`과 `17-2`는 같은 결함이었는데 위치가 달라 서로 이어지지 않았다. 값은 호출자가 이미 그린 문장이다.
+    ...clusters.map(line => `같은 공통 원인 묶음 ${line}`),
     locationLine(candidate),
     // `location-wrong` 반박이 짚은 자리. `undefined`면 그 반박이 아니라 줄이 없고, `null`이면
     // 그 반박인데 위치가 빠진 판정이다 — 그때는 없다는 사실을 적는다.
@@ -1109,6 +1144,8 @@ export function render(candidates, verdictByCandidateId, phaseByImpact, vocabula
   // impact=low는 건수만 — 계약이 그렇게 가른 이유는 high 쪽이 차단 후보라
   // 무엇이 지워졌는지가 더 크게 걸리기 때문이다.
   const activeDeletionRemovals = { high: [], lowCount: 0 }
+  // 승인된 삭제로 지운 지적의 규칙 ID — 영향 낮음은 위 흔적에 건수만 남으므로 모듈별 수를 세려고 따로 모은다
+  const removedRuleIds = []
   // 승인이 잰 검증 경로(C-6B). CLI가 승인 파일로 정해 넘긴다.
   const deletionRoutes = {
     high: options.deletionGate?.impacts?.high?.routes,
@@ -1135,6 +1172,7 @@ export function render(candidates, verdictByCandidateId, phaseByImpact, vocabula
         ruleId: candidate.ruleId,
         title: candidate.content.title,
         reason: verdict?.reason ?? null,
+        impact: candidate.impact,
         content: candidate.content,
         location: candidate.location,
         locationCheck: candidate.locationCheck,
@@ -1174,6 +1212,7 @@ export function render(candidates, verdictByCandidateId, phaseByImpact, vocabula
       } else {
         activeDeletionRemovals.lowCount += 1
       }
+      removedRuleIds.push(candidate.ruleId)
       continue
     }
     labelled.push({ candidate, label })
@@ -1200,6 +1239,19 @@ export function render(candidates, verdictByCandidateId, phaseByImpact, vocabula
     throw new Error(`render: sections[].kind는 'module' 또는 'pass'여야 한다 — 받은 값: ${JSON.stringify(section)}`)
   }
 
+  // 상세 지적에서 빠진 지적(범위 미확정으로 옮긴 것 · 승인된 삭제로 지운 것)을 모듈마다 센다. 그 모듈에 그린 지적이
+  // 없어도 「지적 없음.」이 아니다 — 리뷰어는 지적을 냈고, 그 지적은 `미해결 / 후속 확인`에 있다. 지적 하나가 범위
+  // 미확정으로 옮겨진 모듈이 「지적 없음.」으로 찍혀, 0건과 구분되지 않았다(PR #126 리뷰에서 재현).
+  const leftOf = new Map()
+  const countLeft = (ruleId, key) => {
+    const module = moduleOfRule(ruleId, specialistSections)
+    const left = leftOf.get(module) ?? { moved: 0, removed: 0 }
+    left[key] += 1
+    leftOf.set(module, left)
+  }
+  for (const entry of movedToOpenQuestions) countLeft(entry.ruleId, 'moved')
+  for (const ruleId of removedRuleIds) countLeft(ruleId, 'removed')
+
   // 결과를 수집한 모듈 이름(`prepare-verification.mjs --collect`의 `collected.sources`).
   // 이 목록이 있으면, 지적이 없는 섹션이 "0건"인지 "결과가 없다"인지 가를 수 있다 —
   // 실행이 실패한 모듈을 "지적 없음."으로 찍으면 0건과 구분되지 않는다. 목록이 없는
@@ -1210,12 +1262,21 @@ export function render(candidates, verdictByCandidateId, phaseByImpact, vocabula
   const emptyText = section => (collected && sourceOf(section) && !collected.has(sourceOf(section))
     ? NOT_COLLECTED
     : '지적 없음.')
+  // 그린 지적이 없는 섹션의 문장 — 빠진 지적이 있으면 그 수와 행선지를, 없으면 위의 판정을 쓴다
+  const emptyOrLeft = (section, module) => {
+    const left = leftOf.get(module)
+    return left ? leftAwayText(left) : emptyText(section)
+  }
 
   // 같은 자리(겹치는 줄)를 짚은 다른 규칙의 지적(`relatedCandidateIds`, prepare-verification이
   // 붙인다)을 리포트에서 부르는 이름. 이 리포트에 그려진 지적은 순번까지 붙은 이름으로,
   // 그려지지 않은 지적(범위 미확정으로 옮겨졌거나 삭제된 것)은 candidate ID와 그 사실로
   // 적는다 — 이름만 적으면 독자가 상세 지적에서 찾다 실패한다.
   const renderedName = new Map(numbered.map(candidate => [candidate.candidateId, candidate.renderedRuleId ?? candidate.ruleId]))
+  // 지적이 어느 모듈의 것인지 — 번호 모듈은 규칙 ID의 두 자리, 특수 패스는 카탈로그의 접두 목록(`rulePrefixes`)으로 찾은
+  // 패스다. 수학 패스는 `A`와 `C` 두 접두를 쓴다 — 접두를 모듈로 보면 `A-1`과 `C-1`이 서로 다른 모듈의 지적이 되어,
+  // 한 모듈의 지적끼리의 묶음이 공통 원인 묶음의 정의를 지나갔다(PR #126 리뷰에서 재현).
+  const moduleById = new Map(numbered.map(candidate => [candidate.candidateId, moduleOfRule(candidate.ruleId, specialistSections)]))
   // 각 관련 지적의 영향도 함께 적는다. 2026-11-10 full 실행은 같은 원인을 모듈 다섯이 냈는데 영향이 높음 둘·낮음 셋으로
   // 갈렸고, 이름만 적힌 줄로는 그것이 보이지 않았다. 판정 정책은 그대로다 — 갈린 것을 읽는 사람에게 보일 뿐이다.
   const impactOfId = new Map((candidates ?? []).map(candidate => [candidate.candidateId, candidate.impact]))
@@ -1225,6 +1286,15 @@ export function render(candidates, verdictByCandidateId, phaseByImpact, vocabula
       ? `${codeSpan(renderedName.get(id))}${impact ? ` (영향 ${impact})` : ''}`
       : `${codeSpan(id)} (상세 지적에 없음${impact ? ` · 영향 ${impact}` : ''})`
   })
+  // 공통 원인 묶음(`10-principles` 종합). 정의에 맞는 묶음만 쓴다 — 아래 상세 지적의 잇기와 요약의 묶음 블록이 같은 결과를 본다.
+  const synthesisCheck = options.synthesis !== undefined ? validateClusters(options.synthesis, renderedName, moduleById) : null
+  const clustersOf = candidate => (synthesisCheck?.clusters ?? [])
+    .filter(cluster => cluster.candidateIds.includes(candidate.candidateId))
+    .map(cluster => {
+      const others = cluster.candidateIds.filter(id => id !== candidate.candidateId && renderedName.has(id))
+        .map(id => `${codeSpan(renderedName.get(id))}${IMPACT_WORD[impactOfId.get(id)] ? ` (영향 ${IMPACT_WORD[impactOfId.get(id)]})` : ''}`)
+      return `「${escapeProse(cluster.title)}」: ${others.join(', ')}`
+    })
   const relatedNoteOf = candidate => ((candidate.relatedCandidateIds ?? []).some(id => impactOfId.has(id) && impactOfId.get(id) !== candidate.impact)
     ? `같은 자리 지적과 영향 판정이 갈렸다(이 지적: ${IMPACT_WORD[candidate.impact]}). 같은 결함인지는 읽고 판단한다`
     : null)
@@ -1232,14 +1302,29 @@ export function render(candidates, verdictByCandidateId, phaseByImpact, vocabula
   // 특수 패스에 실제로 찍혔다"를 센다 — 라벨을 받고도 어느 절에도 실리지 않는 길이 생기면
   // 그것이 #45가 말하는 조용한 소멸이다.
   let drawn = 0
-  const findingLines = candidate => {
+  // 특수 패스 자리마다 그린 상태 — 요약의 패스 표가 이 값을 옮긴다(오케스트레이터가 다시 쓰지 않는다)
+  const passStates = []
+  // 그린 지적의 목록 — 판정·요약·미해결을 쓰는 스크립트(`lib/report-sections.mjs`)가 이 목록만 본다. 리포트의 같은
+  // 지적이 상세 지적과 요약에서 다른 이름·다른 표기로 불리지 않게 한다.
+  const entries = []
+  const findingLines = (candidate, group) => {
     drawn += 1
     const verdict = verdictByCandidateId.get(candidate.candidateId)
     const disposition = verificationState === 'ran' || verificationState === 'disabled'
       ? dispositionOf(candidate, verdict, verificationState)
       : undefined
+    entries.push({
+      candidateId: candidate.candidateId, label: candidate.renderedRuleId ?? candidate.ruleId, ruleId: candidate.ruleId,
+      title: candidate.content.title, impact: candidate.impact, confidence: candidate.confidence,
+      severity: severityOf(candidate.impact, candidate.confidence), crossLabel: labelById.get(candidate.candidateId), disposition,
+      // 반박의 종류(C-6B) — 판정이 반박을 풀어 쓸 때 종류마다 뜻이 다르다. `location-wrong`은 검증자가 결함을 인정한 반박이라
+      // 「확인된 결함 아님」으로 쓰면 틀린다(PR #126 리뷰에서 재현)
+      ...(disposition === 'rejected' ? { rebuttalKind: verdict?.rebuttalKind ?? null } : {}),
+      anchor: candidate.location?.kind === 'unverified' ? null : anchorText(candidate.location), locationCheck: candidate.locationCheck, group,
+    })
     return renderFinding(candidate, {
       label: labelById.get(candidate.candidateId), vocabulary, related: relatedOf(candidate), relatedNote: relatedNoteOf(candidate),
+      clusters: clustersOf(candidate),
       evidence: evidenceLines(options.evidence?.get(candidate.candidateId)),
       // 이전 리뷰와의 관계(C-13)는 같은 결함인지 물은 판정과 이 지적의 최종 판정을 함께 본다.
       lineage: candidate.lineage ? finalizeCurrent(candidate.lineage, options.rechecks?.get(candidate.lineage.previousRef)) : undefined,
@@ -1265,20 +1350,26 @@ export function render(candidates, verdictByCandidateId, phaseByImpact, vocabula
     candidates: candidates.length, displayed: labelled.length, open: movedToOpenQuestions.length,
     removed: activeDeletionRemovals.high.length + activeDeletionRemovals.lowCount,
     highUpheld: 0, highRejected: 0, highUnverified: 0,
+    // 상세 지적에 그린 높은 영향 지적을 그 지적의 `교차검증:` 표기별로 센다 — 집계 줄이 지적 블록과 같은 말을 쓰게 한다
+    highByLabel: {},
   }
-  for (const { candidate } of labelled) {
+  for (const { candidate, label } of labelled) {
     if (candidate.impact !== 'high') continue
     const disposition = verificationState === 'ran' || verificationState === 'disabled'
       ? dispositionOf(candidate, verdictByCandidateId.get(candidate.candidateId), verificationState) : 'not-eligible'
     if (disposition === 'upheld') reviewCounts.highUpheld += 1
     else if (disposition === 'rejected') reviewCounts.highRejected += 1
     else reviewCounts.highUnverified += 1
+    if (label) reviewCounts.highByLabel[label] = (reviewCounts.highByLabel[label] ?? 0) + 1
   }
   if (verificationState === 'ran' || verificationState === 'disabled') {
     lines.push(
       `**지적 집계** — 후보 ${reviewCounts.candidates}건 = 상세 표시 ${reviewCounts.displayed}건 + 범위 미확정 ${reviewCounts.open}건 + 승인된 삭제 ${reviewCounts.removed}건.`,
-      `**높은 영향의 차단 후보** — 검증 유지 ${reviewCounts.highUpheld}건 · 반박 후 정책상 유지 ${reviewCounts.highRejected}건 · 검증 판정 없음/대상 아님/꺼짐 ${reviewCounts.highUnverified}건. 유지 판정은 영향도를 재판정한 결과가 아니다.`,
+      `**높은 영향의 차단 후보** — ${blockingBreakdown(reviewCounts, vocabulary)}. 유지 판정은 영향도를 재판정한 결과가 아니다.`,
       '건수는 지적 수다. 관련 지적은 같은 위치의 다른 주장일 수 있으며, 독립된 결함 수나 중복 제거 결과를 뜻하지 않는다.',
+      // 「지적 없음.」만 있는 절을 읽는 사람이 무엇을 보고 0건이 됐는지 묻는다(2026-12-21 두 리포트). 기록에 있는 것만 말한다.
+      // 그런 절이 하나도 없으면 아래에서 뺀다
+      NO_FINDINGS_NOTE,
       '',
     )
   }
@@ -1289,6 +1380,7 @@ export function render(candidates, verdictByCandidateId, phaseByImpact, vocabula
   const moduleKeys = [...new Set([
     ...moduleSections.map(section => section.id),
     ...numberedModules.map(candidate => candidate.ruleId.slice(0, 2)),
+    ...[...leftOf.keys()].filter(key => /^\d\d$/.test(key)),
   ])].sort()
 
   // 압축 규칙(fast)의 섹션은 모듈마다 따로 띄운 리뷰가 아니다. 그 사실을 섹션 앞에 적고, 지적이 있는 모듈만 그린다.
@@ -1299,7 +1391,8 @@ export function render(candidates, verdictByCandidateId, phaseByImpact, vocabula
     // 그릴 모듈 섹션이 없으면 그 이유를 적는다. 섹션이 하나도 없는 상세 지적은 잘린 것처럼 보인다 — 2026-11-10 PR #255 리포트가 그랬다.
     // 0건인지 결과를 모으지 못한 것인지는 다른 섹션과 같은 판정(`emptyText` — 수집 기록 대조)으로 가린다. 리뷰어가 실패한 실행에
     // "지적 없음"을 적으면, 같은 리뷰어의 결과가 여기서는 0건, 아래 `정확성`에서는 수집 실패로 읽힌다(PR #111 리뷰).
-    if (!numberedModules.length) {
+    // 빠진 지적이 있는 번호 모듈은 아래에서 제 섹션으로 그 사실을 적는다 — "지적 없음"이라고 하면 그 섹션과 어긋난다
+    if (!numberedModules.length && ![...leftOf.keys()].some(key => /^\d\d$/.test(key))) {
       const empty = emptyText(moduleSections[0])
       lines.push(empty === NOT_COLLECTED ? `규칙 모듈(${ids[0]}~${ids.at(-1)}): ${NOT_COLLECTED}` : `규칙 모듈(${ids[0]}~${ids.at(-1)})에서 나온 지적 없음.`, '')
     }
@@ -1307,14 +1400,15 @@ export function render(candidates, verdictByCandidateId, phaseByImpact, vocabula
 
   for (const key of moduleKeys) {
     const inModule = numberedModules.filter(candidate => candidate.ruleId.startsWith(`${key}-`))
-    if (!inModule.length && sectionById.get(key)?.onlyWithFindings) continue
+    // 지적이 있는 모듈만 싣는 섹션(fast)도, 지적이 모두 상세 지적에서 빠진 모듈은 싣는다 — 리뷰어가 지적을 낸 모듈이다
+    if (!inModule.length && !leftOf.has(key) && sectionById.get(key)?.onlyWithFindings) continue
     lines.push(`### ${key} ${titleById.get(key) ?? ''}`.trimEnd(), '')
     if (!inModule.length) {
-      lines.push(emptyText(sectionById.get(key)), '')
+      lines.push(emptyOrLeft(sectionById.get(key), key), '')
       continue
     }
     for (const candidate of inModule) {
-      lines.push(findingLines(candidate), '')
+      lines.push(findingLines(candidate, 'module'), '')
     }
   }
 
@@ -1358,18 +1452,24 @@ export function render(candidates, verdictByCandidateId, phaseByImpact, vocabula
           ? ' 기록이나 결과 파일이 있었지만 이 실행의 결과로 모으지 않았다.'
           : ''
         lines.push(`\`SKIPPED\` — 선택 패스, 이 실행에서 켜지 않았다(\`--${pass.id} on\` 없음) · 비차단${leftover}`, '')
+        passStates.push({ id: pass.id, title, state: 'skipped', reason: `선택 패스 — 이 실행에서 켜지 않았다(\`--${pass.id} on\` 없음)`, count: 0 })
         continue
       }
       if (!inPass.length) {
         // SKIPPED는 실행 계획(`--planned`)이 준 사유를 그대로 옮긴다. 사유가 없으면
         // 지어내지 않고 없다고 적는다.
+        const empty = pass.skipped ? null : emptyOrLeft(pass, title)
         lines.push(pass.skipped
           ? `\`SKIPPED\` — ${pass.skipped.reason ? escapeProse(pass.skipped.reason) : '사유가 기록되지 않았다'} · 비차단`
-          : emptyText(pass), '')
+          : empty, '')
+        passStates.push(pass.skipped
+          ? { id: pass.id, title, state: 'skipped', reason: pass.skipped.reason ? escapeProse(pass.skipped.reason) : '사유가 기록되지 않았다', count: 0 }
+          : { id: pass.id, title, state: empty === NOT_COLLECTED ? 'not-collected' : 'ran', count: 0, ...(leftOf.has(title) ? { left: leftOf.get(title) } : {}) })
         continue
       }
+      passStates.push({ id: pass?.id ?? title, title, state: 'ran', count: inPass.length })
       for (const candidate of inPass) {
-        lines.push(findingLines(candidate), '')
+        lines.push(findingLines(candidate, pass?.id ?? title), '')
       }
     }
   }
@@ -1380,8 +1480,109 @@ export function render(candidates, verdictByCandidateId, phaseByImpact, vocabula
     removedHigh: activeDeletionRemovals.high.length,
     removedLow: activeDeletionRemovals.lowCount,
   })
+  const noteAt = lines.indexOf(NO_FINDINGS_NOTE)
+  if (noteAt !== -1 && !lines.some(line => line === '지적 없음.' || /에서 나온 지적 없음\.$/.test(line))) lines.splice(noteAt, 1)
   const renderedById = new Map(numbered.map(candidate => [candidate.candidateId, candidate.renderedRuleId]))
-  return { markdown: lines.join('\n'), movedToOpenQuestions, activeDeletionRemovals, reviewCounts, renderedById }
+  return { markdown: lines.join('\n'), movedToOpenQuestions, activeDeletionRemovals, reviewCounts, renderedById, moduleById, entries, synthesisCheck, passStates }
+}
+
+/**
+ * 범위 미확정으로 옮긴 지적 하나를 렌더 결과(`render.json`)에 싣는 모양. 그 지적은 `미해결 / 후속 확인`이 유일한
+ * 자리다 — 상세 지적의 블록이 싣는 본문 · 근거 · 출처 패스 · 위치 줄을 함께 싣는다. 제목과 사유만 싣던 때에는 그 지적이
+ * 무슨 주장이었는지 리포트에서 사라졌다(PR #126 리뷰).
+ */
+export function movedFact(entry) {
+  return {
+    label: entry.ruleId, title: entry.content?.title ?? entry.title ?? '', reason: entry.reason ?? null,
+    impact: entry.impact ?? null,
+    anchor: entry.location && entry.location.kind !== 'unverified' ? anchorText(entry.location) : null,
+    // 렌더러가 그린 위치 줄(이미 마크다운) — 위치를 확인하지 못했거나 인용이 맞지 않은 사실도 이 줄에 있다
+    locationText: entry.location ? locationLine(entry) : null,
+    body: entry.content?.body ?? null,
+    evidence: entry.content?.evidence ?? null,
+    sources: entry.sources ?? [],
+  }
+}
+
+/**
+ * 그린 지적이 없는데 상세 지적에서 빠진 지적이 있는 섹션의 문장. 요약의 패스 표도 같은 말을 쓴다.
+ *
+ * @param {{ moved: number, removed: number }} left
+ */
+export function leftAwayText(left) {
+  const parts = [left.moved ? `범위 미확정 ${left.moved}건` : null, left.removed ? `반박돼 지운 ${left.removed}건` : null].filter(Boolean)
+  return `상세 지적에 남은 지적 없음 — 이 모듈의 지적 ${left.moved + left.removed}건(${parts.join(' · ')})은 \`미해결 / 후속 확인\`에 있다.`
+}
+
+export const NO_FINDINGS_NOTE = '「지적 없음.」은 그 모듈의 리뷰어가 결과를 냈고 지적이 0건이라는 뜻이다. 리뷰어는 리뷰 diff와 규칙 문서를 받는다 — diff 밖의 소스 파일을 열었는지는 기록되지 않으므로, 0건은 결함이 없다는 증명이 아니다.'
+
+/**
+ * 높은 영향의 차단 후보를 교차검증 표기 그대로 나눠 적는다. 리포트의 다른 자리(지적의 `교차검증:` 줄, 판정, 요약)와
+ * 같은 말을 쓴다 — 예전 줄은 "반박 후 정책상 유지"라고 적어 지적의 `반박됨 — 관찰 중`과 다른 말이 됐고, 오케스트레이터가
+ * 그 사이를 내부 단계 이름(`rollout-shadow`)으로 메웠다(2026-12-21 리포트). 0건인 표기는 적지 않는다. 순서는 계약의
+ * 교차검증 표기 목록 순서다.
+ */
+export function blockingBreakdown(reviewCounts, vocabulary) {
+  const byLabel = reviewCounts.highByLabel ?? {}
+  const order = Object.values(vocabulary?.crossVerification ?? {})
+  const labels = Object.keys(byLabel).filter(label => byLabel[label] > 0)
+    .sort((a, b) => (order.indexOf(a) === -1 ? order.length : order.indexOf(a)) - (order.indexOf(b) === -1 ? order.length : order.indexOf(b)))
+  const total = labels.reduce((sum, label) => sum + byLabel[label], 0)
+  return total ? `${total}건 — 교차검증 ${labels.map(label => `\`${label}\` ${byLabel[label]}건`).join(' · ')}` : '0건'
+}
+
+/**
+ * 규칙 ID가 속한 모듈의 이름 — 번호 모듈은 두 자리(`04`), 특수 패스는 카탈로그 접두 목록으로 찾은 패스의 표시명(`수학`).
+ * 접두를 찾지 못하면 접두 자체를 쓴다(섹션 헤딩과 같은 안전장치).
+ *
+ * @param {string} ruleId
+ * @param {Array<{ title: string, prefixes: string[] }>} passes
+ */
+export function moduleOfRule(ruleId, passes = []) {
+  const prefix = String(ruleId).split('-')[0]
+  if (/^\d\d$/.test(prefix)) return prefix
+  return passes.find(pass => Array.isArray(pass.prefixes) && pass.prefixes.includes(prefix))?.title ?? prefix
+}
+
+/**
+ * 공통 원인 묶음이 정의(`10-principles.md`: **서로 다른 모듈의 지적 둘 이상**이 같은 원인의 증상)에 맞는지 본다.
+ *
+ * 2026-12-21 두 실행의 종합은 8개 중 6개(지적 1건짜리 4개, 한 모듈짜리 2개), 1개 중 1개(`01-4`·`01-6`)가 정의에
+ * 어긋났다 — 종합 프롬프트를 오케스트레이터가 쓰면서 그 조건을 옮기지 않았다. 묶음의 수는 판정에도 실리므로 정의 밖
+ * 묶음을 그대로 그리면 "이 중 3건은 공통 원인 2개에서 나왔다"처럼 틀린 문장이 된다. 리포트에 그려진 지적만 센다
+ * (반박돼 지워졌거나 미해결로 옮긴 것은 리포트에서 찾을 수 없다). 모듈은 `moduleOfRule`이 카탈로그 접두 목록으로 가른
+ * 이름이다(`04-3` → `04`, `A-1`·`C-1` → `수학`) — 표기의 접두로 가르면 수학 패스의 두 접두가 서로 다른 모듈이 된다.
+ *
+ * @param {{ clusters?: unknown[] } | null} synthesis
+ * @param {Map<string, string>} renderedById  후보 ID → 리포트 표기
+ * @param {Map<string, string>} [moduleById]  후보 ID → 모듈 이름(`render`가 만든 것). 없으면 표기의 접두로 가른다
+ * @returns {{ clusters: Array<{ title: string, rootCause: string|null, candidateIds: string[] }>, dropped: Array<{ title: string, candidateIds: string[], reason: string }> }}
+ */
+export function validateClusters(synthesis, renderedById, moduleById = null) {
+  const clusters = []
+  const dropped = []
+  for (const cluster of Array.isArray(synthesis?.clusters) ? synthesis.clusters : []) {
+    const candidateIds = [...new Set((Array.isArray(cluster?.candidateIds) ? cluster.candidateIds : []).filter(id => typeof id === 'string' && id))]
+    if (!candidateIds.length) continue
+    const title = typeof cluster?.title === 'string' && cluster.title.trim() ? cluster.title : '(제목 없음)'
+    const shown = candidateIds.filter(id => renderedById.has(id))
+    const modules = new Set(shown.map(id => moduleById?.get(id) ?? String(renderedById.get(id)).split('-')[0]))
+    const reason = shown.length < 2
+      ? `리포트에 그려진 지적이 ${shown.length}건이다`
+      : modules.size < 2 ? `지적이 모두 한 모듈(${[...modules][0]})의 것이다` : null
+    if (reason) dropped.push({ title, candidateIds, reason })
+    else clusters.push({ title, rootCause: typeof cluster.rootCause === 'string' && cluster.rootCause.trim() ? cluster.rootCause : null, candidateIds })
+  }
+  return { clusters, dropped }
+}
+
+/**
+ * 종합이 문장 안에 쓴 후보 ID(`07-1#1`)를 리포트 표기로 바꾼다. `#1`은 내부 시도 번호라 리포트에서 찾을 수 없다.
+ * 리포트에 없는 후보는 `#n`만 떼고 둔다.
+ */
+export function relabelCandidateIds(text, renderedById) {
+  // 종합이 이미 backtick으로 감싼 ID(`` `07-1#1` ``)는 그 backtick째 바꾼다 — 감싼 채 두면 code span이 겹친다
+  return String(text).replace(/`?\b((?:\d\d|[A-Z]{1,3})-\d+#\d+)\b`?/g, (_, id) => `\`${renderedById.get(id) ?? id.replace(/#\d+$/, '')}\``)
 }
 
 /**
@@ -1397,24 +1598,32 @@ export function render(candidates, verdictByCandidateId, phaseByImpact, vocabula
  * @param {Map<string, string>} renderedById
  * @returns {string}
  */
-export function renderSynthesisBlock(synthesis, renderedById, { problem = null } = {}) {
+export function renderSynthesisBlock(synthesis, renderedById, { problem = null, moduleById = null } = {}) {
   const unrelated = '지적끼리의 관계는 묶지 않았다 — 같은 위치의 지적은 각 블록의 `관련 지적`을 본다.'
   // 종합 단계 실패는 리포트 실패가 아니다(full 스킬 `steps/synthesis.md`) — 읽지 못한 사유를 이 자리에 적고 넘어간다
   if (problem) return `**공통 원인 묶음** — 종합 결과(\`synthesis.json\`)를 쓸 수 없다: ${escapeProse(problem)}. ${unrelated}`
   if (synthesis === null) return `**공통 원인 묶음** — 종합 결과(\`synthesis.json\`)가 없다. ${unrelated}`
   if (!Array.isArray(synthesis?.clusters)) return `**공통 원인 묶음** — 종합 결과(\`synthesis.json\`)에 \`clusters\` 목록이 없다. ${unrelated}`
-  const clusters = synthesis.clusters.filter(cluster => Array.isArray(cluster?.candidateIds) && cluster.candidateIds.length)
-  if (!clusters.length) return '**공통 원인 묶음** — 종합이 돌았지만 묶은 원인이 없다.'
-  const label = id => (renderedById.has(id) ? codeSpan(renderedById.get(id)) : `${codeSpan(id)}(리포트에 없음)`)
+  const { clusters, dropped } = validateClusters(synthesis, renderedById, moduleById)
+  // 종합은 지적의 글만 받는다(`synthesis-prompt.mjs`) — 코드를 다시 읽지 않는다. 그 한계를 묶음 옆에 적는다
+  const limit = '종합은 지적의 글(제목·위치·본문)만 받고 코드를 다시 읽지 않는다 — 묶음은 원인 가설이고, 다른 모듈이 놓친 원칙 위반은 찾지 않는다.'
+  const droppedLine = dropped.length
+    ? [`정의(서로 다른 모듈의 지적 둘 이상)에 맞지 않아 뺀 묶음 ${dropped.length}개: ${dropped.map(one => `「${escapeProse(relabelCandidateIds(one.title, renderedById))}」(${one.reason})`).join(' · ')}.`]
+    : []
+  if (!clusters.length) {
+    return [`**공통 원인 묶음** — 종합이 돌았지만 정의에 맞게 묶은 원인이 없다. ${limit}`, ...(droppedLine.length ? ['', ...droppedLine] : [])].join('\n')
+  }
+  const label = id => (renderedById.has(id) ? codeSpan(renderedById.get(id)) : `${codeSpan(id.replace(/#\d+$/, ''))}(리포트에 없음)`)
   const shown = new Set(clusters.flatMap(cluster => cluster.candidateIds).filter(id => renderedById.has(id)))
   return [
-    `**공통 원인 묶음** — \`10-principles\` 종합이 지적 ${shown.size}건을 근본 원인 가설 ${clusters.length}개로 묶었다. 새 지적도 등급도 아니다 — 차단 여부는 각 지적의 등급을 따른다.`,
+    `**공통 원인 묶음** — \`10-principles\` 종합이 지적 ${shown.size}건을 근본 원인 가설 ${clusters.length}개로 묶었다. 새 지적도 등급도 아니다 — 차단 여부는 각 지적의 등급을 따른다. ${limit}`,
     '',
     ...clusters.flatMap(cluster => [
-      `- **${escapeProse(cluster.title ?? '(제목 없음)')}** — ${cluster.candidateIds.map(label).join(' · ')}`,
+      `- **${escapeProse(relabelCandidateIds(cluster.title, renderedById))}** — ${cluster.candidateIds.map(label).join(' · ')}`,
       // 종합은 문장을 "근본 원인 가설은 …"으로 시작하곤 한다 — 머리말과 겹치지 않게 뗀다
-      ...(cluster.rootCause ? [`  근본 원인 가설: ${escapeProse(String(cluster.rootCause).replace(/^근본 원인 가설은\s*/u, ''))}`] : []),
+      ...(cluster.rootCause ? [`  근본 원인 가설: ${escapeProse(relabelCandidateIds(String(cluster.rootCause).replace(/^근본 원인 가설은\s*/u, ''), renderedById))}`] : []),
     ]),
+    ...(droppedLine.length ? ['', ...droppedLine] : []),
   ].join('\n')
 }
 
@@ -1658,6 +1867,23 @@ if (process.argv[1] && process.argv[1].endsWith('render-findings.mjs')) {
     rechecks = new Map(list.map(verdict => [verdict.candidateId, verdict]))
   }
 
+  // full이면 종합 결과(`synthesis.json`)를 렌더 전에 읽는다 — 같은 묶음이 상세 지적의 잇기(`같은 공통 원인 묶음`)와
+  // 요약의 묶음 블록, 판정에 함께 쓰인다. 없거나 깨졌어도 멈추지 않는다(종합 단계 실패는 리포트 실패가 아니다).
+  const synthesisWanted = outPath !== undefined && workflow === 'full' && flag('dir') !== undefined
+  let synthesis = null
+  let synthesisProblem = null
+  if (synthesisWanted) {
+    const synthesisJson = join(flag('dir'), '.timing', `${flag('run')}.synthesis.json`)
+    if (existsSync(synthesisJson)) {
+      try {
+        synthesis = readJsonFile(synthesisJson)
+      } catch (error) {
+        synthesisProblem = `읽지 못했다(${error.message})`
+        process.stderr.write(`경고: 종합 결과를 읽지 못했다: ${synthesisJson} — ${error.message}. 공통 원인 묶음 자리와 \`미해결 / 후속 확인\`에 그 사유를 적었다\n`)
+      }
+    }
+  }
+
   // render는 그릴 수 없는 입력(닫힌 목록 밖 disposition, kind가 module도
   // pass도 아닌 section)을 만나면 던진다. 여기서 잡지 않으면 CLI가 raw
   // stack trace와 기본 종료 코드(1)로 죽는다 — 이 파일의 다른 모든
@@ -1676,6 +1902,7 @@ if (process.argv[1] && process.argv[1].endsWith('render-findings.mjs')) {
         evidence,
         rechecks,
         deletionGate,
+        ...(synthesisWanted && !synthesisProblem && Array.isArray(synthesis?.clusters) ? { synthesis } : {}),
       })
   } catch (error) {
     die(error.message)
@@ -1740,23 +1967,49 @@ if (process.argv[1] && process.argv[1].endsWith('render-findings.mjs')) {
   // 자리에 끼운다. 종합 결과가 없거나 깨졌어도 쓴다(그 사유를 적은 문장) — 파일이 없으면 조립이 그 자리를 채울 근거가
   // 없고, 종합 단계 실패로 상세 지적까지 멈추면 안 된다(PR #115 리뷰: 잘린 JSON 하나로 .findings.md가 안 써졌다).
   // 그래서 상세 지적을 먼저 쓰고 이 조각을 뒤에 쓴다.
-  if (outPath !== undefined && workflow === 'full' && flag('dir') !== undefined) {
-    const synthesisJson = join(flag('dir'), '.timing', `${flag('run')}.synthesis.json`)
-    let synthesis = null
-    let problem = null
-    if (existsSync(synthesisJson)) {
-      try {
-        synthesis = readJsonFile(synthesisJson)
-      } catch (error) {
-        problem = `읽지 못했다(${error.message})`
-        process.stderr.write(`경고: 종합 결과를 읽지 못했다: ${synthesisJson} — ${error.message}. 공통 원인 묶음 자리에 그 사유를 적었다 — \`미해결 / 후속 확인\`에도 옮긴다\n`)
-      }
-    }
+  if (synthesisWanted) {
     const synthesisOut = join(flag('dir'), '.timing', `${flag('run')}.synthesis.md`)
     try {
-      writeOutFile(synthesisOut, `${renderSynthesisBlock(synthesis, output.renderedById, { problem })}\n\n출처: \`render-findings.mjs\` · 공통 원인 묶음 · 실행 ID ${codeSpan(sourceRunId ?? '')}\n`)
+      writeOutFile(synthesisOut, `${renderSynthesisBlock(synthesis, output.renderedById, { problem: synthesisProblem, moduleById: output.moduleById })}\n\n출처: \`render-findings.mjs\` · 공통 원인 묶음 · 실행 ID ${codeSpan(sourceRunId ?? '')}\n`)
     } catch (error) {
       die(`공통 원인 묶음을 쓰지 못했다: ${synthesisOut} — ${error.message}`)
+    }
+  }
+  // 그린 지적의 목록과 집계(`.timing/<실행 이름>.render.json`) — 조립(`assemble-report.mjs`)이 판정·요약·도구 실행 결과·
+  // 미해결을 이 파일과 스냅숏·도구 결과·기록에서 쓴다. 2026-12-21 두 리포트는 그 칸을 오케스트레이터가 써서 실행마다 다른
+  // 말이 들어갔다("반박 후 정책상 유지", "rollout-shadow 정책상 관찰용", "중복 검색"). 상세 지적의 해시를 함께 적어
+  // 조립이 같은 렌더의 결과인지 대조한다.
+  if (outPath !== undefined && flag('dir') !== undefined && typeof sourceRunId === 'string' && sourceRunId) {
+    const factsOut = join(flag('dir'), '.timing', `${flag('run')}.render.json`)
+    const synthesisState = !synthesisWanted ? 'not-applicable'
+      : synthesisProblem ? 'unreadable'
+        : synthesis === null ? 'missing'
+          : !Array.isArray(synthesis?.clusters) ? 'no-clusters-list' : 'ok'
+    const check = output.synthesisCheck ?? { clusters: [], dropped: [] }
+    const label = id => output.renderedById.get(id) ?? id.replace(/#\d+$/, '')
+    const facts = {
+      schemaVersion: 1,
+      kind: 'render-facts',
+      runId: sourceRunId,
+      workflow,
+      findingsSha256: createHash('sha256').update(markdown).digest('hex'),
+      verificationState,
+      blockingLine: verificationState === 'ran' || verificationState === 'disabled' ? blockingBreakdown(output.reviewCounts, vocabulary.value) : null,
+      entries: output.entries,
+      passStates: output.passStates,
+      moved: output.movedToOpenQuestions.map(movedFact),
+      removals: output.activeDeletionRemovals,
+      synthesis: {
+        state: synthesisState,
+        ...(synthesisProblem ? { problem: synthesisProblem } : {}),
+        clusters: check.clusters.map(cluster => ({ title: relabelCandidateIds(cluster.title, output.renderedById), labels: cluster.candidateIds.map(label) })),
+        dropped: check.dropped.map(one => ({ title: relabelCandidateIds(one.title, output.renderedById), reason: one.reason })),
+      },
+    }
+    try {
+      writeOutFile(factsOut, `${JSON.stringify(facts, null, 2)}\n`)
+    } catch (error) {
+      die(`렌더 결과를 쓰지 못했다: ${factsOut} — ${error.message}`)
     }
   }
 }

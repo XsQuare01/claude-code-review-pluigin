@@ -1,7 +1,7 @@
 import * as nodeFs from 'node:fs'
 
 import { writeTextAtomic } from './atomic-write.mjs'
-import { REUSE_STATUSES, lastReuseModuleStart, reuseState, reuseStateBefore } from './reuse-state.mjs'
+import { REUSE_LIMIT_TEXT, REUSE_STATUSES, lastReuseModuleStart, reuseState, reuseStateBefore } from './reuse-state.mjs'
 import { outsideSummary } from './review-scope.mjs'
 
 import { codeSpan, dispositionOf, escapeProse } from '../render-findings.mjs'
@@ -302,6 +302,17 @@ function reuseSummaryOf(events, { context, routedReuse, now }) {
     candidates: sum.candidates + (target.limits?.omittedCandidates ?? 0), hits: sum.hits + (target.limits?.omittedHits ?? 0),
     quotes: sum.quotes + (target.limits?.truncatedQuotes ?? 0),
   }), { candidates: 0, hits: 0, quotes: 0 }) : null
+  // 부분 완료 대상이 어느 상한에 닿았는지 — 상한마다 뜻이 다르다. 후보 · hit · 시간 상한은 후보를 덜 받았고, 원문 길이
+  // 상한만 닿은 대상은 후보를 다 받고 원문만 잘렸다(2026-12-21 modified-at 실행: 부분 완료 7개 중 1개가 원문만 잘렸다).
+  // 상한에 닿지 않고 검색 일부가 오류로 끝나도 부분 완료다 — 그 대상은 상한으로 세지 않고 따로 센다(PR #126 리뷰).
+  const reachedOf = target => (Array.isArray(target.limits?.reached) ? target.limits.reached : [])
+  const partialTargets = doc ? doc.targets.filter(target => target.status === 'partial') : []
+  const partialBy = doc && partialTargets.length ? {
+    ...Object.fromEntries(REUSE_LIMIT_TEXT.map(([limit]) => [limit, partialTargets.filter(target => reachedOf(target).includes(limit)).length])),
+    limited: partialTargets.filter(target => reachedOf(target).length > 0).length,
+    errorsOnly: partialTargets.filter(target => reachedOf(target).length === 0).length,
+    quoteOnly: partialTargets.filter(target => reachedOf(target).length > 0 && reachedOf(target).every(limit => limit === 'quote')).length,
+  } : null
   // 끝나지 않은 검색은 계획·시작까지 갔는지를 함께 싣는다. 계획이 없던 검색도 상한 뒤에는 timed-out으로 풀리는데,
   // 그것을 "기다렸다"로만 그리면 검색이 돌지 않았다는 사실이 숨는다.
   const notStarted = !state.planned ? '검색 계획(`reuse.planned`)이 없다' : !state.started ? '계획했지만 시작하지 않았다(`reuse.start` 없음)' : null
@@ -324,6 +335,7 @@ function reuseSummaryOf(events, { context, routedReuse, now }) {
     ...(state.done && isObject(state.done.targets) ? { targets: state.done.targets } : {}),
     ...(atDispatch ? { givenTo05: usable(atDispatch) && atDispatch.searchId === state.searchId } : {}),
     ...(omitted ? { omitted } : {}),
+    ...(partialBy ? { partialBy } : {}),
     ...(isObject(routedReuse) ? {
       verification: {
         crossFileEvidence: routedReuse.crossFileEvidence ?? 0, newlyEligible: routedReuse.newlyEligible ?? 0,
@@ -771,8 +783,13 @@ function comparisonMarkdown(comparison) {
  */
 export function renderSnapshotMarkdown(snapshot) {
   const { counts, modules } = snapshot.scope
+  // 적용 수가 무엇으로 이뤄졌는지 함께 적는다 — 2026-12-21 리포트는 "적용 20개"(번호 모듈 19 + 예외 패스)와 요약의 "번호
+  // 모듈 19개"가 같은 리포트 안에서 달라 보였다
+  const appliedOf = kind => modules.filter(module => module.kind === kind && module.state !== 'skipped' && module.state !== 'unknown').length
+  const makeup = [['module', '번호 모듈'], ['digest', '압축 규칙 리뷰어'], ['pass', '특수 패스']]
+    .map(([kind, text]) => [text, appliedOf(kind)]).filter(([, n]) => n > 0).map(([text, n]) => `${text} ${n}`).join(' · ')
   const lines = [
-    `**검토 상태: ${STATUS_TEXT[snapshot.status]}** — 적용 ${counts.applied}개 중 수집 ${counts.ok} · \`FAILED\` ${counts.failed} · 결과 없음 ${counts.missing} (띄우지 않음: \`SKIPPED\` ${counts.skipped} · \`UNKNOWN\` ${counts.unknown})`,
+    `**검토 상태: ${STATUS_TEXT[snapshot.status]}** — 적용 ${counts.applied}개${makeup ? `(${makeup})` : ''} 중 수집 ${counts.ok} · \`FAILED\` ${counts.failed} · 결과 없음 ${counts.missing} (띄우지 않음: \`SKIPPED\` ${counts.skipped} · \`UNKNOWN\` ${counts.unknown})`,
   ]
   const rows = modules.filter(module => module.state !== 'ok').map(module => {
     const reason = module.state === 'failed'
@@ -784,6 +801,13 @@ export function renderSnapshotMarkdown(snapshot) {
     return `| ${codeSpan(module.name)} | ${state} | ${module.state === 'missing' ? reason.replace(/^결과 없음 — /, '') : reason} |`
   })
   if (rows.length) lines.push('', '| 모듈 | 상태 | 사유 |', '|------|------|------|', ...rows)
+  // 워크플로우가 덧붙이던 줄 — 2.31.7까지 오케스트레이터가 틀을 보고 썼다. 같은 사실이라 여기서 쓴다
+  if (modules.some(module => module.kind === 'digest')) {
+    lines.push('', '리뷰어 하나(`fast`)가 압축 규칙 · 공통 규칙 · 정확성 기준을 한 패스에서 봤다 · 교차검증: 꺼짐(fast는 하지 않는다).')
+  } else if (snapshot.run?.workflow === 'full') {
+    // `10-principles`는 모듈 표에 없다 — 빠진 것이 아니라 독립 패스로 돌지 않는다(2026-12-21 사용자 질문: "10번은 왜 없나")
+    lines.push('', '`10-principles`(개발 원칙)는 독립 패스로 띄우지 않는다 — 교차검증 뒤 종합 단계에서 서로 다른 모듈의 지적을 공통 원인으로 묶는 데 쓰고, 결과는 `요약`의 공통 원인 묶음이다.')
+  }
 
   const halted = snapshot.dispatch?.halted
   if (halted?.reason === 'agent-unavailable') {
@@ -848,6 +872,9 @@ function reuseLine(reuse, target, verificationState) {
     reuse.omitted.quotes ? `잘린 원문 ${reuse.omitted.quotes}개` : null,
   ].filter(Boolean) : []
   const omitted = omittedParts.length ? ` (상한으로 ${omittedParts.join(' · ')})` : ''
+  const by = reuse.partialBy
+  const reached = by ? REUSE_LIMIT_TEXT.filter(([key]) => by[key]).map(([key, text]) => `${text} ${by[key]}`).join(' · ') : ''
+  const reachedText = `${reached ? ` 부분 완료 대상이 닿은 상한: ${reached}${by.quoteOnly ? `(원문 길이만 닿은 대상 ${by.quoteOnly}개는 후보를 다 받았다)` : ''}.` : ''}${by?.errorsOnly ? ` 상한이 아니라 검색 일부가 오류로 끝나 부분 완료인 대상 ${by.errorsOnly}개.` : ''}${targets.failed ? ` 실패한 대상 ${targets.failed}개는 git 검색이 한 번도 끝나지 않았다 — 상한이 아니다.` : ''}`
   const where = `HEAD ${codeSpan(short(target.head))}${'baseHead' in target && target.baseHead !== target.mergeBase ? ` · base 끝 ${codeSpan(short(target.baseHead))}` : ''}`
   // 검증을 끈 실행은 그 지적을 검증하지 않았다 — 보냈다고 쓰지 않는다(C-6B)
   const verification = !reuse.verification?.crossFileEvidence ? ''
@@ -855,5 +882,5 @@ function reuseLine(reuse, target, verificationState) {
       ? ` 다른 파일과 견준 05-7 지적 ${reuse.verification.crossFileEvidence}개 — 검증을 끈 실행이라 검증하지 않았다.`
       : ` 다른 파일과 견준 05-7 지적 ${reuse.verification.crossFileEvidence}개를 검증으로 보냈다(검증 작업 ${reuse.verification.verificationTasksAdded >= 0 ? '+' : ''}${reuse.verification.verificationTasksAdded}).`
   const missed = reuse.givenTo05 === false ? ' 다만 05는 이 결과가 나오기 전에 돌아 검색 근거 없이 리뷰했다.' : ''
-  return `**기존 구현 검색** — 검색 대상 ${total}개 중 ${parts || '0'}${omitted}. ${where}에서 찾았다.${missed}${verification}`
+  return `**기존 구현 검색** — 검색 대상 ${total}개 중 ${parts || '0'}${omitted}.${reachedText} ${where}에서 찾았다.${missed}${verification}`
 }

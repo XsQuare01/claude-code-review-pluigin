@@ -36,6 +36,7 @@ import { hostCapabilities } from './lib/hosts.mjs'
 import { readJsonFile, readTextFile } from './lib/read-text.mjs'
 import { REUSE_MODULE, REUSE_STATUSES, reuseState, reuseStateBefore } from './lib/reuse-state.mjs'
 import { moduleOutcomes } from './lib/run-record.mjs'
+import { recomputedVerdict } from './lib/report-parts.mjs'
 import { CANCEL_REASONS, HALT_REASONS, STAGES, endState, haltOf, resultBindingProblems } from './lib/task-ledger.mjs'
 import { runNameProblem } from './lib/run-name.mjs'
 
@@ -171,6 +172,8 @@ const PHASES = new Map([
   // 정한다), `reuse.start`·`reuse.done`은 검색 스크립트가 직접 남긴다. 오케스트레이터가 끝을 만들어 채우지 않는다.
   ['reuse.planned', { required: ['searchId', 'scopeSha256', 'plan'], structured: [], allowed: ['runId', 'head', 'baseHead', 'waitSec'] }],
   ['reuse.start', { required: ['searchId', 'plan'], structured: [], allowed: ['planSha256'] }],
+  // 작업 대장이 검색 때문에 05를 처음 잡아 둔 때(`review-tasks.mjs next`). 05가 기다린 시간을 이 줄부터 잰다
+  ['reuse.held', { required: ['module'], structured: [], allowed: ['searchId', 'state', 'until'] }],
   // `problems`: 실패한 검색의 사유 문장(앞 5개) — 스냅숏이 실패를 그릴 때 사유 코드와 함께 적는다
   ['reuse.done', { required: ['searchId', 'status'], structured: ['targets', 'problems'], allowed: ['reason', 'out', 'outSha256', 'planSha256', 'durationSec'] }],
   // `profile`: 3a(1)의 프로젝트 프로파일 한 줄 — 작업 대장이 모든 모듈 프롬프트에 붙인다
@@ -202,14 +205,14 @@ const PHASES = new Map([
   ['tool.skipped', { required: ['name', 'reasonCode'], structured: [], allowed: ['reason'] }],
   // 실패한 도구를 다른 트리와 비교하지 않은 이유(C-6). `reasonCode`는 닫힌 목록(`TOOL_UNCOMPARED_REASONS`)이다.
   // 흐름(review-flow)은 실패한 도구마다 비교 실행이나 이 줄이 있어야 렌더로 간다.
-  ['tool.uncompared', { required: ['name', 'callId', 'reasonCode', 'reason'], structured: [], allowed: [] }],
+  ['tool.uncompared', { required: ['name', 'callId', 'reasonCode', 'reason'], structured: [], allowed: ['source'] }],
   ['tool.done', { required: ['name', 'exit', 'treeSha'], structured: ['failing', 'failureFiles'], allowed: ['failedNow', 'failedBaseline', 'attempt', 'callId', 'candidateId', 'evidenceId', 'compares', 'tree', 'launched', 'packageRoot', 'folderReason'] }],
   ['crossverify.start', { required: ['targets'], structured: [], allowed: ['round'] }],
   ['crossverify.end', { required: ['upheld', 'rejected'], structured: [], allowed: ['needsContext', 'noVerdict', 'malformedTasksCorrected', 'countsFrom'] }],
   ['synthesis.start', { required: [], structured: [], allowed: ['findings'] }],
   ['synthesis.end', { required: [], structured: [], allowed: ['clusters'] }],
   ['render.start', { required: ['findings'], structured: [], allowed: [] }],
-  ['render.wrote', { required: ['path', 'lines'], structured: [], allowed: [] }],
+  ['render.wrote', { required: ['path', 'lines'], structured: [], allowed: ['verdict', 'sha256'] }],
   ['run.end', { required: ['verdict'], structured: [], allowed: ['usageSource', 'costUsd', 'tokensCacheRead'] }],
 ])
 
@@ -274,6 +277,26 @@ const TOOL_SKIP_REASONS = ['user-request', 'no-script', 'deps-missing', 'no-pack
 
 /** full이 기본으로 돌리는 도구(C-6). 도구마다 `tool.start`나 `tool.skipped`가 있어야 한다 — 이름은 `review-tool.mjs --name` 그대로다. */
 const GATE_TOOLS = ['lint', 'typecheck', 'test']
+
+/** `since`(예: [2, 31, 9]) 버전부터의 기록인가. 버전을 읽지 못하면(개발 · 테스트 기록) 그렇다고 본다. */
+function recordedSince(version, since) {
+  const parts = String(version ?? '').match(/^(\d+)\.(\d+)\.(\d+)/)
+  if (!parts) return true
+  const at = parts.slice(1).map(Number)
+  for (let index = 0; index < 3; index += 1) if (at[index] !== since[index]) return at[index] > since[index]
+  return true
+}
+
+/** `reuse.held`를 05 차례가 왔을 때만 남기는 버전(2.31.9)부터의 기록인가. */
+const recordsReuseHold = version => recordedSince(version, [2, 31, 9])
+
+/**
+ * 조립(`assemble-report.mjs`)이 `render.wrote`를 남기는 실행인가 — full · fast, 2.31.9부터. 그 실행의 `render.wrote`는
+ * 리포트 파일의 해시와 기록에서 다시 고른 판정이 맞아야 받는다.
+ */
+const assemblesReport = start => ['full', 'fast'].includes(start?.workflow) && recordedSince(start?.version, [2, 31, 9])
+
+const sha256Of = path => createHash('sha256').update(readFileSync(path)).digest('hex')
 
 const CLOSED_VALUES = new Map([
   ['run.start', { reuseSearch: ['planned'], toolRun: ['required'], modulePrompts: ['script'], verify: ['selective', 'exhaustive', 'off'] }],
@@ -858,6 +881,13 @@ if (has('check')) {
       if (reportDir !== resolve(dir)) {
         problems.push(`사이드카와 리포트가 다른 디렉터리에 있다: 기록은 \`${resolve(dir)}\`, 리포트는 \`${reportDir}\`. C-9는 사이드카를 리포트 디렉터리 아래 \`.timing\`에 둔다`)
       }
+      // 조립이 남긴 해시와 지금 리포트가 다르면 조립한 뒤에 누가 고친 것이다 — 기록의 판정이 그 리포트의 것이 아니다
+      if (typeof wrote.sha256 === 'string') {
+        const now = existsSync(wrote.path) ? sha256Of(wrote.path) : null
+        if (now !== wrote.sha256) {
+          problems.push(`리포트가 조립한 것과 다르다: \`render.wrote\`의 해시 \`${wrote.sha256.slice(0, 12)}\`, 지금 ${now ? `\`${now.slice(0, 12)}\`` : '파일 없음'}. 조립한 뒤에 리포트를 고쳤다 — 판정과 네 섹션이 기록과 맞는지 알 수 없다`)
+        }
+      }
     }
   }
 
@@ -1335,7 +1365,10 @@ if (has('summary')) {
   }
 
   // 기존 구현 검색(C-6C)의 시간. 검색은 다른 모듈과 겹쳐 돌므로 단계 시간을 더하면 지연이 부풀려진다 —
-  // 첫 디스패치까지, 검색 경과, 05가 검색을 기다린 시간(첫 디스패치→검색 해제), 전체를 따로 낸다.
+  // 첫 디스패치까지, 검색 경과, 05가 검색을 기다린 시간, 전체를 따로 낸다.
+  // 05가 기다린 시간은 05 차례가 왔는데(슬롯과 호출이 남았는데) 검색이 풀리지 않아 작업 대장이 잡아 둔 때(`reuse.held`)부터
+  // 검색이 풀린 때까지다. 2.31.7까지는 첫 디스패치부터, 2.31.8은 슬롯이 모두 찬 때부터 재서, 둘째 묶음에서 띄워져 기다린 적
+  // 없는 05도 「05 대기 47s」로 적었다(2026-12-21 실행, PR #126 리뷰). 2.31.9 이전 기록은 재지 않는다.
   // 검색을 예정하지 않은 예전 기록에는 이 줄이 없다.
   {
     const reuse = reuseState(events)
@@ -1348,9 +1381,13 @@ if (has('summary')) {
       const search = !reuse.started ? `검색 시작 기록 없음(${reuse.state})`
         : searchEnd ? `검색 ${secondsOf(ms(searchEnd) - ms(reuse.started))}(${reuse.done ? reuse.status : reuse.state})`
           : `검색 끝 기록 없음(${reuse.state})`
-      const waited = !firstDispatch ? '05 대기 미측정(디스패치 기록 없음)'
-        : reuse.released ? `05 대기 ${secondsOf(Math.max(0, Date.parse(reuse.releasedAt) - ms(firstDispatch)))}(첫 디스패치→검색 해제)`
-          : '05 대기 중(검색이 아직 풀리지 않았다)'
+      const reuseFirstStart = events.find(event => event?.phase === 'module.start' && event.module === REUSE_MODULE)
+      const held = events.find(event => event?.phase === 'reuse.held' && (!reuseFirstStart || ms(event) <= ms(reuseFirstStart)))
+      const waited = !reuse.released ? '05 대기 중(검색이 아직 풀리지 않았다)'
+        : !recordsReuseHold(runStart?.version) ? '05 대기 미측정(05 차례에 검색이 막았는지 남기지 않은 2.31.9 이전 기록)'
+          : held ? `05 대기 ${secondsOf(Math.max(0, Date.parse(reuse.releasedAt) - ms(held)))}(05 차례가 왔는데 검색이 풀리지 않은 때→검색 해제)`
+            : reuseFirstStart ? '05 대기 없음(05 차례에 검색이 이미 풀렸다)'
+              : '05 대기 미측정(05 시작 기록 없음)'
       out.push('', `**기존 구현 검색** ${[
         firstDispatch ? `첫 디스패치까지 ${secondsOf(ms(firstDispatch) - ms(runStart))}` : '첫 디스패치 기록 없음',
         search, waited, `전체 ${secondsOf(ms(events.at(-1)) - ms(runStart))}`,
@@ -1609,6 +1646,14 @@ const data = (() => {
   if (phase === 'modules.planned' && Number.isInteger(data.applied) && Number.isInteger(data.candidates) && data.applied > data.candidates) {
     die(`\`modules.planned\`의 applied ${data.applied}가 candidates ${data.candidates}보다 크다 — 남기지 않았다. applied는 적용한 번호 모듈만 센다(Props·수학·예외·정확성 패스는 빼고 센다)`)
   }
+  // 지침 파일이 비교를 막았다는 이유에는 그 파일 경로를 남긴다. 2026-12-21 sidiz 리포트는 사용자 홈의 전역 지침을
+  // "저장소 지침"이라고 적었다 — 경로가 기록에 있으면 조립이 그대로 옮긴다. 거부해도 같은 명령을 source와 함께 다시 부르면 된다.
+  if (phase === 'tool.uncompared' && data.reasonCode === 'instructions') {
+    if (typeof data.source !== 'string' || !data.source.trim()) {
+      die('`tool.uncompared`의 reasonCode instructions에는 source(비교를 막은 지침 파일의 경로)가 필요하다 — 남기지 않았다. `--set source=<지침 파일의 절대 경로>`를 붙여 다시 부른다')
+    }
+    if (!existsSync(data.source)) die(`\`tool.uncompared\`의 source ${JSON.stringify(data.source)}가 없다 — 남기지 않았다. 비교를 막은 지침 파일의 실제 경로(절대 경로)를 준다`)
+  }
   if (absent.length) {
     process.stderr.write(`경고: \`${phase}\`에 ${absent.join(', ')}가 없다 (C-9 표가 요구한다)\n`)
   }
@@ -1627,6 +1672,40 @@ const data = (() => {
 }
 
 const { events } = readLines()
+
+// 리포트를 쓴 기록(`render.wrote`)은 조립이 남긴다(full · fast, 2.31.9부터). 받기 전에 두 가지를 맞춰 본다:
+//   - `path`의 파일이 지금 `sha256`과 같은가 — 조립한 리포트가 맞는가
+//   - `verdict`가 이 실행의 렌더 결과 · 스냅숏에서 다시 고른 판정과 같은가
+// 2.31.8까지는 조립이 낸 판정을 오케스트레이터가 옮겨 적었고, 조립은 `partial`을 냈는데 `render.wrote`와 `run.end`에
+// 둘 다 `blocking`을 적으면 검사를 지나갔다(PR #126 리뷰에서 재현). 손으로 남긴 `render.wrote`도 같은 검사를 받는다.
+if (phase === 'render.wrote' && assemblesReport(events.find(event => event?.phase === 'run.start'))) {
+  const start = events.find(event => event?.phase === 'run.start')
+  const by = '리포트와 이 줄은 assemble-report.mjs가 쓴다 — 손으로 남기지 말고 조립을 다시 돌린다'
+  if (typeof data.sha256 !== 'string' || typeof data.verdict !== 'string') die(`\`render.wrote\`에 sha256과 verdict가 없다 — ${by}`)
+  const reportPath = String(data.path)
+  if (!existsSync(reportPath)) die(`\`render.wrote\`의 path ${reportPath}에 리포트가 없다 — ${by}`)
+  const actual = sha256Of(reportPath)
+  if (actual !== data.sha256) die(`\`render.wrote\`의 sha256이 ${reportPath}의 지금 해시(${actual.slice(0, 12)})와 다르다 — 조립한 리포트가 아니다. ${by}`)
+  const recomputed = recomputedVerdict({ dir, run, runId: start.runId })
+  if (recomputed.problem) die(`\`render.wrote\`의 판정을 기록에서 다시 고르지 못했다 — ${recomputed.problem}`)
+  if (recomputed.verdict !== data.verdict) die(`\`render.wrote\`의 verdict ${JSON.stringify(data.verdict)}가 렌더 결과 · 스냅숏에서 다시 고른 판정 ${JSON.stringify(recomputed.verdict)}과 다르다 — ${by}`)
+}
+
+// `run.end`는 이 구간에서 조립이 남긴 판정만 받는다. 판정은 조립이 렌더 결과와 스냅숏에서 고른다 — 오케스트레이터가 다시
+// 고르면 리포트의 판정과 기록의 판정이 갈린다. 조립한 뒤에 리포트를 고쳤으면 기록의 판정이 그 리포트의 것이 아니다.
+if (phase === 'run.end' && typeof data.verdict === 'string') {
+  const lastResume = events.map(event => event?.phase).lastIndexOf('run.resume')
+  const wrote = events.slice(lastResume + 1).filter(event => event?.phase === 'render.wrote').at(-1)
+  if (typeof wrote?.verdict === 'string' && wrote.verdict !== data.verdict) {
+    die(`\`run.end\`의 verdict ${JSON.stringify(data.verdict)}가 리포트를 조립한 판정(render.wrote의 ${JSON.stringify(wrote.verdict)})과 다르다 — 남기지 않았다. \`--set verdict=${wrote.verdict}\`로 다시 부른다`)
+  }
+  if (typeof wrote?.sha256 === 'string' && typeof wrote.path === 'string') {
+    const now = existsSync(wrote.path) ? sha256Of(wrote.path) : null
+    if (now !== wrote.sha256) {
+      die(`${wrote.path}이 조립한 리포트와 다르다(${now ? `지금 해시 ${now.slice(0, 12)}` : '파일 없음'} · 조립 ${wrote.sha256.slice(0, 12)}) — 남기지 않았다. 조립한 뒤에 리포트를 고치지 않는다 — 틀을 고쳐 assemble-report.mjs를 다시 돌린 뒤 \`run.end\`를 남긴다`)
+    }
+  }
+}
 
 // full 워크플로우의 producer 결과는 받는 즉시 `<run>.<모듈>.json`으로 남는다 —
 // `prepare-verification.mjs --collect`가 그 파일에서 입력을 모은다. 2026-09-30 실행은

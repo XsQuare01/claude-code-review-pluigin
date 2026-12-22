@@ -394,6 +394,10 @@ export function decideNext({ stage, plan, fold, events, now, inflight = DEFAULT_
   const queued = after.filter(entry => entry.state === 'queued')
 
   const dispatch = []
+  // 잡아 두지 않았으면 이번에 나갔을 작업 — 차례가 왔을 때 슬롯과 호출이 남아 있었다. 슬롯이 모두 차 어차피 나갈 수 없던
+  // 작업은 여기 들지 않는다. 기록(`reuse.held`)은 05가 이 상태일 때만 남는다 — 2.31.8은 슬롯이 없을 때부터 남겨, 앞 묶음이
+  // 끝나기 전에 검색이 풀린 05에도 「05 대기 47s」를 적었다(PR #126 리뷰에서 재현).
+  const readyHeld = new Set()
   let halt = null
   if (budget.expired) {
     if (queued.length || cancel.length) halt = 'max-duration'
@@ -408,6 +412,7 @@ export function decideNext({ stage, plan, fold, events, now, inflight = DEFAULT_
           halt = 'max-tasks'
           break
         }
+        if (slots) readyHeld.add(entry.task)
         continue
       }
       if (!slots) break
@@ -423,7 +428,7 @@ export function decideNext({ stage, plan, fold, events, now, inflight = DEFAULT_
 
   const stopped = Boolean(halted) || halt !== null
   const waiting = queued.filter(entry => !dispatch.some(one => one.task === entry.task))
-  const held = waiting.filter(entry => hold.has(entry.task)).map(entry => ({ task: entry.task, ...hold.get(entry.task) }))
+  const held = waiting.filter(entry => hold.has(entry.task)).map(entry => ({ task: entry.task, ...hold.get(entry.task), ready: readyHeld.has(entry.task) }))
   // 단계가 끝났다는 것은 더 기다릴 것이 없다는 뜻이다. 멈춘 실행에서는 띄우지 못한 작업이 남아도
   // 끝이다 — 그 작업은 미검토 범위로 남는다.
   const complete = !stillRunning.length && !dispatch.length && (stopped || !waiting.length)

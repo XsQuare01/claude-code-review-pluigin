@@ -14,6 +14,19 @@ export const REUSE_MODULE = '05-structure'
 /** 검색 결과의 상태. `complete`는 계획한 검색을 다 했다는 뜻이지 같은 구현이 없다는 보장이 아니다. */
 export const REUSE_STATUSES = ['complete', 'partial', 'failed', 'not-applicable']
 
+/**
+ * 검색 대상 하나가 닿을 수 있는 상한(`reuse-context.mjs`의 `limits.reached`)과 리포트에 쓰는 이름. 스냅숏의 「기존 구현
+ * 검색」 줄과 리포트의 `미해결 / 후속 확인`이 이 표를 함께 쓴다. `candidates-total`은 전체 후보 상한을 대상에 나눌 때
+ * 후보를 뺀 대상에 붙는다 — 이 표에 없던 때에는 그 대상이 부분 완료로 세어지면서 어느 상한에도 들지 않았다(PR #126 리뷰).
+ */
+export const REUSE_LIMIT_TEXT = [
+  ['time', '시간 상한'],
+  ['hits', 'hit 상한'],
+  ['candidates', '대상별 후보 상한'],
+  ['candidates-total', '전체 후보 상한'],
+  ['quote', '원문 길이 상한'],
+]
+
 /** 계획한 때부터 05가 검색을 기다리는 기본 상한(초). `reuse.planned`의 `waitSec`으로 바꾼다. */
 export const DEFAULT_REUSE_WAIT_SEC = 1800
 

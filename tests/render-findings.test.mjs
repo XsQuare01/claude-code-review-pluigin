@@ -10,6 +10,7 @@ import {
   validateCandidates, loadVocabulary, renderFinding, severityOf, escapeProse, codeSpan,
   withInstanceNumbers, labelFor, dispositionOf, compareCandidates, loadModuleSections, loadSpecialistPasses, render, lineageLine,
   checkCardinality, deletionBasis, deletionPhaseLine, gateDeletion, validateDeletionApproval, renderSynthesisBlock,
+  quoteBlock, NO_FINDINGS_NOTE, validateClusters, relabelCandidateIds, moduleOfRule, movedFact,
 } from '../scripts/render-findings.mjs'
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -498,12 +499,19 @@ test('quote 안의 빈 줄(개행 두 번)도 한 칸으로 접힌다 — 이건
 // renderFinding까지 내려가서 실제 위치 줄이 여전히 한 줄인지, 그리고
 // escapeProse 라운드에서 썼던 것과 같은 방식(line count)으로 확인한다 —
 // substring 매치는 줄이 샌 채로도 통과하기 때문이다.
-test('quote 안의 빈 줄이 있어도 위치 줄이 한 줄로 남고 finding 구조가 깨지지 않는다', () => {
+// 2026-12-21 리포트의 `05-2`: 13줄 인용을 code span 한 줄로 접어 읽을 수 없었다. 여러 줄 인용은 코드 블록으로 그린다.
+test('여러 줄 인용은 위치 줄 아래 코드 블록으로 그리고, 빈 줄이 있어도 블록이 닫힌 뒤 슬롯이 이어진다', () => {
   const md = renderFinding(ok({ location: { kind: 'verified', path: 'src/a.ts', line: 1, quote: 'a\n\nb' } }),
     { label: undefined, vocabulary: VOCAB })
   const lines = md.split('\n')
-  assert.equal(lines.length, 4, `위치 줄이 여러 줄로 샜다: ${JSON.stringify(lines)}`)
-  assert.equal(lines[2], '`src/a.ts:1` — `a b`')
+  assert.deepEqual(lines.slice(2, 8), ['`src/a.ts:1` — 인용 3줄:', '```ts', 'a', '', 'b', '```'])
+  assert.match(lines[8], /^본문: /)
+})
+
+test('인용 안의 backtick 울타리는 더 긴 울타리로 감싸 블록을 닫지 못하게 한다', () => {
+  assert.equal(quoteBlock('x\n```\ny', 'src/a.tsx'), '````tsx\nx\n```\ny\n````')
+  assert.equal(quoteBlock('한 줄', 'a.ts'), null)
+  assert.equal(quoteBlock('a\r\nb\n', 'notes'), '```\na\nb\n```')
 })
 
 // path도 같은 codeSpan을 타므로 값싼 확인 하나를 더 둔다.
@@ -849,7 +857,7 @@ test('기준이 맞는 승인이면 지우고, 상세 지적 맨 위에 삭제 �
   assert.doesNotMatch(out.stdout, /지적 04-3 1/, 'guard-exists 반박은 지워져야 한다')
   assert.match(out.stderr, /04-3 \(src\/a\.ts\): guard-exists/)
   // 결함을 인정한 반박은 승인이 있어도 지우지 않는다(#45)
-  assert.match(out.stdout, /#### 🔴 `04-4` 지적 04-4 1\n[^\n]*교차검증: `위치 이견 — 결함 유지`\n`src\/a\.ts:1` — `const a = 1`\n검증자가 짚은 위치\(대조하지 않음\): `src\/real\.ts:5` — `real\(\)`/)
+  assert.match(out.stdout, /#### 🔴 `04-4` 지적 04-4 1\n[^\n]*교차검증: `위치 이견 — 결함 유지`\n`src\/a\.ts:1` — `const a = 1`\n검증자가 짚은 위치\(실제 파일 내용과 맞춰 보지 않은 위치\): `src\/real\.ts:5` — `real\(\)`/)
   assert.doesNotMatch(out.stderr, /04-4/, '위치 이견은 삭제 알림에 오르지 않는다')
 })
 
@@ -988,7 +996,7 @@ test('CLI가 location-wrong 반박의 위치를 판정 파일에서 읽어 지�
   ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
   rmSync(dir, { recursive: true, force: true })
   assert.equal(out.status, 0, out.stderr)
-  assert.match(out.stdout, /#### 🔴 `04-3` 위치만 틀린 결함\n[^\n]*교차검증: `위치 이견 — 결함 유지`\n`src\/a\.ts:1` — `const a = 1`\n검증자가 짚은 위치\(대조하지 않음\): `src\/real\.ts:7` — `real\(\)`\n/)
+  assert.match(out.stdout, /#### 🔴 `04-3` 위치만 틀린 결함\n[^\n]*교차검증: `위치 이견 — 결함 유지`\n`src\/a\.ts:1` — `const a = 1`\n검증자가 짚은 위치\(실제 파일 내용과 맞춰 보지 않은 위치\): `src\/real\.ts:7` — `real\(\)`\n/)
 })
 
 // PR #85 리뷰 지적 2b/3 — CLI 전체 경로에서도 disabled가 검증 대상(VERIFY)
@@ -1108,14 +1116,55 @@ test('needs-context finding은 상세 지적에서 빠지고 이동 목록으로
   assert.doesNotMatch(markdown, /범위 미확정 지적/, '상세 지적 본문에 그대로 남아있다')
   assert.doesNotMatch(markdown, /교차검증: `범위 미확정`/, '라벨을 단 채로 상세 지적에 남아있다')
   assert.match(markdown, /상세 표시 0건 \+ 범위 미확정 1건/)
+  // 지적이 모두 옮겨진 모듈은 「지적 없음.」이 아니다 — 리뷰어가 지적을 냈고 그 지적이 어디 있는지 적는다(PR #126 리뷰)
+  assert.match(markdown, /### 04 상태와 Effect\n\n상세 지적에 남은 지적 없음 — 이 모듈의 지적 1건\(범위 미확정 1건\)은 `미해결 \/ 후속 확인`에 있다\./)
+  assert.doesNotMatch(markdown, /^지적 없음\.$/m)
+  assert.doesNotMatch(markdown, /「지적 없음\.」은/, '「지적 없음.」 절이 없으면 그 뜻을 푼 문장도 없다')
   assert.deepEqual(movedToOpenQuestions, [{
     id: '04-3#1', ruleId: '04-3', title: '범위 미확정 지적',
-    reason: '호출자를 diff 밖에서 확인해야 한다',
+    reason: '호출자를 diff 밖에서 확인해야 한다', impact: 'high',
     content: { title: '범위 미확정 지적', body: 'B' },
     location: { kind: 'verified', path: 'src/a.ts', line: 1, quote: 'const a = 1' },
     locationCheck: 'location-ok',
     sources: [],
   }])
+})
+
+// 범위 미확정으로 옮긴 지적은 `미해결 / 후속 확인`이 유일한 자리다. 렌더 결과에 제목과 사유만 싣던 때에는 그 지적의 본문 ·
+// 근거 · 출처 패스가 리포트에서 사라졌고, 지적이 모두 옮겨진 패스·모듈은 「지적 없음.」으로 찍혔다(PR #126 리뷰).
+test('범위 미확정으로 옮긴 지적은 본문 · 근거 · 출처 패스 · 위치를 들고, 그 모듈은 빠진 지적의 행선지를 적는다', () => {
+  const candidates = [
+    ok({ candidateId: 'A-1#1', ruleId: 'A-1', eligibility: 'VERIFY', sources: ['math', '04-state'],
+      location: { kind: 'unverified', reason: '인용한 줄이 diff에 없다' },
+      content: { title: '행렬 저장 순서', body: '열 우선으로 읽는다', evidence: '`m[i][j]`를 `m[j][i]`로 쓴다' } }),
+    ok({ candidateId: '04-3#1', ruleId: '04-3', eligibility: 'VERIFY', content: { title: '상태 덮어쓰기', body: 'B' } }),
+  ]
+  const verdicts = new Map([
+    ['A-1#1', { disposition: 'needs-context', reason: '호출자의 저장 순서를 봐야 한다' }],
+    ['04-3#1', { disposition: 'upheld' }],
+  ])
+  const vocab = { ...VOCAB, crossVerification: { ...VOCAB.crossVerification, 'scope-open': '범위 미확정', upheld: '유지' } }
+  const sections = [{ kind: 'module', id: '04', title: '상태' }, { kind: 'pass', id: 'math', title: '수학', prefixes: ['A', 'C'], source: 'math' }]
+  const out = render(candidates, verdicts, { high: 'rollout-shadow', low: 'rollout-shadow' }, vocab, sections, 'ran')
+  assert.match(out.markdown, /### 수학\n\n상세 지적에 남은 지적 없음 — 이 모듈의 지적 1건\(범위 미확정 1건\)은 `미해결 \/ 후속 확인`에 있다\./)
+  assert.deepEqual(out.passStates, [{ id: 'math', title: '수학', state: 'ran', count: 0, left: { moved: 1, removed: 0 } }])
+  assert.deepEqual(movedFact(out.movedToOpenQuestions[0]), {
+    label: 'A-1', title: '행렬 저장 순서', reason: '호출자의 저장 순서를 봐야 한다', impact: 'high', anchor: null,
+    locationText: '위치 미확인 사유: 인용한 줄이 diff에 없다', body: '열 우선으로 읽는다', evidence: '`m[i][j]`를 `m[j][i]`로 쓴다',
+    sources: ['math', '04-state'],
+  })
+})
+
+// fast는 지적이 있는 모듈만 싣는다 — 지적이 모두 옮겨진 모듈을 빼면, 압축 규칙 줄 아래에 "규칙 모듈에서 나온 지적 없음"만 남는다
+test('fast에서 지적이 모두 범위 미확정으로 옮겨진 모듈도 싣고, 「지적 없음」으로 적지 않는다', () => {
+  const candidates = [ok({ candidateId: '04-3#1', ruleId: '04-3', eligibility: 'VERIFY', content: { title: '상태 덮어쓰기', body: 'B' } })]
+  const verdicts = new Map([['04-3#1', { disposition: 'needs-context', reason: '부모를 봐야 한다' }]])
+  const vocab = { ...VOCAB, crossVerification: { ...VOCAB.crossVerification, 'scope-open': '범위 미확정' } }
+  const digest = (id, title) => ({ kind: 'module', id, title, digest: 'fast.md', onlyWithFindings: true })
+  const { markdown } = render(candidates, verdicts, { high: 'rollout-shadow', low: 'rollout-shadow' }, vocab, [digest('01', '구조'), digest('04', '상태')], 'ran')
+  assert.match(markdown, /### 04 상태\n\n상세 지적에 남은 지적 없음 — 이 모듈의 지적 1건\(범위 미확정 1건\)/)
+  assert.doesNotMatch(markdown, /### 01 /)
+  assert.doesNotMatch(markdown, /에서 나온 지적 없음/)
 })
 
 // 2026-09-28 라운드 리뷰 지적 1 — 이 채널은 needs-context finding의 **유일한
@@ -1260,6 +1309,19 @@ test('rebuttal.kind가 other면 rollout-shadow에서도 분류 밖으로 남는�
   assert.equal(labelFor(ok({ eligibility: 'VERIFY' }), verdicts, { high: 'rollout-shadow', low: 'rollout-shadow' }, vocab), '반박 시도 — 분류 밖')
 })
 
+// 판정 · 요약을 쓰는 스크립트는 렌더 결과의 entries만 본다 — 반박의 종류가 없으면 위치 이견(결함 인정)도 「확인된 결함
+// 아님」으로 풀어 쓴다(PR #126 리뷰에서 재현).
+test('그린 지적의 목록(entries)은 반박된 지적의 반박 종류를 싣는다', () => {
+  const verdicts = new Map([
+    ['04-3#1', { disposition: 'rejected', rebuttalKind: 'location-wrong', rebuttalLocation: { kind: 'verified', path: 'src/real.ts', line: 5, quote: 'real()' } }],
+    ['04-4#1', { disposition: 'upheld' }],
+  ])
+  const vocab = { ...VOCAB, crossVerification: { ...VOCAB.crossVerification, 'rejected-location-wrong': '위치 이견 — 결함 유지', upheld: '유지' } }
+  const { entries } = render([ok({ eligibility: 'VERIFY' }), ok({ candidateId: '04-4#1', ruleId: '04-4', eligibility: 'VERIFY' })], verdicts,
+    { high: 'rollout-shadow', low: 'rollout-shadow' }, vocab, [{ kind: 'module', id: '04', title: '상태' }], 'ran')
+  assert.deepEqual(entries.map(entry => [entry.label, entry.disposition, entry.rebuttalKind]), [['04-3', 'rejected', 'location-wrong'], ['04-4', 'upheld', undefined]])
+})
+
 test('rebuttal.kind가 other가 아니면 active-deletion에서 그대로 사라진다', () => {
   const verdicts = new Map([['04-3#1', { disposition: 'rejected', rebuttalKind: 'guard-exists' }]])
   assert.equal(labelFor(ok({ eligibility: 'VERIFY' }), verdicts, { high: 'active-deletion', low: 'active-deletion' }, VOCAB), null)
@@ -1340,7 +1402,7 @@ test('active-deletion에서 location-wrong 지적은 상세 지적에 원 등급
   const { markdown, activeDeletionRemovals } = render(candidates, verdicts, { high: 'active-deletion', low: 'active-deletion' },
     LOCATION_VOCAB, LOCATION_SECTIONS, 'ran')
   // 등급은 두 축에서 나온 그대로(🔴)이고, 상태는 축 줄 한 곳에서 말한다.
-  assert.match(markdown, /#### 🔴 `04-3` 위치만 틀린 결함\n영향: 높음 \(데이터 손상·유실\) · 확신: 높음 · 교차검증: `위치 이견 — 결함 유지`\n`src\/a\.ts:1` — `const a = 1`\n검증자가 짚은 위치\(대조하지 않음\): `src\/real\.ts:9-11` — `real\(\)`\n본문: B1/)
+  assert.match(markdown, /#### 🔴 `04-3` 위치만 틀린 결함\n영향: 높음 \(데이터 손상·유실\) · 확신: 높음 · 교차검증: `위치 이견 — 결함 유지`\n`src\/a\.ts:1` — `const a = 1`\n검증자가 짚은 위치\(실제 파일 내용과 맞춰 보지 않은 위치\): `src\/real\.ts:9-11` — `real\(\)`\n본문: B1/)
   assert.doesNotMatch(markdown, /가드가 막는 지적/, 'guard-exists 반박은 active-deletion에서 지워져야 한다 — 회귀 방지')
   assert.deepEqual(activeDeletionRemovals, { high: [{ ruleId: '11-6', path: 'src/guarded.ts', rebuttalKind: 'guard-exists' }], lowCount: 0 })
 })
@@ -1356,7 +1418,7 @@ test('rollout-shadow에서도 location-wrong 지적은 관찰 중이 아니라 �
   assert.match(markdown, /교차검증: `위치 이견 — 결함 유지`/)
   assert.doesNotMatch(markdown, /관찰 중/)
   // deleted 위치는 producer 위치 줄과 같은 규칙으로 merge-base의 줄 번호(lineBefore)를 쓴다.
-  assert.match(markdown, /\n검증자가 짚은 위치\(대조하지 않음\): `src\/old\.ts:4` — `old\(\)`\n/)
+  assert.match(markdown, /\n검증자가 짚은 위치\(실제 파일 내용과 맞춰 보지 않은 위치\): `src\/old\.ts:4` — `old\(\)`\n/)
   assert.deepEqual(activeDeletionRemovals, { high: [], lowCount: 0 })
 })
 
@@ -1528,8 +1590,9 @@ test('두 섹션 전문을 낸다 — golden', () => {
     '## 상세 지적',
     '',
     '**지적 집계** — 후보 4건 = 상세 표시 4건 + 범위 미확정 0건 + 승인된 삭제 0건.',
-    '**높은 영향의 차단 후보** — 검증 유지 1건 · 반박 후 정책상 유지 0건 · 검증 판정 없음/대상 아님/꺼짐 0건. 유지 판정은 영향도를 재판정한 결과가 아니다.',
+    '**높은 영향의 차단 후보** — 1건 — 교차검증 `유지` 1건. 유지 판정은 영향도를 재판정한 결과가 아니다.',
     '건수는 지적 수다. 관련 지적은 같은 위치의 다른 주장일 수 있으며, 독립된 결함 수나 중복 제거 결과를 뜻하지 않는다.',
+    NO_FINDINGS_NOTE,
     '',
     '### 04 상태와 Effect',
     '',
@@ -1762,9 +1825,20 @@ test('CLI가 판정 목록을 찾지 못한 판정 파일을 0건으로 흘리�
 const MATH_OPENERS = /\\[[\]()]|(^|[^\\])\$/
 
 test('산문 이스케이프가 수식 구분자를 만들지 않는다', () => {
-  for (const text of ['Z-up 축 [0, 0, 1]과 방향 [5, -8, 5]', 'names.map(name => x)', '`processed/${name}`', '$$x$$']) {
-    assert.doesNotMatch(escapeProse(text), MATH_OPENERS, text)
+  // code span 안은 KaTeX 뷰어도 수식으로 읽지 않는다 — 그 밖만 본다
+  const outsideCode = text => text.replace(/`[^`]+`/g, '')
+  for (const text of ['Z-up 축 [0, 0, 1]과 방향 [5, -8, 5]', 'names.map(name => x)', '`processed/${name}`', '$$x$$', '값 $a와 `b` 그리고 $c']) {
+    assert.doesNotMatch(outsideCode(escapeProse(text)), MATH_OPENERS, text)
   }
+})
+
+// 2026-12-21 두 리포트: 리뷰어가 backtick으로 감싼 코드 이름이 본문에서 `\``로 보였다. 짝이 맞는 쌍은 code span으로 살린다.
+test('짝이 맞는 backtick은 code span으로 살리고, 짝이 없거나 `|`를 담은 쌍은 글자로 막는다', () => {
+  assert.equal(escapeProse('`useMotionItemOrder`가 `modifiedAt`을 쓴다'), '`useMotionItemOrder`가 `modifiedAt`을 쓴다')
+  assert.equal(escapeProse('`processed/${name}`'), '`processed/${name}`')
+  assert.equal(escapeProse('`a` 다음 `b'), '`a` 다음 \\`b')
+  assert.equal(escapeProse('`a | b`'), '\\`a \\| b\\`')
+  assert.equal(escapeProse('`**굵게**` 밖은 **굵게**'), '`**굵게**` 밖은 \\*\\*굵게\\*\\*')
 })
 
 test('대괄호는 문자 참조로 바꿔 링크를 막고 값은 그대로 보이게 한다', () => {
@@ -2167,20 +2241,77 @@ test('--dir·--run이면 기록의 워크플로우와 다른 --workflow를 거�
 
 // 2026-11-30: 종합의 후보 ID(`P-1#1`)와 리포트 표기(`P-1 (1/2)`)의 순서가 달랐다. 표기는 렌더러가 매긴 번호에서 가져온다.
 test('공통 원인 묶음은 렌더러가 매긴 표기로 지적을 가리키고, 리포트에 없는 후보는 그렇다고 적는다', () => {
-  const renderedById = new Map([['P-1#1', 'P-1 (2/2)'], ['P-1#2', 'P-1 (1/2)'], ['13-1#1', '13-1']])
+  const renderedById = new Map([['P-1#1', 'P-1 (2/2)'], ['P-1#2', 'P-1 (1/2)'], ['13-1#1', '13-1'], ['04-3#1', '04-3']])
   const block = renderSynthesisBlock({
     clusters: [
-      { title: '경계가 | 나뉘지 않았다', rootCause: '내부 자세와 6축 wire 계약을 함께 다뤘다', candidateIds: ['13-1#1', '02-4#1'] },
-      { title: '전달 경로', candidateIds: ['P-1#1', 'P-1#2'] },
+      { title: '경계가 | 나뉘지 않았다', rootCause: '근본 원인 가설은 내부 자세와 6축 wire 계약을 함께 다뤘다는 것', candidateIds: ['13-1#1', '04-3#1', '02-4#1'] },
+      { title: '전달 경로', candidateIds: ['P-1#1', '13-1#1'] },
       { title: '빈 묶음', candidateIds: [] },
     ],
   }, renderedById)
   assert.match(block, /^\*\*공통 원인 묶음\*\* — `10-principles` 종합이 지적 3건을 근본 원인 가설 2개로 묶었다\. 새 지적도 등급도 아니다/)
-  assert.match(block, /- \*\*경계가 \\| 나뉘지 않았다\*\* — `13-1` · `02-4#1`\(리포트에 없음\)\n  근본 원인 가설: 내부 자세와 6축 wire 계약을 함께 다뤘다/)
-  assert.match(block, /- \*\*전달 경로\*\* — `P-1 \(2\/2\)` · `P-1 \(1\/2\)`/)
+  assert.match(block, /코드를 다시 읽지 않는다/)
+  assert.match(block, /- \*\*경계가 \\| 나뉘지 않았다\*\* — `13-1` · `04-3` · `02-4`\(리포트에 없음\)\n  근본 원인 가설: 내부 자세와 6축 wire 계약을 함께 다뤘다는 것/)
+  assert.match(block, /- \*\*전달 경로\*\* — `P-1 \(2\/2\)` · `13-1`/)
   assert.doesNotMatch(block, /빈 묶음/)
   assert.match(renderSynthesisBlock(null, renderedById), /종합 결과\(`synthesis\.json`\)가 없다/)
-  assert.match(renderSynthesisBlock({ clusters: [] }, renderedById), /묶은 원인이 없다/)
+  assert.match(renderSynthesisBlock({ clusters: [] }, renderedById), /정의에 맞게 묶은 원인이 없다/)
+})
+
+// 2026-12-21 두 리포트: 종합이 낸 묶음 9개 중 7개가 정의(서로 다른 모듈의 지적 둘 이상)에 어긋났다 — 지적 1건짜리 4개,
+// 한 모듈의 지적만 묶은 3개. 판정 문장이 그 수를 그대로 받아 "공통 원인 2개"라고 적었다.
+test('공통 원인 묶음은 서로 다른 모듈의 지적 둘 이상만 남기고, 뺀 묶음과 그 사유를 적는다', () => {
+  const renderedById = new Map([['01-4#1', '01-4'], ['01-6#1', '01-6'], ['04-3#1', '04-3'], ['17-2#1', '17-2'], ['05-2#1', '05-2']])
+  const synthesis = { clusters: [
+    { title: '한 모듈', candidateIds: ['01-4#1', '01-6#1'] },
+    { title: '한 건', candidateIds: ['05-2#1'] },
+    { title: '`07-1#1`과 같은 원인', rootCause: '`04-3#1`이 저장 시각을 덮어쓴다', candidateIds: ['04-3#1', '17-2#1'] },
+  ] }
+  const { clusters, dropped } = validateClusters(synthesis, renderedById)
+  assert.deepEqual(clusters.map(cluster => cluster.title), ['`07-1#1`과 같은 원인'])
+  assert.deepEqual(dropped.map(one => [one.title, one.reason]), [['한 모듈', '지적이 모두 한 모듈(01)의 것이다'], ['한 건', '리포트에 그려진 지적이 1건이다']])
+  const block = renderSynthesisBlock(synthesis, renderedById)
+  assert.match(block, /지적 2건을 근본 원인 가설 1개로 묶었다/)
+  assert.match(block, /정의\(서로 다른 모듈의 지적 둘 이상\)에 맞지 않아 뺀 묶음 2개: 「한 모듈」\(지적이 모두 한 모듈\(01\)의 것이다\) · 「한 건」/)
+  // 내부 시도 번호(`#1`)는 리포트에서 찾을 수 없다 — 문장 안의 후보 ID도 리포트 표기로 바꾼다
+  assert.match(block, /근본 원인 가설: `04-3`이 저장 시각을 덮어쓴다/)
+  assert.match(block, /- \*\*`07-1`과 같은 원인\*\*/)
+  assert.doesNotMatch(block, /#1|``/)
+  assert.equal(relabelCandidateIds('EX-2#1과 07-1#1', new Map([['EX-2#1', 'EX-2 (1/2)']])), '`EX-2 (1/2)`과 `07-1`')
+})
+
+test('상세 지적은 같은 공통 원인 묶음의 다른 지적을 위치가 달라도 잇는다', () => {
+  const vocab = { categoryLabels: { 'data-loss': '데이터 손상·유실' }, crossVerification: { upheld: '유지', 'not-eligible': '대상 아님' } }
+  const one = (id, path) => ok({ candidateId: id, ruleId: id.split('#')[0], impact: 'high', category: 'data-loss', eligibility: 'SKIP-VERIFY',
+    location: { kind: 'verified', path, line: 1, quote: 'x' }, content: { title: `제목 ${id.split('#')[0]}`, body: 'b' } })
+  const sections = [{ kind: 'module', id: '04', title: '상태' }, { kind: 'module', id: '17', title: '동시성' }]
+  const synthesis = { clusters: [{ title: '저장 시각을 두 곳에서 쓴다', candidateIds: ['04-3#1', '17-2#1'] }] }
+  const { markdown, entries } = render([one('04-3#1', 'src/a.ts'), one('17-2#1', 'src/b.ts')], new Map(), { high: 'rollout-shadow', low: 'rollout-shadow' },
+    vocab, sections, 'ran', { synthesis })
+  assert.match(markdown, /#### 🔴 `04-3` 제목 04-3\n[^#]*같은 공통 원인 묶음 「저장 시각을 두 곳에서 쓴다」: `17-2` \(영향 높음\)/)
+  assert.match(markdown, /#### 🔴 `17-2` 제목 17-2\n[^#]*같은 공통 원인 묶음 「저장 시각을 두 곳에서 쓴다」: `04-3` \(영향 높음\)/)
+  assert.deepEqual(entries.map(entry => [entry.label, entry.severity, entry.group]), [['04-3', '🔴', 'module'], ['17-2', '🔴', 'module']])
+})
+
+// 수학 패스는 접두 `A`와 `C`를 함께 쓴다. 표기의 접두로 모듈을 가르면 `A-1`과 `C-1`이 서로 다른 모듈의 지적이 되어,
+// 한 모듈의 지적끼리의 묶음이 공통 원인 묶음의 정의를 지나갔다(PR #126 리뷰에서 재현). 모듈은 카탈로그 접두 목록으로 가른다.
+test('공통 원인 묶음의 모듈은 카탈로그 접두 목록으로 가른다 — 수학의 A-1과 C-1은 한 모듈이다', () => {
+  const vocab = { categoryLabels: { 'data-loss': '데이터 손상·유실' }, crossVerification: { upheld: '유지', 'not-eligible': '대상 아님' } }
+  const one = (id, path) => ok({ candidateId: id, ruleId: id.split('#')[0], impact: 'high', category: 'data-loss', eligibility: 'SKIP-VERIFY',
+    location: { kind: 'verified', path, line: 1, quote: 'x' }, content: { title: `제목 ${id.split('#')[0]}`, body: 'b' } })
+  const sections = [{ kind: 'module', id: '04', title: '상태' }, { kind: 'pass', id: 'math', title: '수학', prefixes: ['A', 'C'], source: 'math' }]
+  const synthesis = { clusters: [
+    { title: '행렬 저장 순서', candidateIds: ['A-1#1', 'C-1#1'] },
+    { title: '자세 변환과 상태', candidateIds: ['A-1#1', '04-3#1'] },
+  ] }
+  const out = render([one('A-1#1', 'src/a.ts'), one('C-1#1', 'src/b.ts'), one('04-3#1', 'src/c.ts')], new Map(), { high: 'rollout-shadow', low: 'rollout-shadow' },
+    vocab, sections, 'ran', { synthesis })
+  assert.deepEqual(out.synthesisCheck.clusters.map(cluster => cluster.title), ['자세 변환과 상태'])
+  assert.deepEqual(out.synthesisCheck.dropped.map(one => [one.title, one.reason]), [['행렬 저장 순서', '지적이 모두 한 모듈(수학)의 것이다']])
+  assert.equal(moduleOfRule('C-2', sections.filter(section => section.kind === 'pass')), '수학')
+  assert.equal(moduleOfRule('04-3', []), '04')
+  // 조각을 쓰는 CLI 경로도 같은 모듈 구분을 쓴다
+  assert.match(renderSynthesisBlock(synthesis, out.renderedById, { moduleById: out.moduleById }), /뺀 묶음 1개: 「행렬 저장 순서」\(지적이 모두 한 모듈\(수학\)의 것이다\)/)
 })
 
 test('full의 --dir·--run·--out은 공통 원인 묶음 조각도 쓰고, 종합 결과가 깨졌어도 상세 지적은 쓴다', t => {

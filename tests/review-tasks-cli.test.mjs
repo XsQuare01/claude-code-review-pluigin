@@ -505,12 +505,58 @@ test('검색을 예정한 실행에서 05는 검색이 풀릴 때까지 띄우�
   assert.deepEqual(first.held.map(one => one.task), ['05-structure'])
   assert.match(first.held[0].reason, /기존 구현 검색/)
   assert.equal(first.complete, false)
+  // 05를 처음 잡아 둔 때를 한 번만 남긴다 — 타임라인이 05가 기다린 시간을 이 줄부터 잰다
+  const heldLines = () => eventsOf(dir).filter(event => event.phase === 'reuse.held')
+  assert.deepEqual(heldLines().map(({ module, searchId, state }) => ({ module, searchId, state })), [{ module: '05-structure', searchId: 's1', state: 'planned' }])
+  json(next(dir, 'module', ['--inflight', '4']))
+  assert.equal(heldLines().length, 1)
   // 검색이 끝났다 — 결과 파일 자리를 05와 함께 낸다
   const events = eventsOf(dir).map(({ seq, ...event }) => event)
   plant(dir, [...events, { phase: 'reuse.start', searchId: 's1', plan: 'p' }, { phase: 'reuse.done', searchId: 's1', status: 'partial', out: '/x/ctx.json', reason: 'limits-or-errors' }])
   const second = json(next(dir, 'module', ['--inflight', '4']))
   const five = second.dispatch.find(one => one.task === '05-structure')
   assert.deepEqual([five.reuse.state, five.reuse.status, five.reuse.context, five.reuse.searchId], ['done', 'partial', '/x/ctx.json', 's1'])
+})
+
+// 2026-12-21 실행: 슬롯 4개를 01~04가 채웠고, 검색은 47초에 풀렸으며, 05는 01이 끝난 345초에 나갔다. 05는 검색을 기다린 적이
+// 없는데, 2.31.8은 05가 슬롯 없이 줄 서 있던 첫 호출에서 `reuse.held`를 남겨 타임라인이 「05 대기 47s」를 적었다(PR #126 리뷰).
+// 대장과 타임라인을 이어 돌려, 슬롯이 없어 못 나간 05는 잡아 둔 것으로 세지 않는지 본다.
+test('슬롯이 모두 차 05가 차례를 받지 못한 동안 검색이 풀리면 05를 잡아 둔 기록을 남기지 않고, 타임라인은 「05 대기 없음」을 낸다', t => {
+  const dir = fresh(t)
+  const keep = ['01-fsd', '02-type', '03-react-rules', '04-state', '05-structure']
+  plant(dir, [startEvent({ reuseSearch: 'planned' }), planned(keep), { phase: 'reuse.planned', searchId: 's1', scopeSha256: 'h', plan: 'p' }])
+  const first = json(next(dir, 'module', ['--inflight', '4']))
+  assert.deepEqual(first.dispatch.map(one => one.task), ['01-fsd', '02-type', '03-react-rules', '04-state'])
+  assert.deepEqual(first.held.map(one => [one.task, one.ready]), [['05-structure', false]])
+  const heldLines = () => eventsOf(dir).filter(event => event.phase === 'reuse.held')
+  assert.equal(heldLines().length, 0)
+  // 검색이 풀렸다 — 05는 아직 슬롯을 받지 못했다
+  append(dir, { phase: 'reuse.start', searchId: 's1', plan: 'p' })
+  append(dir, { phase: 'reuse.done', searchId: 's1', status: 'complete', out: '/x/ctx.json', targets: { complete: 1 } })
+  for (const one of first.dispatch) writeFileSync(one.resultPath, RESULT, 'utf8')
+  receive(dir, '01-fsd', 1)
+  const second = json(next(dir, 'module', ['--inflight', '4']))
+  assert.deepEqual(second.dispatch.map(one => one.task), ['05-structure'])
+  assert.equal(heldLines().length, 0)
+  const summary = spawnSync(process.execPath, [TIMELINE, '--dir', dir, '--run', RUN, '--summary'], { encoding: 'utf8' })
+  assert.equal(summary.status, 0, summary.stderr)
+  assert.match(summary.stdout, /05 대기 없음\(05 차례에 검색이 이미 풀렸다\)/)
+})
+
+test('05 차례에 슬롯이 남았는데 검색이 풀리지 않았으면 그때 한 번 잡아 둔 기록을 남긴다', t => {
+  const dir = fresh(t)
+  const keep = ['01-fsd', '02-type', '05-structure']
+  plant(dir, [startEvent({ reuseSearch: 'planned' }), planned(keep), { phase: 'reuse.planned', searchId: 's1', scopeSha256: 'h', plan: 'p' }])
+  // 슬롯 2개를 01·02가 채운다 — 05는 차례를 받지 못했다
+  const first = json(next(dir, 'module', ['--inflight', '2']))
+  assert.deepEqual(first.held.map(one => [one.task, one.ready]), [['05-structure', false]])
+  for (const one of first.dispatch) writeFileSync(one.resultPath, RESULT, 'utf8')
+  receive(dir, '01-fsd', 1)
+  // 슬롯이 하나 비었는데 검색이 아직이다 — 05가 여기서부터 기다린다
+  const second = json(next(dir, 'module', ['--inflight', '2']))
+  assert.deepEqual([second.dispatch.length, second.held.map(one => [one.task, one.ready])], [0, [['05-structure', true]]])
+  const held = eventsOf(dir).filter(event => event.phase === 'reuse.held')
+  assert.deepEqual(held.map(({ module, searchId, state }) => ({ module, searchId, state })), [{ module: '05-structure', searchId: 's1', state: 'planned' }])
 })
 
 test('남은 일이 검색을 기다리는 05뿐이면 무엇으로 기다릴지 알려 준다', t => {

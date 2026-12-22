@@ -4,7 +4,7 @@
 
 ## 1. 프로젝트 프로파일 — 한 번
 
-C-3에 따라 FSD, Electron, Tailwind, RSC, SSR, Three.js, TanStack Query, server-code, contract-provider와 React · TypeScript 버전을 판정한다. 판정은 `scope.json`의 `packageRoots` 폴더에서 한다. 결과는 한 줄 문자열이다 — 예: `FSD · Electron renderer · Tailwind · TanStack Query · React 18.3 · TypeScript 5.6`. 작업 대장이 이 줄을 모든 모듈 프롬프트에 붙인다.
+C-3에 따라 FSD, Electron, Tailwind, RSC, SSR, Three.js, TanStack Query, server-code, contract-provider와 React · TypeScript 버전을 판정한다. 판정은 `scope.json`의 `packageRoots` 폴더에서 한다. 결과는 한 줄 문자열이다 — 예: `FSD · Electron renderer · Tailwind · TanStack Query · React 18.3 · TypeScript 5.6`. 작업 대장이 이 줄을 모든 모듈 프롬프트에 붙이고, 리포트의 `리뷰 기준`에도 그대로 들어간다. 판정하지 못한 조건은 조건 이름(`contract-provider` · `server-code`)이 아니라 무엇을 판정하지 못했는지로 적는다 — 예: `외부에 계약(API · IPC · 공개 패키지)을 제공하는지 판정하지 않음(사용자 확인 전)`. 리포트 조립은 조건 이름이 남은 리뷰 기준을 거부한다.
 
 ## 2. 후보 → 적용 대상
 

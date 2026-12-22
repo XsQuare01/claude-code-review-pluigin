@@ -469,7 +469,7 @@ verifier가 반환하는 값과 오케스트레이터가 부여하는 값을 구
 
 **`rollout-shadow`에서도 high-impact가 차단한다는 것이 이 phase의 핵심이다.** 관찰 기간을 무방비 기간으로 만들지 않는다. 삭제했다면 어떤 차단이 풀렸을지의 가상 결과는 audit에만 기록한다.
 
-**정책상 남은 차단과 검증 유지 건수를 합쳐 "확인된 결함"이라고 쓰지 않는다.** 렌더러는 상세 지적 앞에 후보·표시·범위 미확정·삭제 수를 직접 세고, 높은 영향의 차단 후보를 `검증 유지`·`반박 후 정책상 유지`·`검증 판정 없음/대상 아님/꺼짐`으로 나눈다. 반박된 지적 아래에는 검증자의 `evidence`·`rebuttal.note`·반박 위치를 함께 그린다. 그 위치는 별도 위치 대조를 거치지 않았다고 표시한다. 원래 등급은 유지하지만 검증자가 그 등급까지 인정한 것으로 읽지 않는다. 건수는 지적 수이며, 관련 위치가 겹친다고 독립 결함 수나 중복 제거 수를 만들어 내지 않는다.
+**정책상 남은 차단과 검증 유지 건수를 합쳐 "확인된 결함"이라고 쓰지 않는다.** 렌더러는 상세 지적 앞에 후보·표시·범위 미확정·삭제 수를 직접 세고, 높은 영향의 차단 후보를 지적 블록과 같은 교차검증 표기(`유지` · `반박됨 — 관찰 중` · `검증 실패` · `대상 아님` · `꺼짐` 등)별로 나눈다 — 0건인 표기는 적지 않는다. 반박된 지적 아래에는 검증자의 `evidence`·`rebuttal.note`·반박 위치를 함께 그린다. 그 위치는 별도 위치 대조를 거치지 않았다고 표시한다. 원래 등급은 유지하지만 검증자가 그 등급까지 인정한 것으로 읽지 않는다. 건수는 지적 수이며, 관련 위치가 겹친다고 독립 결함 수나 중복 제거 수를 만들어 내지 않는다.
 
 **`active-deletion`은 플래그 하나로 켜지지 않는다.** 한때 이 phase를 막는 것은 "기본은 `rollout-shadow`"라는 이 절의 문장뿐이었고, 렌더러는 `--phase-low active-deletion` 한 단어를 그대로 받았다(#47). 지금은 `render-findings.mjs`가 `--phase-high`·`--phase-low` 중 하나라도 `active-deletion`이면 `--deletion-approval <승인 파일>`을 요구하고, 없으면 멈춘다(exit 2). **플러그인은 승인 파일을 싣고 오지 않는다** — 전환은 아래 조건을 사람이 잰 기록으로만 한다(`승인 파일`). 두 플래그에는 여전히 기본값이 없고, full 스킬의 렌더 단계(`steps/render.md`)와 `review-flow.mjs`가 내는 명령은 둘 다 `rollout-shadow`다.
 
@@ -656,7 +656,7 @@ diff만 보는 모듈은 A를 볼 수 없어, 같은 판정·변환을 다시 �
 
 **검색이 풀리는 조건은 셋이다.** 검색의 끝(`reuse.done`)이 남았거나(`done` — 상태가 `failed`여도), 감싼
 `review-tool`이 끝났는데 검색의 끝이 없거나(`lost` — 프로세스를 띄우지 못한 호출의 끝 `launched: false`는 빼고 센다),
-`reuse.planned`부터 `waitSec`(기본 1800초)이 지났거나(`timed-out`)다. 어느 경우든 `05`는 다른 구조 규칙을 그대로 돈다 — 중복 검색만 미완료로 보고한다. 대기 조건이
+`reuse.planned`부터 `waitSec`(기본 1800초)이 지났거나(`timed-out`)다. 어느 경우든 `05`는 다른 구조 규칙을 그대로 돈다 — 기존 구현 검색만 미완료로 보고한다. 대기 조건이
 영구히 남지 않는다. 실행 전체의 한도(C-12)에 닿으면 기존 중단·부분 보고를 따른다 — 호출 예산이 바닥났으면 잡아 둔 `05`가
 남아 있어도 검색 해제를 기다리지 않고 그 자리에서 멈춘다.
 
@@ -1256,23 +1256,23 @@ H1은 **`# {대상} {워크플로우 이름} 리포트`** 형식이며, 대상�
 |------|------|------|------|
 | `#` | `{대상} {워크플로우 이름} 리포트` | 문서에 **하나뿐** | 전체 |
 | `##` | 리뷰 기준 | 범위, base, merge-base, HEAD, 작업 트리(`clean` 또는 커밋하지 않은 변경 수), 실행 ID, `RULES_DIR`, 플러그인 버전, 프로젝트 프로파일 | 전체 |
-| `##` | 판정 | 결론 한 줄과 차단 사유. 길어야 서너 줄 | 전체 |
+| `##` | 판정 | 결론 한 줄과 차단 사유. 길어야 서너 줄. `full`·`fast`는 `assemble-report.mjs`가 렌더 결과와 스냅숏 JSON에서 쓴다 | 전체 |
 | `##` | 실행 계획 | 후보 N / 적용 M / `SKIPPED`·`UNKNOWN` 목록과 사유 / 실패 클래스별 건수. `full`·`fast`는 맨 앞에 `review-snapshot.mjs` 블록(검토 상태와 모듈별 범위, C-10)을 그대로 붙인다 | 모듈을 쓰는 워크플로우, `fast` |
 | `##` | 상세 지적 | 아래 모듈 섹션을 담는다. `full`·`fast`는 `render-findings.mjs` 출력을 그대로 붙인다 — 표기를 직접 만들지 않는다. `fast`는 지적이 있는 번호 모듈만 섹션이 된다(리뷰어 하나가 압축 규칙으로 01~21을 함께 봤으므로). 다른 워크플로우는 각자의 기존 producer 계약과 표 형식을 그대로 유지한다 | 전체 (`render-findings.mjs` 호출은 `full`·`fast`) |
 | `###` | `{NN} {모듈 제목}` | 모듈 하나당 하나 | 모듈을 쓰는 워크플로우 |
 | `####` | `{severity} {규칙 ID} {제목}` | finding 하나당 하나 | 전체 |
-| `##` | 특수 패스 | Props·수학·예외를 `###`로 **셋 다** 낸다 — 지적이 없으면 "지적 없음.", 실행 계획에서 건너뛴 패스는 `SKIPPED`와 사유, 결과 파일이 수집되지 않은 모듈·패스는 "결과 없음"(`collected.sources` 대조 — 0건과 다르다), 그 워크플로우가 돌리지 않는 패스는 `SKIPPED`와 그 사실(catalog의 `workflows`). 그 뒤에 `정확성`이 온다 — full에서는 선택 패스라 켰으면 같은 규칙으로, 켜지 않았으면 `SKIPPED`(선택 패스, 켜지 않았다)로 내고, fast에서는 리뷰어가 같은 패스에서 본 결과다. `render-findings.mjs` 출력을 그대로 붙인다. 표기를 직접 만들지 않는다 | `full`, `fast` |
-| `##` | 요약 | 중복 제거된 지적을 severity 순으로 | `full`, `fast`, `default` |
-| `##` | 도구 실행 결과 | C-6 / `00-rule.md` 00-9 | 전체 |
+| `##` | 특수 패스 | Props·수학·예외를 `###`로 **셋 다** 낸다 — 지적이 없으면 "지적 없음.", 지적이 모두 상세 지적에서 빠졌으면(범위 미확정 · 승인된 삭제) "지적 없음." 대신 그 수와 `미해결 / 후속 확인`에 있다는 사실(번호 모듈도 같다 — fast에서도 그 모듈의 섹션을 낸다), 실행 계획에서 건너뛴 패스는 `SKIPPED`와 사유, 결과 파일이 수집되지 않은 모듈·패스는 "결과 없음"(`collected.sources` 대조 — 0건과 다르다), 그 워크플로우가 돌리지 않는 패스는 `SKIPPED`와 그 사실(catalog의 `workflows`). 그 뒤에 `정확성`이 온다 — full에서는 선택 패스라 켰으면 같은 규칙으로, 켜지 않았으면 `SKIPPED`(선택 패스, 켜지 않았다)로 내고, fast에서는 리뷰어가 같은 패스에서 본 결과다. `render-findings.mjs` 출력을 그대로 붙인다. 표기를 직접 만들지 않는다 | `full`, `fast` |
+| `##` | 요약 | 중복 제거된 지적을 severity 순으로. `full`·`fast`는 `assemble-report.mjs`가 쓴다(지적 목록 · 높은 영향의 차단 후보 · 패스 표) | `full`, `fast`, `default` |
+| `##` | 도구 실행 결과 | C-6 / `00-rule.md` 00-9. `full`·`fast`는 `assemble-report.mjs`가 도구 결과(`.tools.json`)와 기록의 `tool.skipped` · `tool.uncompared`에서 쓴다 | 전체 |
 | `##` | 실행 타임라인 | C-9 `--summary` 출력 표를 그대로. 표를 직접 만들지 않는다 | 전체 |
-| `##` | 미해결 / 후속 확인 | 확인이 남은 항목 | 전체 |
+| `##` | 미해결 / 후속 확인 | 확인이 남은 항목. `full`·`fast`는 `assemble-report.mjs`가 쓴다 | 전체 |
 
 - **판정과 요약은 다른 것이다.** 판정은 머지 가능 여부의 결론이고, 요약은 지적 목록이다. 판정을 앞에 두는 이유는 긴 리포트에서 결론을 먼저 읽어야 하기 때문이고, 요약을 상세 뒤에 두는 이유는 요약이 상세를 대체하지 못하게 하기 위해서다
 - 워크플로우에 해당하지 않는 섹션은 **생략한다**. 빈 섹션을 남기지 않는다
 - 위 목록에 없는 섹션을 추가하지 않는다. 남길 내용이 있으면 `미해결 / 후속 확인`에 넣는다
 - **플러그인 버전을 적는 이유**는 severity의 눈금이 버전에 따라 다르기 때문이다. 같은 🔴이 다른 판정 기준에서 나왔을 수 있으므로, 어느 눈금으로 판정된 리포트인지 리포트만 보고 알 수 있어야 한다. `RULES_DIR`이 어느 규칙 파일을 썼는지 알려주는 것과 같은 목적이다
-- **`full`·`fast`의 틀은 `report-template.md` 하나다.** 두 워크플로우는 같은 틀에 같은 스크립트 조각을 끼운다 — 섹션 순서와 지적 블록이 같고, 하지 않은 일은 같은 자리(실행 계획·특수 패스·지적의 `교차검증:`·도구 실행 결과)에서 보인다. 판정의 수는 렌더러의 `높은 영향의 차단 후보`와 스냅숏의 `검토 상태`에서 옮기고 고정 문장으로 쓰지 않는다(틀 파일의 「판정 쓰는 법」). 2.27.0까지 fast는 리뷰어 표를 옮겨 적어 full과 형식이 달랐고, 고치는 도중의 판정 문장은 🟡을 한 가지 뜻으로만 설명했다(PR #110 리뷰)
-- **`full`·`fast`는 스크립트가 만든 조각을 셸로 옮기지 않는다.** `review-snapshot.mjs`·`render-findings.mjs`·`review-timeline.mjs --summary`에 `--out "$REPORT_DIR/.timing/$REPORT_BASENAME.{plan,findings,timeline}.md"`를 주어 파일로 받고, 오케스트레이터가 파일 쓰기 도구로 쓴 틀(`{{plan}}`·`{{findings}}`·`{{timeline}}` 줄 하나씩)과 `assemble-report.mjs`로 잇는다. 그 스크립트가 `$REPORT_DIR/$REPORT_BASENAME.md`를 쓰고 `render.wrote`에 남길 `path`·`lines`를 낸다. 2026-10-13 실행은 세 출력을 PowerShell 변수로 받아 조립했고, PowerShell 5.1이 node의 UTF-8 출력을 시스템 코드 페이지로 읽어 한글이 깨진 리포트를 저장했다. 조립 스크립트는 자리표시자가 빠지거나 남았을 때, 조각이 다른 실행의 것일 때(스냅숏 블록과 상세 지적에 적힌 실행 ID가 `run.start`의 것과 다르거나, 타임라인 표의 출처가 이 실행의 사이드카가 아닐 때), 타임라인 표가 지금 기록보다 앞선 시점의 것일 때, 깨진 글자가 섞였을 때 아무것도 쓰지 않는다. 이름이나 이벤트 수 하나만 보면 다른 실행의 조각이 지나간다 — 이벤트 수가 같은 두 실행의 표를 바꿔 넣으니 다른 브랜치의 기록이 리포트에 실렸다(PR #105 리뷰에서 재현). 끝났는지는 지금 구간에서 본다. 부분 보고로 닫은 뒤 `run.resume`으로 이어 간 실행(C-12)은 새 구간의 `render.start` 뒤에 조각을 다시 만들어 조립하고, 앞 구간의 `run.end`나 `render.start`로 막거나 통과시키지 않는다
+- **`full`·`fast`의 틀은 `report-template.md` 하나다.** 두 워크플로우는 같은 틀에 같은 스크립트 조각을 끼운다 — 섹션 순서와 지적 블록이 같고, 하지 않은 일은 같은 자리(실행 계획·특수 패스·지적의 `교차검증:`·도구 실행 결과)에서 보인다. 판정 · 요약 · 도구 실행 결과 · 미해결은 `assemble-report.mjs`가 렌더 결과(`.render.json`) · 스냅숏 JSON · 도구 결과 · 기록에서 쓰고, 틀의 그 섹션에 자리표시자 말고 다른 글이 있으면 쓰지 않는다(틀 파일의 「판정 — 조립이 쓰는 규칙」). 2.31.7까지 오케스트레이터가 이 네 섹션을 다시 썼고, 2026-12-21 두 실행은 같은 사실을 서로 다른 말(옛 표기 · 내부 단계 이름 · 틀린 출처)로 적었다. 2.27.0까지 fast는 리뷰어 표를 옮겨 적어 full과 형식이 달랐고, 고치는 도중의 판정 문장은 🟡을 한 가지 뜻으로만 설명했다(PR #110 리뷰)
+- **`full`·`fast`는 스크립트가 만든 조각을 셸로 옮기지 않는다.** `review-snapshot.mjs`·`render-findings.mjs`·`review-timeline.mjs --summary`에 `--out "$REPORT_DIR/.timing/$REPORT_BASENAME.{plan,findings,timeline}.md"`를 주어 파일로 받고, 오케스트레이터가 파일 쓰기 도구로 쓴 틀(`{{verdict}}`·`{{plan}}`·`{{findings}}`·`{{summary}}`·`{{tools}}`·`{{timeline}}`·`{{followups}}` 줄 하나씩, full은 `{{synthesis}}`도)과 `assemble-report.mjs`로 잇는다. 그 스크립트가 `$REPORT_DIR/$REPORT_BASENAME.md`를 쓰고 `render.wrote`에 남길 `path`·`lines`·`verdict`를 낸다. 2026-10-13 실행은 세 출력을 PowerShell 변수로 받아 조립했고, PowerShell 5.1이 node의 UTF-8 출력을 시스템 코드 페이지로 읽어 한글이 깨진 리포트를 저장했다. 조립 스크립트는 자리표시자가 빠지거나 남았을 때, 스크립트가 쓰는 섹션에 다른 글이 있거나 오케스트레이터가 쓴 줄에 리포트 독자가 모르는 말(내부 단계 이름 · 프로파일 조건 이름 · 후보 ID의 `#n` · 옛 표기)이 있을 때, 렌더 결과가 없거나 지금의 상세 지적과 다른 렌더의 것일 때(상세 지적의 해시로 본다), 스냅숏 JSON이 다른 실행의 것일 때, 조각이 다른 실행의 것일 때(스냅숏 블록과 상세 지적에 적힌 실행 ID가 `run.start`의 것과 다르거나, 타임라인 표의 출처가 이 실행의 사이드카가 아닐 때), 타임라인 표가 지금 기록보다 앞선 시점의 것일 때, 깨진 글자가 섞였을 때 아무것도 쓰지 않는다. 이름이나 이벤트 수 하나만 보면 다른 실행의 조각이 지나간다 — 이벤트 수가 같은 두 실행의 표를 바꿔 넣으니 다른 브랜치의 기록이 리포트에 실렸다(PR #105 리뷰에서 재현). 끝났는지는 지금 구간에서 본다. 부분 보고로 닫은 뒤 `run.resume`으로 이어 간 실행(C-12)은 새 구간의 `render.start` 뒤에 조각을 다시 만들어 조립하고, 앞 구간의 `run.end`나 `render.start`로 막거나 통과시키지 않는다
 
 **하위 에이전트가 만든 헤딩을 그대로 옮기지 않는다.** structured result 워크플로우에서는 하위 에이전트가 헤딩 자체를 만들지 않고 JSON만 반환한다. 레거시 Markdown 워크플로우에서 헤딩이 섞여 오면 오케스트레이터가 이 골격에 맞게 낮춘다. 어느 경우든 최종 문서 골격과 Markdown 표기는 오케스트레이터가 정한다.
 
@@ -1555,17 +1555,18 @@ UTF-16 파일도 읽는다 — PowerShell 5.1의 `Set-Content -Encoding UTF8`은
 | `script.done` | `prepare-verification.mjs` 실행 후 | `ran`, `counts`(중첩, 스크립트가 직접 남긴다 — 검색을 예정한 실행이면 `counts.reuse`, C-6C) |
 | `reuse.planned` | **첫 디스패치 전** 기존 구현 검색을 예정할 때 — `review-reuse.mjs register`가 남긴다(C-6C) | `searchId`, `scopeSha256`, `plan`(계획 파일 경로) · `runId`, `head`, `baseHead` · (기다릴 상한을 바꿨으면) `waitSec` |
 | `reuse.start` | 검색 스크립트 시작 직후, 계획 검사 전 — `review-reuse.mjs search`가 **직접** 남긴다 | `searchId`, `plan` · (읽을 수 있으면) `planSha256` |
+| `reuse.held` | `05` 차례가 왔는데(슬롯과 호출이 남았는데) 검색이 풀리지 않아 작업 대장이 `05`를 처음 잡아 둘 때 — `review-tasks.mjs next`가 한 번 남긴다(C-6C). 슬롯이 모두 차 `05`가 어차피 나갈 수 없던 동안은 남기지 않는다. `--summary`의 「05 대기」를 이 줄부터 잰다 — 이 줄이 없으면 `05`는 기다리지 않은 것이다. 2.31.8은 슬롯이 없을 때부터 남겨 기다리지 않은 `05`에도 대기를 적었다 — 2.31.9 이전 기록은 재지 않는다 | `module`, `searchId`(예정 전이면 `null`), `state`, `until` |
 | `reuse.done` | 검색을 마쳤거나 처리할 수 있는 오류로 멈춘 직후 — 검색 스크립트가 **직접** 남긴다. 오케스트레이터가 지어 남기지 않는다 | `searchId`, `status`(`complete`/`partial`/`failed`/`not-applicable`), `targets`(중첩 — 상태별 대상 수) · `reason` · `problems`(중첩 — 실패 사유 문장, 앞 5개) · `out`, `outSha256`, `planSha256`, `durationSec` |
 | `tool.start` | **도구 하나를 돌리기 직전** — `review-tool.mjs`가 남긴다 | `name`, `callId`(`review-tool.mjs`, 로그 이름) · `command`(돌린 명령) · (비교 호출이면, C-6) `compares`(실패한 호출의 `callId`)·`tree`(`merge-base`/`merged`/`base-tip`) · (`--detach`로 띄웠으면) `detached` · (차례를 기다렸다 시작했으면) `queued` · (재시도면) `attempt` · 재현 명령이면 `candidateId`·`evidenceId`(C-11, `review-evidence.mjs`가 쓴다) |
 | `tool.queued` | 도구를 `--detach --queue`로 띄운 직후 — `review-tool.mjs`가 남긴다. 앞서 띄운 도구가 끝나면 같은 `callId`로 `tool.start`가 온다 | `name`, `callId` · `command` · (비교 호출이면) `compares`·`tree` · (재시도면) `attempt` |
 | `tool.skipped` | 도구를 돌리지 않기로 정했을 때 — 오케스트레이터가 남긴다(C-6) | `name`, `reasonCode`(`user-request`/`no-script`/`deps-missing`/`no-package-root`) · `reason`(확인한 내용) |
-| `tool.uncompared` | 실패한 도구를 다른 트리와 비교하지 않기로 정했을 때 — 오케스트레이터가 남긴다(C-6) | `name`, `callId`(실패한 호출), `reasonCode`(`untracked-only`/`prep-stage`/`rerun-passed`/`no-comparison-tree`/`user-request`), `reason`(시도한 작업과 본 오류) |
+| `tool.uncompared` | 실패한 도구를 다른 트리와 비교하지 않기로 정했을 때 — 오케스트레이터가 남긴다(C-6) | `name`, `callId`(실패한 호출), `reasonCode`(`untracked-only`/`prep-stage`/`rerun-passed`/`no-comparison-tree`/`user-request`/`instructions`), `reason`(시도한 작업과 본 오류) · `instructions`면 `source`(비교를 막은 지침 파일의 절대 경로 — 없거나 파일이 없으면 거부한다) |
 | `tool.done` | lint/typecheck/test를 돌린 직후 — `review-tool.mjs`가 남긴다 | `name`, `exit`(시간 상한으로 끊었으면 `null`), `treeSha`, `callId` · (띄우지 못했으면) `launched: false` · (비교 호출이면) `compares`·`tree` · (실패했으면, C-6) `failureFiles`(중첩 — `inChange`·`outsideChange`·`untracked`, 변경 목록이 없으면 `tracked`·`untracked`, 자리를 정하지 못한 파일이 있으면 `unlocated`) · `failedNow`, `failedBaseline`(재지 못했으면 `null`) · `failing`(중첩, `--data-file`) · (재시도면) `attempt` · 재현 명령이면 `candidateId`·`evidenceId` |
 | `crossverify.start` / `.end` | 교차검증 패스 — 시작은 `prepare-verification.mjs`가 검증 작업을 만든 직후, 끝은 `tally-verdicts.mjs`가 **직접 남긴다** | `targets`, `round`(이 교차검증 라운드의 이름 — C-12) / `upheld`, `rejected`, `needsContext`, `noVerdict`, `countsFrom`, (있으면) `malformedTasksCorrected`·`tokensIn`·`tokensOut` |
 | `synthesis.start` / `.end` | synthesis 패스 | `findings` / `clusters`, (있으면) `tokensIn`·`tokensOut` |
 | `render.start` | **문서를 쓰기 직전** | `findings`(중복 제거 후 — routed 출력의 `counts.total`. 그 파일이 있으면 스크립트가 세고, 넘긴 값이 다르면 알린다. 셀 재료도 넘긴 값도 없으면 거부한다 — 렌더 뒤에는 이 줄을 다시 남길 수 없다) |
-| `render.wrote` | 파일을 쓴 직후 | `path`, `lines`(`assemble-report.mjs`가 낸 값), (있으면) `tokensIn`·`tokensOut` |
-| `run.end` | 마지막 | `verdict`(없으면 스크립트가 거부한다 — 그 뒤에 고칠 줄을 덧붙일 수 없다), `usageSource`, (있으면) `tokensIn`·`tokensOut`·`tokensCacheRead`·`costUsd` |
+| `render.wrote` | 파일을 쓴 직후 — full · fast는 `assemble-report.mjs`가 남긴다(2.31.9부터) | `path`, `lines` · `sha256`(리포트 파일의 해시) · `verdict`(조립이 고른 판정), (있으면) `tokensIn`·`tokensOut`. full · fast에서는 `sha256`과 `verdict`가 없거나, `path`의 파일 해시가 `sha256`과 다르거나, `verdict`가 렌더 결과 · 스냅숏에서 다시 고른 판정과 다르면 스크립트가 거부한다 — 2.31.8까지는 오케스트레이터가 조립의 판정을 옮겨 적었고, 다른 판정을 적어도 받았다(PR #126 리뷰) |
+| `run.end` | 마지막 | `verdict`(없으면 스크립트가 거부한다 — 그 뒤에 고칠 줄을 덧붙일 수 없다. 이 구간의 `render.wrote`에 `verdict`가 있으면 그것과 같아야 하고, `sha256`이 있으면 리포트 파일이 지금도 그 해시여야 한다 — 조립한 뒤에 리포트를 고쳤으면 받지 않는다. 끝난 뒤에 고쳤으면 `--check`가 짚는다), `usageSource`, (있으면) `tokensIn`·`tokensOut`·`tokensCacheRead`·`costUsd` |
 
 **교차검증은 시작과 끝이 짝을 이루고, 판정을 입력으로 쓰는 단계(`synthesis.start`·`render.start` 중 먼저 온 것)보다 앞에서 끝난다.** `--check`는 시작 없이 남은 끝, 끝나지 않은 시작, 그 단계 뒤의 교차검증 기록을 문제로 짚는다. **검증 준비를 다시 돌려 다음 `crossverify.start`가 대체한 라운드는 예외다** — 버려진 라운드라 끝이 없는 것이 맞고, `--check`는 참고로만 알린다(2026-10-06 실행의 seq 54). 끝을 요구하는 것은 마지막 라운드다. 같은 날 다른 실행은 `synthesis.start` 뒤에 판정 하나를 다시 받아 유지를 반박으로 바꿨다. 2026-09-30 실행이 시작 하나에 끝 둘을 남겼고, 두 번째 끝은 리포트를 조립하다 판정 하나를 다시 받아 집계를 바꾼 것이었다. 잘못 센 끝을 바로잡는 줄은 예외다 — 앞 끝 바로 뒤에 `note`를 달아 다시 쓴다(append 전용 기록의 정정).
 
@@ -2490,7 +2491,7 @@ preflight가 스냅숏을 읽어 계약에 맞는지(C-10의 `parseSnapshot`), �
 | 분할 방식 | 단일 통합 pass | `full` — 모듈별 sub-agent, wave 단위 / `fast` — 리뷰어 하나(작업 대장의 작업 `fast`, 정확성 기준을 같은 패스에서 본다) |
 | 출력 밀도 | 위반 전부 | `fast` — 영향 높음 지적과 `openQuestions`만(영향 낮음 생략, 개수 상한 없음) |
 | 교차검증 | C-6B | `fast` — 하지 않는다(`--verify off`, 렌더러 `--verification-state disabled`) |
-| 리포트 틀 | C-7 골격 | `full`·`fast` — `report-template.md` 하나와 같은 스크립트 조각(`{{plan}}`·`{{findings}}`·`{{timeline}}`, full은 `요약` 안의 `{{synthesis}}`도) |
+| 리포트 틀 | C-7 골격 | `full`·`fast` — `report-template.md` 하나와 같은 스크립트 조각(`{{plan}}`·`{{findings}}`·`{{timeline}}`, full은 `요약` 안의 `{{synthesis}}`도)과 조립이 쓰는 네 섹션(`{{verdict}}`·`{{summary}}`·`{{tools}}`·`{{followups}}`) |
 | 도구 실행 | C-6 | `fast` — 기본으로 돌리지 않고 `도구 실행 결과`에 그 사실을 적는다 |
 | 실행 타임라인 | C-9 | `full`·`fast` — `review-preflight.mjs`가 시작을, 작업 대장이 리뷰어의 시작·끝을 남기고 `assemble-report.mjs`가 `--summary` 표를 리포트에 끼운다. `fast`의 리뷰어는 `module: fast`로 남는다 |
 | 모듈 필터 | 없음 | `default` — `--module` |

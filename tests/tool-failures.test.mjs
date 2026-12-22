@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { classifyFailures, failureCounts, failureLocations } from '../scripts/lib/tool-failures.mjs'
+import { classifyFailures, failureCounts, failureLocations, outputSummary } from '../scripts/lib/tool-failures.mjs'
 
 // 도구가 실패한 자리를 출력에서 읽는다(C-6). 2026-10-13 실행의 lint 실패는 전부 .gitignore에 든 `tmp/` 아래였고,
 // 테스트 실패 3건은 이 변경이 건드리지 않은 파일이었다(둘은 시간 초과) — 로그에 있던 사실인데 리포트에는 "baseline
@@ -138,4 +138,60 @@ test('출력 경로가 저장소 루트가 아니라 패키지 루트 기준이�
   // 패키지 루트를 모르면 저장소 루트에서만 찾는다 — 없는 파일을 untracked로 세지 않는다
   const rootOnly = classifyFailures(failureLocations(text), { repo, changed: ['apps/web/src/a.test.ts'] })
   assert.deepEqual([rootOnly.untracked, rootOnly.unlocated], [[], ['src/a.test.ts', 'src/b.test.ts', 'src/gone.test.ts', 'src/same.test.ts']])
+})
+
+// 2026-12-21 sidiz 실행의 test 로그를 줄인 것 — 테스트는 모두 통과했고, 종료 코드 1은 처리되지 않은 오류 8개
+// 때문이었다. `FAIL` 줄이 없어 실패 자리를 하나도 못 읽었고(`parsed: false`), 리포트는 "실패 목록 파싱 실패"라고 적었다.
+const VITEST_UNHANDLED = [
+  ' RUN  v5.0.0 C:/repo/apps/frontend',
+  '',
+  ' Test Files  1944 passed (1944)',
+  '      Tests  15625 passed | 3 skipped (15628)',
+  '     Errors  8 errors',
+  '',
+  '--- stderr ---',
+  '⎯⎯⎯⎯⎯⎯ Unhandled Errors ⎯⎯⎯⎯⎯⎯',
+  'Vitest caught 8 unhandled errors during the test run.',
+  ...Array.from({ length: 3 }, () => 'This error originated in "src/pages/motion/ui/__tests__/CorrectionSettings.test.tsx" test file. It doesn\'t mean the error was thrown inside the file itself, but while it was running.'),
+  ...Array.from({ length: 5 }, () => 'This error originated in "src/app/__tests__/header-update.test.tsx" test file. It doesn\'t mean the error was thrown inside the file itself, but while it was running.'),
+].join('\n')
+
+test('처리되지 않은 오류가 난 테스트 파일을 실패와 따로 센다 — 테스트 실패 0건과 "읽지 못함"을 가른다', () => {
+  const files = failureLocations(VITEST_UNHANDLED)
+  assert.deepEqual([...files.keys()], ['src/pages/motion/ui/__tests__/CorrectionSettings.test.tsx', 'src/app/__tests__/header-update.test.tsx'])
+  assert.deepEqual(files.get('src/app/__tests__/header-update.test.tsx'), { errors: 0, warnings: 0, failed: 0, timeouts: 0, unhandled: 5 })
+})
+
+test('처리되지 않은 오류만 있는 실행도 자리를 가른다 — 무리와 오류 수를 낸다', t => {
+  const repo = mkdtempSync(join(tmpdir(), 'tool-failures-unhandled-'))
+  t.after(() => rmSync(repo, { recursive: true, force: true }))
+  execFileSync('git', ['init', '-q'], { cwd: repo })
+  for (const path of ['apps/frontend/src/pages/motion/ui/__tests__/CorrectionSettings.test.tsx', 'apps/frontend/src/app/__tests__/header-update.test.tsx', 'apps/frontend/src/pages/motion/Changed.tsx']) {
+    mkdirSync(join(repo, path, '..'), { recursive: true })
+    writeFileSync(join(repo, path), 'x\n')
+  }
+  execFileSync('git', ['add', '.'], { cwd: repo })
+  const result = classifyFailures(failureLocations(VITEST_UNHANDLED), { repo, changed: ['apps/frontend/src/pages/motion/Changed.tsx'], packageRoots: ['apps/frontend'] })
+  assert.equal(result.parsed, true)
+  assert.deepEqual(result.outsideChange, ['apps/frontend/src/app/__tests__/header-update.test.tsx', 'apps/frontend/src/pages/motion/ui/__tests__/CorrectionSettings.test.tsx'])
+  assert.equal(result.unhandled, 8)
+  assert.deepEqual(result.unhandledFiles, [
+    { path: 'apps/frontend/src/app/__tests__/header-update.test.tsx', errors: 5 },
+    { path: 'apps/frontend/src/pages/motion/ui/__tests__/CorrectionSettings.test.tsx', errors: 3 },
+  ])
+})
+
+test('맺음 줄을 읽는다 — vitest·jest·ESLint·tsc, 모르는 출력은 null', () => {
+  assert.deepEqual(outputSummary(VITEST_UNHANDLED), {
+    kind: 'vitest', files: { passed: 1944, total: 1944 }, tests: { passed: 15625, skipped: 3, total: 15628 }, errors: 8,
+  })
+  assert.deepEqual(outputSummary(' Test Files  2 failed | 10 passed (12)\n      Tests  3 failed | 40 passed (43)'), {
+    kind: 'vitest', files: { failed: 2, passed: 10, total: 12 }, tests: { failed: 3, passed: 40, total: 43 },
+  })
+  assert.deepEqual(outputSummary('Test Suites: 1 failed, 5 passed, 6 total\nTests:       2 failed, 30 passed, 32 total'), {
+    kind: 'jest', files: { failed: 1, passed: 5, total: 6 }, tests: { failed: 2, passed: 30, total: 32 },
+  })
+  assert.deepEqual(outputSummary(ESLINT), { kind: 'eslint', problems: 3, errors: 2, warnings: 1 })
+  assert.deepEqual(outputSummary('src/a.ts(1,1): error TS2322: x\nFound 1 error in src/a.ts:1'), { kind: 'tsc', errors: 1 })
+  assert.equal(outputSummary('> tsc --noEmit\n'), null)
 })

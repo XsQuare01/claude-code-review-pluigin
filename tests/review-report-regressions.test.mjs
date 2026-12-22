@@ -69,10 +69,12 @@ test('유지·반박·검증 실패를 별도로 세고 반박 원문을 안전�
     ['18-2#1', { disposition: 'needs-context', reason: '호출자를 확인해야 합니다' }],
   ])
   const shadow = render(candidates, verdicts, { high: 'rollout-shadow', low: 'rollout-shadow' }, vocabulary, [], 'ran')
-  assert.deepEqual(shadow.reviewCounts, { candidates: 5, displayed: 4, open: 1, removed: 0, highUpheld: 2, highRejected: 1, highUnverified: 1 })
-  assert.match(shadow.markdown, /검증 유지 2건 · 반박 후 정책상 유지 1건/)
+  assert.deepEqual(shadow.reviewCounts, { candidates: 5, displayed: 4, open: 1, removed: 0, highUpheld: 2, highRejected: 1, highUnverified: 1,
+    highByLabel: { '유지': 2, '반박됨 — 관찰 중': 1, '검증 실패': 1 } })
+  // 집계 줄은 지적 블록의 `교차검증:` 표기를 그대로 쓴다(2026-12-21: "반박 후 정책상 유지"가 블록의 표기와 달랐다)
+  assert.match(shadow.markdown, /— 4건 — 교차검증 `유지` 2건 · `반박됨 — 관찰 중` 1건 · `검증 실패` 1건\./)
   assert.match(shadow.markdown, /반박 근거: 현재 계약이 다릅니다/)
-  assert.match(shadow.markdown, /반박 위치\(대조하지 않음\).*한글 경로/)
+  assert.match(shadow.markdown, /반박 위치\(실제 파일 내용과 맞춰 보지 않은 위치\).*한글 경로/)
   assert.doesNotMatch(shadow.markdown, /^## 위조 헤딩/m)
   const active = render(candidates, verdicts, { high: 'active-deletion', low: 'rollout-shadow' }, vocabulary, [], 'ran')
   assert.equal(active.reviewCounts.highRejected, 0)

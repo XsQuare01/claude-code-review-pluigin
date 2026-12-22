@@ -58,7 +58,7 @@ node "$RULES_DIR/../scripts/review-preflight.mjs" --dir "$REPORT_DIR" --run "$RE
 - 종료 코드 2면 아무것도 쓰지 않고 멈춘 것이다. 리뷰 대상이 없으면(변경이 전부 테스트·mock이거나 검토 안 함) 출력의 사유를 사용자에게 알리고 끝낸다 — 리뷰어를 띄우지 않고 리포트도 쓰지 않는다(C-5). PR의 base를 이 저장소에서 찾을 수 없으면 main으로 물러서지 않고 `git fetch origin <base>` 뒤 다시 돌리거나 사용자에게 범위를 묻는다
 - 종료 코드 1은 기록을 남기지 못한 것이다. 리뷰는 계속하고 리포트 `실행 타임라인`에 그 사실을 적는다
 
-**기록은 스크립트가 남긴다.** 시각과 경과는 스크립트가 만든다 — 시각을 문장으로 적지 않는다. 오케스트레이터가 직접 남기는 기록은 `modules.planned`(Step 3)와 `render.start`·`render.wrote`·`run.end`(Step 5)뿐이고, 모양은 이렇다(값에 공백이 있으면 따옴표로 감싼다).
+**기록은 스크립트가 남긴다.** 시각과 경과는 스크립트가 만든다 — 시각을 문장으로 적지 않는다. 오케스트레이터가 직접 남기는 기록은 `modules.planned`(Step 3)와 `render.start`·`run.end`(Step 5)뿐이고(`render.wrote`는 조립이 남긴다), 모양은 이렇다(값에 공백이 있으면 따옴표로 감싼다).
 
 ```bash
 node "$RULES_DIR/../scripts/review-timeline.mjs" --dir "$REPORT_DIR" --run "$REPORT_BASENAME" --phase <단계> --set key=value
@@ -91,7 +91,15 @@ node "$RULES_DIR/../scripts/review-intent.mjs" --dir "$REPORT_DIR" --run "$REPOR
 
 fast는 lint·typecheck·test를 돌리지 않는다. 예전에는 리뷰 전에 lint를 돌렸지만, 그 결과가 리뷰어에게도 리포트에도 가지 않아 지연만 늘렸다. 리포트의 `도구 실행 결과`에는 실행하지 않았다고 적는다.
 
-사용자가 도구 결과를 원하면 full과 같이 `review-tool.mjs`로 리뷰와 겹쳐 돌린다 — `--detach`로 띄우고 리포트를 쓰기 직전 `--wait`로 받는다. `00-rule.md` 00-9대로 수정 옵션 없이(`--fix`·`--write` 금지) 돌리고, 모노레포면 `review-scope.mjs`의 `packageRoots` 폴더에서 돌린다 — 저장소 루트에 `package.json`이 없으면 루트에서 돈 명령은 코드와 무관하게 실패한다. 결과는 지적과 섞지 않고 `도구 실행 결과`에만 적는다.
+사용자가 도구 결과를 원하면 full과 같이 `review-tool.mjs`로 리뷰와 겹쳐 돌린다 — `--detach --queue`로 띄우고, 리포트를 쓰기 직전(Step 5의 `render.start` 전) `--wait --out`으로 결과를 **파일로** 받는다. `00-rule.md` 00-9대로 수정 옵션 없이(`--fix`·`--write` 금지) 돌리고, 모노레포면 `review-scope.mjs`의 `packageRoots` 폴더에서 돌린다 — 저장소 루트에 `package.json`이 없으면 루트에서 돈 명령은 코드와 무관하게 실패한다. 결과는 지적과 섞지 않는다 — `도구 실행 결과`는 조립이 그 파일에서 쓴다.
+
+```bash
+node "$RULES_DIR/../scripts/review-tool.mjs" --dir "$REPORT_DIR" --run "$REPORT_BASENAME" --name test --package-root <폴더> --detach --queue
+# 리포트를 쓰기 직전
+node "$RULES_DIR/../scripts/review-tool.mjs" --dir "$REPORT_DIR" --run "$REPORT_BASENAME" --wait --out "$REPORT_DIR/.timing/$REPORT_BASENAME.tools.json"
+```
+
+`--out`을 빼면 결과가 화면에만 나오고 파일이 생기지 않는다. 띄운 도구의 결과가 이 파일에 없으면 조립이 리포트를 쓰지 않는다 — 2.31.8은 `--out`을 적지 않아, 실패한 test가 기록에는 있는데 리포트는 「실행하지 않음 — fast 기본값」을 실었다(PR #126 리뷰). 그 뒤에 도구를 다시 돌렸으면 `--wait --out`을 다시 부른다.
 
 ### Step 3: 리뷰어 하나를 작업 대장으로 띄운다
 
@@ -194,6 +202,8 @@ task(
 
 리뷰어의 결과를 **다시 리뷰하지 않는다** — 지적을 더하거나 빼거나 내용을 바꾸지 않는다. 영향 낮은 지적이 섞여 와도 결과 파일을 고쳐 지우지 않는다 — 렌더러가 두 축대로 그린다. 등급 이모지도 렌더러가 두 축에서 만든다.
 
+도구를 띄웠으면(`도구 실행`) 먼저 `review-tool.mjs --wait --out "$REPORT_DIR/.timing/$REPORT_BASENAME.tools.json"`으로 결과를 받는다 — 받지 않은 호출이 있으면 Step 5의 조립이 거부한다.
+
 1. 위치를 맞춰 본다. 교차검증은 하지 않는다(`--verify off`) — 검증자 작업도 `crossverify.start`도 생기지 않는다
 
    ```bash
@@ -215,25 +225,25 @@ task(
    node "$RULES_DIR/../scripts/review-snapshot.mjs" --dir "$REPORT_DIR" --run "$REPORT_BASENAME" --rules "$RULES_DIR" --verification-state disabled --out "$REPORT_DIR/.timing/$REPORT_BASENAME.plan.md"
    ```
 
-스크립트가 멈추면(종료 코드 2) 이유를 고치고 다시 돌린다. 고칠 수 없으면 그 사실을 `미해결 / 후속 확인`에 적는다 — 조각을 손으로 만들지 않는다.
+스크립트가 멈추면(종료 코드 2) 이유를 고치고 다시 돌린다. 고칠 수 없으면 멈추고 무엇이 왜 멈췄는지 사용자에게 알린다(`미해결 / 후속 확인`은 조립 스크립트만 쓴다) — 조각을 손으로 만들지 않는다.
 
 ### Step 5: 리포트 쓰기와 기록 닫기
 
-리포트는 **`$RULES_DIR/report-template.md`의 틀**로 쓴다 — full과 같은 틀이다. 틀 파일의 「판정 쓰는 법」대로 판정을 쓰고, 수는 스크립트가 낸 것을 옮긴다(렌더러의 `높은 영향의 차단 후보`, 스냅숏의 `검토 상태`). 판정에 고정 문장을 쓰지 않는다. 리뷰어 결과(`.timing/$REPORT_BASENAME.fast.json`)의 `openQuestions`는 `미해결 / 후속 확인`에 옮긴다. 리포트 저장은 `workflow-contract.md` C-7을 따른다(`workflow-name`은 `fast`).
+리포트는 **`$RULES_DIR/report-template.md`의 틀**로 쓴다 — full과 같은 틀이다. 오케스트레이터가 쓰는 것은 제목 · `리뷰 기준` · `실행 타임라인`의 검사 결과 줄뿐이다. 판정 · 요약 · 도구 실행 결과 · 미해결(리뷰어 결과의 `openQuestions` 포함)은 조립 스크립트가 렌더 결과 · 스냅숏 JSON · 기록에서 쓴다 — 그 섹션에는 자리표시자 줄만 두고, 다른 글을 두면 조립이 거부한다. 리포트 저장은 `workflow-contract.md` C-7을 따른다(`workflow-name`은 `fast`).
 
 순서대로 한다. 기록 명령의 `--dir`·`--run`은 Step 0과 같은 값이다.
 
 1. `review-timeline.mjs --summary --out "$REPORT_DIR/.timing/$REPORT_BASENAME.timeline.md"` — 표를 파일로 받는다. 셸 출력으로 받아 옮기지 않는다(PowerShell 5.1이 한글을 깨뜨린다)
 2. `review-timeline.mjs --check --before-end` — 종료 코드 1은 리뷰 실패가 아니다. 짚은 빈 곳을 틀의 `실행 타임라인` 섹션에 적는다
-3. 틀을 파일 쓰기 도구로 `$REPORT_DIR/.timing/$REPORT_BASENAME.template.md`에 쓴다. `{{plan}}`·`{{findings}}`·`{{timeline}}` 줄을 하나씩 둔다
-4. 조립한다. 스크립트가 세 조각을 끼워 `$REPORT_DIR/$REPORT_BASENAME.md`를 쓰고 `path`·`lines`를 낸다. 조각이 이 실행의 것이 아니거나 그 뒤로 기록이 늘었으면 쓰지 않는다 — 그 조각을 다시 만든다
+3. 틀을 파일 쓰기 도구로 `$REPORT_DIR/.timing/$REPORT_BASENAME.template.md`에 쓴다. `{{verdict}}`·`{{plan}}`·`{{findings}}`·`{{summary}}`·`{{tools}}`·`{{timeline}}`·`{{followups}}` 줄을 하나씩 두고 `{{synthesis}}` 줄은 지운다(fast는 종합을 하지 않는다)
+4. 조립한다. 스크립트가 세 조각과 네 섹션을 끼워 `$REPORT_DIR/$REPORT_BASENAME.md`를 쓰고, 쓴 기록(`render.wrote` — `path`·`lines`·`sha256`·`verdict`)도 남긴 뒤 그 넷을 낸다. 조각 · 렌더 결과 · 스냅숏 JSON이 이 실행 · 이 렌더의 것이 아니거나 그 뒤로 기록이 늘었으면 쓰지 않는다 — 그 조각을 다시 만든다
 
    ```bash
    node "$RULES_DIR/../scripts/assemble-report.mjs" --dir "$REPORT_DIR" --run "$REPORT_BASENAME" --template "$REPORT_DIR/.timing/$REPORT_BASENAME.template.md"
    ```
 
-5. `--phase render.wrote --set path=<조립이 낸 path> --set lines=<조립이 낸 lines>`
-6. `--phase run.end --set verdict=<partial|blocking|no-high-impact>` — 틀 파일의 「판정 쓰는 법」대로 고른다. **`run.end`가 마지막 줄이다.** 그 뒤에 기록을 덧붙이지 않는다
+5. `render.wrote`는 손으로 남기지 않는다 — 조립이 남겼다. 기록은 손으로 남긴 줄도 리포트 파일의 해시와, 렌더 결과 · 스냅숏에서 다시 고른 판정에 맞춰 보고 다르면 받지 않는다
+6. `--phase run.end --set verdict=<조립이 낸 verdict>` — 조립이 남긴 판정과 다르거나 리포트를 조립한 뒤에 고쳤으면 기록이 거부한다. **`run.end`가 마지막 줄이다.** 그 뒤에 기록을 덧붙이지 않는다. 리포트를 손으로 고치지 않는다 — 고칠 것이 있으면 틀을 고쳐 다시 조립한다
 
 리포트를 옮기라는 요청을 받으면 `.timing/`도 함께 옮긴다.
 
