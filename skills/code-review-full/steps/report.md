@@ -23,12 +23,12 @@
 node "$RULES_DIR/../scripts/assemble-report.mjs" --dir "$REPORT_DIR" --run "$REPORT_BASENAME" --template "$REPORT_DIR/.timing/$REPORT_BASENAME.template.md"
 ```
 
-`$REPORT_DIR/$REPORT_BASENAME.md`를 쓰고 `path` · `lines` · `sha256` · `verdict`를 낸다. 거부하면(종료 코드 2) 아무것도 쓰지 않은 것이다 — 메시지대로 틀이나 조각을 고쳐 다시 부른다(조각 · 렌더 결과 · 스냅숏 JSON이 맞지 않으면 `review-flow next`가 render 단계로 돌려보낸다). 조각을 셸 변수나 `$(…)`로 받아 틀에 끼우지 않는다.
+`$REPORT_DIR/$REPORT_BASENAME.md`를 쓰고, 쓴 기록(`render.wrote` — `path` · `lines` · `sha256` · `verdict`)도 남긴 뒤 그 넷을 낸다. 거부하면(종료 코드 2) 아무것도 쓰지 않은 것이다 — 메시지대로 틀이나 조각을 고쳐 다시 부른다(조각 · 렌더 결과 · 스냅숏 JSON이 맞지 않으면 `review-flow next`가 render 단계로 돌려보낸다). 조각을 셸 변수나 `$(…)`로 받아 틀에 끼우지 않는다.
 
 ## 4. 끝
 
-1. `review-timeline.mjs --phase render.wrote --set path=<path> --set lines=<lines> --set verdict=<verdict>` — 셋 다 조립이 낸 값이다
-2. `review-flow next`가 `end`를 내면 그 명령 그대로 — `run.end`의 `verdict`는 `render.wrote`의 것과 같아야 기록이 받는다. **`run.end`가 마지막 줄이다.** 그 뒤로 아무것도 덧붙이지 않고, 리포트를 고쳐도 `render.*`를 다시 남기지 않는다
+1. `render.wrote`는 손으로 남기지 않는다 — 조립이 남겼다. 기록은 손으로 남긴 줄도 리포트 파일의 해시와, 렌더 결과 · 스냅숏에서 다시 고른 판정에 맞춰 보고 다르면 받지 않는다
+2. `review-flow next`가 `end`를 내면 그 명령 그대로 — `run.end`의 `verdict`는 조립이 `render.wrote`에 남긴 것과 같아야 하고, 리포트 파일이 조립한 그대로여야 기록이 받는다. **`run.end`가 마지막 줄이다.** 그 뒤로 아무것도 덧붙이지 않는다. 리포트를 손으로 고치지 않는다 — 고칠 것이 있으면 틀을 고쳐 다시 조립한다(끝난 뒤에 고치면 `--check`가 짚는다)
 3. 사용자에게 리포트 경로와 판정을 알린다
 
 멈춘 실행(`halted`)도 리포트를 쓰고 `run.end`를 남긴다(부분 보고). 사용자가 더 돌리라고 하면 `review-tasks.mjs resume`이 새 구간을 연다 — 그 뒤는 `review-flow next`가 다시 이끈다. 끝난 뒤 사용자가 리포트를 옮기라고 하면 `.timing/`도 함께 옮기고, 기록의 `render.wrote` 경로는 옛 자리를 가리킨다고 알린다.

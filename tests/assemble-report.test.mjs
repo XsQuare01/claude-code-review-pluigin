@@ -105,9 +105,9 @@ const tempDir = (t, prefix = 'assemble-') => {
 }
 
 /** `render.start`까지 남긴 실행과 조각 셋, 그리고 네 섹션의 재료. */
-const readyRun = t => {
+const readyRun = (t, start = START) => {
   const dir = tempDir(t)
-  log(dir, 'run.start', START)
+  log(dir, 'run.start', start)
   log(dir, 'render.start', { findings: 1 })
   writeFileSync(part(dir, 'plan'), PLAN, 'utf8')
   writeFileSync(part(dir, 'findings'), FINDINGS, 'utf8')
@@ -148,6 +148,66 @@ test('틀의 자리에 조각 셋과 네 섹션을 끼워 <dir>/<run>.md에 쓰�
   assert.equal(written.lines, report.split('\n').length - 1)
   assert.match(written.sha256, /^[0-9a-f]{64}$/)
   assert.equal(written.verdict, 'blocking')
+})
+
+// 조립이 리포트를 쓴 기록(`render.wrote`)을 직접 남기고, 기록은 그 판정을 렌더 결과 · 스냅숏에서 다시 골라 맞춰 본다.
+// 2.31.8까지는 오케스트레이터가 조립의 출력을 옮겨 적었다 — 조립은 `partial`을 냈는데 `render.wrote`와 `run.end`에 둘 다
+// `blocking`을 적으면 검사를 지나갔다(PR #126 리뷰에서 재현).
+const ASSEMBLING_START = { ...START, version: '2.31.9', workflow: 'fast' }
+const eventsIn = dir => readFileSync(join(timing(dir), `${RUN}.jsonl`), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line))
+const tryLog = (dir, phase, data) => spawnSync(process.execPath, [TIMELINE, '--dir', dir, '--run', RUN, '--phase', phase, '--data', JSON.stringify(data)], { encoding: 'utf8' })
+
+test('조립이 render.wrote를 남기고, 틀만 고쳐 다시 조립해도 타임라인 표를 낡았다고 하지 않는다', t => {
+  const { dir, template } = readyRun(t, ASSEMBLING_START)
+  const first = assemble(dir, template)
+  assert.equal(first.status, 0, first.stderr)
+  const written = JSON.parse(first.stdout)
+  assert.equal(written.recorded, 'render.wrote')
+  const wrote = () => eventsIn(dir).filter(event => event.phase === 'render.wrote').map(({ path, lines, sha256, verdict }) => ({ path, lines, sha256, verdict }))
+  assert.deepEqual(wrote(), [{ path: reportOf(dir), lines: written.lines, sha256: written.sha256, verdict: 'blocking' }])
+  assert.equal(written.sha256, sha256(readFileSync(reportOf(dir))))
+  // 조립이 남긴 `render.wrote` 한 줄로 표가 낡지 않는다 — 다시 뽑으면 리포트가 자기를 쓴 기록을 싣는다
+  writeFileSync(template, TEMPLATE.replace('한글이 그대로 남아야 한다.', '고친 기준 줄.'), 'utf8')
+  const second = assemble(dir, template)
+  assert.equal(second.status, 0, second.stderr)
+  assert.equal(wrote().length, 2)
+  assert.equal(wrote()[1].sha256, sha256(readFileSync(reportOf(dir))))
+})
+
+test('조립이 고른 판정과 다른 판정은 render.wrote도 run.end도 받지 않는다', t => {
+  const { dir, template } = readyRun(t, ASSEMBLING_START)
+  // 검토가 끝나지 않은 실행 — 높은 영향 지적이 있어도 판정은 `partial`이다
+  writeInputs(dir, { snapshot: { ...SNAPSHOT, status: 'partial', scope: { ...SNAPSHOT.scope, counts: { ...SNAPSHOT.scope.counts, applied: 2, missing: 1 } } } })
+  const out = assemble(dir, template)
+  assert.equal(out.status, 0, out.stderr)
+  const written = JSON.parse(out.stdout)
+  assert.equal(written.verdict, 'partial')
+  // 손으로 다른 판정을 적은 `render.wrote` — 해시가 맞아도 받지 않는다
+  let line = tryLog(dir, 'render.wrote', { path: written.path, lines: written.lines, sha256: written.sha256, verdict: 'blocking' })
+  assert.equal(line.status, 2)
+  assert.match(line.stderr, /verdict "blocking"가 렌더 결과 · 스냅숏에서 다시 고른 판정 "partial"과 다르다/)
+  line = tryLog(dir, 'render.wrote', { path: written.path, lines: written.lines, verdict: 'partial' })
+  assert.equal(line.status, 2)
+  assert.match(line.stderr, /sha256과 verdict가 없다/)
+  line = tryLog(dir, 'run.end', { verdict: 'blocking' })
+  assert.equal(line.status, 2)
+  assert.match(line.stderr, /리포트를 조립한 판정\(render\.wrote의 "partial"\)과 다르다/)
+  assert.equal(tryLog(dir, 'run.end', { verdict: 'partial' }).status, 0)
+})
+
+test('조립한 뒤에 리포트를 고치면 run.end를 받지 않고, 끝난 뒤에 고쳤으면 --check가 짚는다', t => {
+  const { dir, template } = readyRun(t, ASSEMBLING_START)
+  assert.equal(assemble(dir, template).status, 0)
+  const original = readFileSync(reportOf(dir), 'utf8')
+  writeFileSync(reportOf(dir), original.replace('높은 영향 지적 1건', '높은 영향 지적 0건'), 'utf8')
+  const ended = tryLog(dir, 'run.end', { verdict: 'blocking' })
+  assert.equal(ended.status, 2)
+  assert.match(ended.stderr, /조립한 리포트와 다르다/)
+  writeFileSync(reportOf(dir), original, 'utf8')
+  assert.equal(tryLog(dir, 'run.end', { verdict: 'blocking' }).status, 0, '조립한 그대로면 받는다')
+  writeFileSync(reportOf(dir), `${original}\n덧붙인 줄\n`, 'utf8')
+  const check = spawnSync(process.execPath, [TIMELINE, '--dir', dir, '--run', RUN, '--check'], { encoding: 'utf8' })
+  assert.match(check.stdout + check.stderr, /리포트가 조립한 것과 다르다/)
 })
 
 test('자리표시자가 빠졌거나 두 번이거나 채우지 않은 칸이 남았으면 쓰지 않는다', t => {

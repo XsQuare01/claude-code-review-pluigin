@@ -36,6 +36,7 @@ import { hostCapabilities } from './lib/hosts.mjs'
 import { readJsonFile, readTextFile } from './lib/read-text.mjs'
 import { REUSE_MODULE, REUSE_STATUSES, reuseState, reuseStateBefore } from './lib/reuse-state.mjs'
 import { moduleOutcomes } from './lib/run-record.mjs'
+import { recomputedVerdict } from './lib/report-parts.mjs'
 import { CANCEL_REASONS, HALT_REASONS, STAGES, endState, haltOf, resultBindingProblems } from './lib/task-ledger.mjs'
 import { runNameProblem } from './lib/run-name.mjs'
 
@@ -211,7 +212,7 @@ const PHASES = new Map([
   ['synthesis.start', { required: [], structured: [], allowed: ['findings'] }],
   ['synthesis.end', { required: [], structured: [], allowed: ['clusters'] }],
   ['render.start', { required: ['findings'], structured: [], allowed: [] }],
-  ['render.wrote', { required: ['path', 'lines'], structured: [], allowed: ['verdict'] }],
+  ['render.wrote', { required: ['path', 'lines'], structured: [], allowed: ['verdict', 'sha256'] }],
   ['run.end', { required: ['verdict'], structured: [], allowed: ['usageSource', 'costUsd', 'tokensCacheRead'] }],
 ])
 
@@ -277,13 +278,25 @@ const TOOL_SKIP_REASONS = ['user-request', 'no-script', 'deps-missing', 'no-pack
 /** full이 기본으로 돌리는 도구(C-6). 도구마다 `tool.start`나 `tool.skipped`가 있어야 한다 — 이름은 `review-tool.mjs --name` 그대로다. */
 const GATE_TOOLS = ['lint', 'typecheck', 'test']
 
-/** `reuse.held`를 05 차례가 왔을 때만 남기는 버전(2.31.9)부터의 기록인가. 버전을 읽지 못하면(개발 · 테스트 기록) 그렇다고 본다. */
-function recordsReuseHold(version) {
+/** `since`(예: [2, 31, 9]) 버전부터의 기록인가. 버전을 읽지 못하면(개발 · 테스트 기록) 그렇다고 본다. */
+function recordedSince(version, since) {
   const parts = String(version ?? '').match(/^(\d+)\.(\d+)\.(\d+)/)
   if (!parts) return true
-  const [major, minor, patch] = parts.slice(1).map(Number)
-  return major !== 2 ? major > 2 : minor !== 31 ? minor > 31 : patch >= 9
+  const at = parts.slice(1).map(Number)
+  for (let index = 0; index < 3; index += 1) if (at[index] !== since[index]) return at[index] > since[index]
+  return true
 }
+
+/** `reuse.held`를 05 차례가 왔을 때만 남기는 버전(2.31.9)부터의 기록인가. */
+const recordsReuseHold = version => recordedSince(version, [2, 31, 9])
+
+/**
+ * 조립(`assemble-report.mjs`)이 `render.wrote`를 남기는 실행인가 — full · fast, 2.31.9부터. 그 실행의 `render.wrote`는
+ * 리포트 파일의 해시와 기록에서 다시 고른 판정이 맞아야 받는다.
+ */
+const assemblesReport = start => ['full', 'fast'].includes(start?.workflow) && recordedSince(start?.version, [2, 31, 9])
+
+const sha256Of = path => createHash('sha256').update(readFileSync(path)).digest('hex')
 
 const CLOSED_VALUES = new Map([
   ['run.start', { reuseSearch: ['planned'], toolRun: ['required'], modulePrompts: ['script'], verify: ['selective', 'exhaustive', 'off'] }],
@@ -867,6 +880,13 @@ if (has('check')) {
       }
       if (reportDir !== resolve(dir)) {
         problems.push(`사이드카와 리포트가 다른 디렉터리에 있다: 기록은 \`${resolve(dir)}\`, 리포트는 \`${reportDir}\`. C-9는 사이드카를 리포트 디렉터리 아래 \`.timing\`에 둔다`)
+      }
+      // 조립이 남긴 해시와 지금 리포트가 다르면 조립한 뒤에 누가 고친 것이다 — 기록의 판정이 그 리포트의 것이 아니다
+      if (typeof wrote.sha256 === 'string') {
+        const now = existsSync(wrote.path) ? sha256Of(wrote.path) : null
+        if (now !== wrote.sha256) {
+          problems.push(`리포트가 조립한 것과 다르다: \`render.wrote\`의 해시 \`${wrote.sha256.slice(0, 12)}\`, 지금 ${now ? `\`${now.slice(0, 12)}\`` : '파일 없음'}. 조립한 뒤에 리포트를 고쳤다 — 판정과 네 섹션이 기록과 맞는지 알 수 없다`)
+        }
       }
     }
   }
@@ -1653,13 +1673,37 @@ const data = (() => {
 
 const { events } = readLines()
 
-// 조립(`assemble-report.mjs`)이 낸 판정을 `render.wrote`에 남겼으면 `run.end`는 그 값만 받는다. 판정은 조립이 렌더 결과와
-// 스냅숏에서 고른다 — 오케스트레이터가 다시 고르면 리포트의 판정과 기록의 판정이 갈린다.
+// 리포트를 쓴 기록(`render.wrote`)은 조립이 남긴다(full · fast, 2.31.9부터). 받기 전에 두 가지를 맞춰 본다:
+//   - `path`의 파일이 지금 `sha256`과 같은가 — 조립한 리포트가 맞는가
+//   - `verdict`가 이 실행의 렌더 결과 · 스냅숏에서 다시 고른 판정과 같은가
+// 2.31.8까지는 조립이 낸 판정을 오케스트레이터가 옮겨 적었고, 조립은 `partial`을 냈는데 `render.wrote`와 `run.end`에
+// 둘 다 `blocking`을 적으면 검사를 지나갔다(PR #126 리뷰에서 재현). 손으로 남긴 `render.wrote`도 같은 검사를 받는다.
+if (phase === 'render.wrote' && assemblesReport(events.find(event => event?.phase === 'run.start'))) {
+  const start = events.find(event => event?.phase === 'run.start')
+  const by = '리포트와 이 줄은 assemble-report.mjs가 쓴다 — 손으로 남기지 말고 조립을 다시 돌린다'
+  if (typeof data.sha256 !== 'string' || typeof data.verdict !== 'string') die(`\`render.wrote\`에 sha256과 verdict가 없다 — ${by}`)
+  const reportPath = String(data.path)
+  if (!existsSync(reportPath)) die(`\`render.wrote\`의 path ${reportPath}에 리포트가 없다 — ${by}`)
+  const actual = sha256Of(reportPath)
+  if (actual !== data.sha256) die(`\`render.wrote\`의 sha256이 ${reportPath}의 지금 해시(${actual.slice(0, 12)})와 다르다 — 조립한 리포트가 아니다. ${by}`)
+  const recomputed = recomputedVerdict({ dir, run, runId: start.runId })
+  if (recomputed.problem) die(`\`render.wrote\`의 판정을 기록에서 다시 고르지 못했다 — ${recomputed.problem}`)
+  if (recomputed.verdict !== data.verdict) die(`\`render.wrote\`의 verdict ${JSON.stringify(data.verdict)}가 렌더 결과 · 스냅숏에서 다시 고른 판정 ${JSON.stringify(recomputed.verdict)}과 다르다 — ${by}`)
+}
+
+// `run.end`는 이 구간에서 조립이 남긴 판정만 받는다. 판정은 조립이 렌더 결과와 스냅숏에서 고른다 — 오케스트레이터가 다시
+// 고르면 리포트의 판정과 기록의 판정이 갈린다. 조립한 뒤에 리포트를 고쳤으면 기록의 판정이 그 리포트의 것이 아니다.
 if (phase === 'run.end' && typeof data.verdict === 'string') {
   const lastResume = events.map(event => event?.phase).lastIndexOf('run.resume')
   const wrote = events.slice(lastResume + 1).filter(event => event?.phase === 'render.wrote').at(-1)
   if (typeof wrote?.verdict === 'string' && wrote.verdict !== data.verdict) {
     die(`\`run.end\`의 verdict ${JSON.stringify(data.verdict)}가 리포트를 조립한 판정(render.wrote의 ${JSON.stringify(wrote.verdict)})과 다르다 — 남기지 않았다. \`--set verdict=${wrote.verdict}\`로 다시 부른다`)
+  }
+  if (typeof wrote?.sha256 === 'string' && typeof wrote.path === 'string') {
+    const now = existsSync(wrote.path) ? sha256Of(wrote.path) : null
+    if (now !== wrote.sha256) {
+      die(`${wrote.path}이 조립한 리포트와 다르다(${now ? `지금 해시 ${now.slice(0, 12)}` : '파일 없음'} · 조립 ${wrote.sha256.slice(0, 12)}) — 남기지 않았다. 조립한 뒤에 리포트를 고치지 않는다 — 틀을 고쳐 assemble-report.mjs를 다시 돌린 뒤 \`run.end\`를 남긴다`)
+    }
   }
 }
 

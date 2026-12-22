@@ -392,15 +392,15 @@ export function decideStep(ctx) {
         shell(node('review-timeline.mjs', ...base, '--check', '--before-end'), '종료 코드 1이면 짚은 빈 곳을 실행 타임라인 칸에 적는다'),
         judge('report-template.md의 틀을 파일 쓰기 도구로 template.md에 쓴다 — 오케스트레이터가 쓰는 것은 제목 · 리뷰 기준 · 타임라인 검사 결과의 {…} 칸뿐이다. {{verdict}}·{{plan}}·{{findings}}·{{summary}}·{{synthesis}}·{{tools}}·{{timeline}}·{{followups}} 줄은 그대로 둔다 — 판정 · 요약 · 도구 실행 결과 · 미해결은 assemble-report.mjs가 기록에서 쓰고, 그 섹션에 다른 글을 두면 거부한다',
           join(dir, '.timing', `${run}.template.md`), [join(rules ?? '', 'report-template.md')]),
-        shell(node('assemble-report.mjs', ...base, '--template', join(dir, '.timing', `${run}.template.md`)), '거부하면 메시지대로 틀이나 조각을 고쳐 다시'),
-        shell(node('review-timeline.mjs', ...base, '--phase', 'render.wrote', '--set', 'path=<assemble이 낸 path>', '--set', 'lines=<lines>', '--set', 'verdict=<assemble이 낸 verdict>')),
+        shell(node('assemble-report.mjs', ...base, '--template', join(dir, '.timing', `${run}.template.md`)),
+          '리포트를 쓰고 render.wrote(경로 · 줄 수 · 해시 · 판정)도 조립이 남긴다 — 손으로 남기지 않는다. 거부하면 메시지대로 틀이나 조각을 고쳐 다시'),
       ],
       then: 'review-flow.mjs next',
     })
   }
   done.push('report')
 
-  // 판정은 조립이 고른 값을 그대로 쓴다 — `render.wrote`에 남았으면 명령에 그 값을 넣어 준다
+  // 판정은 조립이 고른 값을 그대로 쓴다 — 조립이 `render.wrote`에 남긴 값을 명령에 넣어 준다. 기록은 다른 값을 받지 않는다
   const wroteVerdict = segment.filter(event => event?.phase === 'render.wrote').at(-1)?.verdict
   return result('end', {
     do: [shell(node('review-timeline.mjs', ...base, '--phase', 'run.end', '--set', `verdict=${typeof wroteVerdict === 'string' ? wroteVerdict : '<assemble이 낸 verdict — partial|blocking|no-high-impact>'}`), '마지막 줄이다 — 뒤에 아무것도 덧붙이지 않는다')],

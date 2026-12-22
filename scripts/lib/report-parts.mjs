@@ -10,6 +10,7 @@ import { join, resolve } from 'node:path'
 
 import { codeSpan } from '../render-findings.mjs'
 import { readJsonFile } from './read-text.mjs'
+import { verdictCode } from './report-sections.mjs'
 
 /**
  * 조립이 기록에서 쓰는 섹션(`lib/report-sections.mjs`). 틀에는 자리표시자 줄만 둔다.
@@ -117,6 +118,23 @@ export function sectionInputs({ dir, run, runId, findingsText }) {
   return { value: { facts: rendered.facts, snapshot: snap.snapshot, tools } }
 }
 
+/**
+ * 이 실행의 기록(렌더 결과 · 스냅숏)에서 다시 고른 판정. 조립이 고르는 값(`verdictCode`)과 같은 함수다.
+ *
+ * 기록(`review-timeline.mjs`)이 `render.wrote`를 받을 때 넘어온 판정을 이것과 맞춰 본다. 2.31.8까지는 조립이 낸 판정을
+ * 오케스트레이터가 `render.wrote`에 옮겨 적었고, `run.end`는 그 옮겨 적은 값하고만 맞춰 봤다 — 조립은 `partial`을
+ * 냈는데 둘 다 `blocking`으로 적으면 검사를 지나갔다(PR #126 리뷰에서 재현).
+ *
+ * @returns {{ verdict: string }|{ problem: string }}
+ */
+export function recomputedVerdict({ dir, run, runId }) {
+  const findingsPath = join(dir, '.timing', `${run}.findings.md`)
+  if (!existsSync(findingsPath)) return { problem: `${findingsPath}이 없다 — 상세 지적을 렌더하고 assemble-report.mjs로 조립한다` }
+  const inputs = sectionInputs({ dir, run, runId, findingsText: readFileSync(findingsPath, 'utf8') })
+  if (inputs.problem) return { problem: inputs.problem }
+  return { verdict: verdictCode(inputs.value) }
+}
+
 /** 워크플로우가 받는 조각. full만 공통 원인 묶음(`synthesis`)을 받는다. */
 export function reportParts(workflow) {
   return [
@@ -136,9 +154,10 @@ export function reportParts(workflow) {
  *
  * @param {string} name  조각 이름(plan·findings·synthesis·timeline)
  * @param {string} text  조각 내용(줄바꿈은 LF)
- * @param {{ run: string, runId: string, sidecar: string, eventCount: number, path: string }} ctx
+ * @param {{ run: string, runId: string, sidecar: string, eventCount: number, events?: object[], path: string }} ctx
+ *   `events`를 주면 표를 뽑은 뒤 늘어난 기록이 조립의 `render.wrote`뿐인 경우를 같은 시점으로 본다.
  */
-export function partProblem(name, text, { run, runId, sidecar, eventCount, path }) {
+export function partProblem(name, text, { run, runId, sidecar, eventCount, events, path }) {
   const runIdMark = `실행 ID ${codeSpan(runId)}`
   if (name === 'plan') {
     if (!text.includes(`.timing/${run}.snapshot.json`) || !text.includes(runIdMark)) {
@@ -163,7 +182,11 @@ export function partProblem(name, text, { run, runId, sidecar, eventCount, path 
     // `--summary`는 `render.start`를 남긴 뒤에 뽑는다(C-7). 그 뒤로 기록이 늘었거나 줄었으면 다른 시점의 표다 — 2026-09
     // 한 리포트가 교차검증 직후에 뽑은 4줄짜리 표를 실었고, 빠진 9줄에 두 번째로 긴 구간이 있었다. 기록은 덧붙이기만
     // 하므로 경로와 개수가 같으면 같은 기록이다.
-    if (Number(source[2]) !== eventCount) {
+    // 조립(`assemble-report.mjs`)이 리포트를 쓰고 남긴 `render.wrote`는 표를 낡게 하지 않는다 — 틀을 고쳐 다시 조립할 때
+    // 그 줄 때문에 타임라인을 다시 뽑으라고 하면, 다시 뽑은 표에는 조립한 기록이 들어가 리포트가 리포트를 싣는다.
+    const counted = Number(source[2])
+    const grownByAssembly = Array.isArray(events) && counted <= events.length && events.slice(counted).every(event => event?.phase === 'render.wrote')
+    if (counted !== eventCount && !grownByAssembly) {
       return `${path}은 이벤트 ${source[2]}개일 때 뽑은 표인데 지금 기록은 ${eventCount}개다 — render.start를 남긴 뒤 review-timeline.mjs --summary --out을 다시 돌린다`
     }
     return null
@@ -195,7 +218,7 @@ export function inspectParts({ dir, run, events, segmentIndex = 0, sidecar }) {
     try {
       const text = readFileSync(path, 'utf8').replace(/\r\n?/g, '\n').replace(/\n+$/, '')
       problem = typeof start.runId === 'string' && start.runId
-        ? partProblem(name, text, { run, runId: start.runId, sidecar, eventCount: events.length, path })
+        ? partProblem(name, text, { run, runId: start.runId, sidecar, eventCount: events.length, events, path })
         : 'run.start에 runId가 없다 — review-preflight.mjs로 시작한 실행만 조립한다'
       if (!problem && name !== 'timeline' && Number.isFinite(startedAt) && statSync(path).mtimeMs < startedAt) {
         problem = `${path}은 이 구간의 render.start(${renderStart.at})보다 먼저 쓴 조각이다 — 다시 쓴다`

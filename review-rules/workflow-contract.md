@@ -1565,8 +1565,8 @@ UTF-16 파일도 읽는다 — PowerShell 5.1의 `Set-Content -Encoding UTF8`은
 | `crossverify.start` / `.end` | 교차검증 패스 — 시작은 `prepare-verification.mjs`가 검증 작업을 만든 직후, 끝은 `tally-verdicts.mjs`가 **직접 남긴다** | `targets`, `round`(이 교차검증 라운드의 이름 — C-12) / `upheld`, `rejected`, `needsContext`, `noVerdict`, `countsFrom`, (있으면) `malformedTasksCorrected`·`tokensIn`·`tokensOut` |
 | `synthesis.start` / `.end` | synthesis 패스 | `findings` / `clusters`, (있으면) `tokensIn`·`tokensOut` |
 | `render.start` | **문서를 쓰기 직전** | `findings`(중복 제거 후 — routed 출력의 `counts.total`. 그 파일이 있으면 스크립트가 세고, 넘긴 값이 다르면 알린다. 셀 재료도 넘긴 값도 없으면 거부한다 — 렌더 뒤에는 이 줄을 다시 남길 수 없다) |
-| `render.wrote` | 파일을 쓴 직후 | `path`, `lines` · `verdict`(`assemble-report.mjs`가 낸 값), (있으면) `tokensIn`·`tokensOut` |
-| `run.end` | 마지막 | `verdict`(없으면 스크립트가 거부한다 — 그 뒤에 고칠 줄을 덧붙일 수 없다. 이 구간의 `render.wrote`에 `verdict`가 있으면 그것과 같아야 한다), `usageSource`, (있으면) `tokensIn`·`tokensOut`·`tokensCacheRead`·`costUsd` |
+| `render.wrote` | 파일을 쓴 직후 — full · fast는 `assemble-report.mjs`가 남긴다(2.31.9부터) | `path`, `lines` · `sha256`(리포트 파일의 해시) · `verdict`(조립이 고른 판정), (있으면) `tokensIn`·`tokensOut`. full · fast에서는 `sha256`과 `verdict`가 없거나, `path`의 파일 해시가 `sha256`과 다르거나, `verdict`가 렌더 결과 · 스냅숏에서 다시 고른 판정과 다르면 스크립트가 거부한다 — 2.31.8까지는 오케스트레이터가 조립의 판정을 옮겨 적었고, 다른 판정을 적어도 받았다(PR #126 리뷰) |
+| `run.end` | 마지막 | `verdict`(없으면 스크립트가 거부한다 — 그 뒤에 고칠 줄을 덧붙일 수 없다. 이 구간의 `render.wrote`에 `verdict`가 있으면 그것과 같아야 하고, `sha256`이 있으면 리포트 파일이 지금도 그 해시여야 한다 — 조립한 뒤에 리포트를 고쳤으면 받지 않는다. 끝난 뒤에 고쳤으면 `--check`가 짚는다), `usageSource`, (있으면) `tokensIn`·`tokensOut`·`tokensCacheRead`·`costUsd` |
 
 **교차검증은 시작과 끝이 짝을 이루고, 판정을 입력으로 쓰는 단계(`synthesis.start`·`render.start` 중 먼저 온 것)보다 앞에서 끝난다.** `--check`는 시작 없이 남은 끝, 끝나지 않은 시작, 그 단계 뒤의 교차검증 기록을 문제로 짚는다. **검증 준비를 다시 돌려 다음 `crossverify.start`가 대체한 라운드는 예외다** — 버려진 라운드라 끝이 없는 것이 맞고, `--check`는 참고로만 알린다(2026-10-06 실행의 seq 54). 끝을 요구하는 것은 마지막 라운드다. 같은 날 다른 실행은 `synthesis.start` 뒤에 판정 하나를 다시 받아 유지를 반박으로 바꿨다. 2026-09-30 실행이 시작 하나에 끝 둘을 남겼고, 두 번째 끝은 리포트를 조립하다 판정 하나를 다시 받아 집계를 바꾼 것이었다. 잘못 센 끝을 바로잡는 줄은 예외다 — 앞 끝 바로 뒤에 `note`를 달아 다시 쓴다(append 전용 기록의 정정).
 

@@ -32,14 +32,16 @@
 // 경로와 지금의 이벤트 수를 적고 있어야 한다. 조립은 지금 구간(마지막 `run.start`·`run.resume` 뒤)의 `render.start`
 // 뒤에 하고, 그 구간에 `run.end`가 있으면 하지 않는다.
 //
-// 리포트는 `<dir>/<run>.md`에 쓴다(C-7). 표준 출력은 JSON 하나 — `path`·`lines`·`sha256`·`verdict`. `render.wrote`에
-// 그 `path`와 `lines`를, `run.end`에 그 `verdict`를 남긴다. 거부하면(종료 코드 2) 아무것도 쓰지 않은 것이다.
+// 리포트는 `<dir>/<run>.md`에 쓰고, 쓴 기록(`render.wrote` — `path`·`lines`·`sha256`·`verdict`)도 이 스크립트가 남긴다.
+// 표준 출력은 그 넷을 담은 JSON 하나다. `run.end`에는 그 `verdict`를 남긴다 — 기록이 `render.wrote`의 판정과 다르면 받지
+// 않는다. 조립을 거부하면(종료 코드 2) 리포트도 기록도 쓰지 않은 것이다. 리포트를 쓴 뒤 기록이 거부하면 종료 코드 2와 함께
+// 그 이유를 낸다.
 
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { writeOutFile } from './lib/atomic-write.mjs'
-import { readEvents, requireStartedTimeline } from './lib/run-record.mjs'
+import { readEvents, recordPhase, requireStartedTimeline } from './lib/run-record.mjs'
 import { endState, segmentOf } from './lib/task-ledger.mjs'
 import { lintOrchestratorText, partProblem, reportParts, SCRIPT_SECTIONS, SECTION_SLOTS, sectionInputs } from './lib/report-parts.mjs'
 import { reportSections } from './lib/report-sections.mjs'
@@ -142,7 +144,7 @@ for (const { name, from } of PARTS) {
 
 // 같은 실행의 조각인지 본다 — 검사는 흐름(review-flow.mjs)과 같은 것을 쓴다(lib/report-parts.mjs).
 for (const { name } of PARTS) {
-  const problem = partProblem(name, parts.get(name), { run, runId, sidecar, eventCount: events.length, path: partPath(name) })
+  const problem = partProblem(name, parts.get(name), { run, runId, sidecar, eventCount: events.length, events, path: partPath(name) })
   if (problem) die(problem)
 }
 
@@ -167,4 +169,13 @@ try {
 } catch (error) {
   die(`리포트를 쓰지 못했다: ${reportPath} — ${error.message}`)
 }
-process.stdout.write(`${JSON.stringify({ path: written.out, lines: written.lines, sha256: written.sha256, verdict: sections.verdictCode })}\n`)
+// 리포트를 쓴 기록(`render.wrote`)은 조립이 남긴다 — 경로 · 줄 수 · 해시 · 판정 모두 방금 쓴 리포트의 것이다. 2.31.8까지는
+// 오케스트레이터가 표준 출력의 값을 옮겨 적었고, 다른 판정을 적어도 기록이 받았다(PR #126 리뷰에서 재현). 기록은 받기 전에
+// 파일의 해시와, 렌더 결과 · 스냅숏에서 다시 고른 판정을 맞춰 본다.
+const wrote = { path: written.out, lines: written.lines, sha256: written.sha256, verdict: sections.verdictCode }
+try {
+  recordPhase(dir, run, 'render.wrote', wrote)
+} catch (error) {
+  die(`리포트는 ${written.out}에 썼지만 render.wrote를 남기지 못했다 — ${String(error.stderr ?? error.message).trim()}`)
+}
+process.stdout.write(`${JSON.stringify({ ...wrote, recorded: 'render.wrote' })}\n`)
