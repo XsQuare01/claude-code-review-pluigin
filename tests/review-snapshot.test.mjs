@@ -658,17 +658,32 @@ const reuseDoc = {
   targets: [{ targetId: 't1', status: 'complete', candidates: [] }, { targetId: 't2', status: 'partial', candidates: [], limits: { reached: ['candidates'], omittedCandidates: 3, omittedHits: 2 } }],
 }
 
+// 부분 완료인 검색의 대상은 셋으로 갈린다 — 상한에 닿은 대상, 검색 일부가 오류로 끝난 대상, 검색이 한 번도 끝나지 않은 실패
+// 대상. 전체 후보 상한을 나눌 때 후보를 뺀 대상(`candidates-total`)은 부분 완료로 세면서 어느 상한에도 들지 않았고, 실패
+// 대상은 상한에 닿은 것처럼 적혔다(PR #126 리뷰).
+test('부분 완료 검색은 전체 후보 상한 · 오류로 끝난 대상 · 실패 대상을 상한과 따로 센다', () => {
+  const doc = { ...reuseDoc, targets: [
+    { targetId: 't1', status: 'failed', candidates: [], errors: ['git grep 실패'] },
+    { targetId: 't2', status: 'partial', candidates: [], limits: { reached: ['candidates-total'], omittedCandidates: 2 } },
+    { targetId: 't3', status: 'partial', candidates: [], errors: ['git show 실패'] },
+    { targetId: 't4', status: 'partial', candidates: [], limits: { reached: ['quote', 'time'], truncatedQuotes: 1 } },
+  ] }
+  const snapshot = buildSnapshot(fixture({ events: reuseEvents(reuseDone('partial', { targets: { failed: 1, partial: 3 }, reason: 'limits-or-errors' })), reuseContext: doc }))
+  assert.deepEqual(snapshot.reuse.partialBy, { time: 1, hits: 0, candidates: 0, 'candidates-total': 1, quote: 1, limited: 2, errorsOnly: 1, quoteOnly: 0 })
+  assert.match(renderSnapshotMarkdown(snapshot), /부분 완료 대상이 닿은 상한: 시간 상한 1 · 전체 후보 상한 1 · 원문 길이 상한 1\. 상한이 아니라 검색 일부가 오류로 끝나 부분 완료인 대상 1개\. 실패한 대상 1개는 git 검색이 한 번도 끝나지 않았다 — 상한이 아니다\./)
+})
+
 test('검색이 끝났으면 대상별 상태·생략 수·조사한 commit·늘어난 검증 작업을 기록에서 세어 그린다', () => {
   const routed = { ...fixture().routed, counts: { reuse: { context: 'used', crossFileEvidence: 2, newlyEligible: 1, movedToIsolated: 1, verificationTasksAdded: 1 } } }
   const snapshot = buildSnapshot(fixture({ events: reuseEvents(reuseDone('partial', { targets: { complete: 6, partial: 2 }, reason: 'limits-or-errors' })), routed, reuseContext: reuseDoc }))
   assert.deepEqual(snapshot.reuse, {
     state: 'done', searchId: 's1', status: 'partial', reason: 'limits-or-errors', targets: { complete: 6, partial: 2 },
-    omitted: { candidates: 3, hits: 2, quotes: 0 }, partialBy: { candidates: 1, hits: 0, quote: 0, quoteOnly: 0 },
+    omitted: { candidates: 3, hits: 2, quotes: 0 }, partialBy: { time: 0, hits: 0, candidates: 1, 'candidates-total': 0, quote: 0, limited: 1, errorsOnly: 0, quoteOnly: 0 },
     verification: { crossFileEvidence: 2, newlyEligible: 1, movedToIsolated: 1, verificationTasksAdded: 1 },
   })
   assert.deepEqual(snapshotProblems(snapshot), [])
   const markdown = renderSnapshotMarkdown(snapshot)
-  assert.match(markdown, /\*\*기존 구현 검색\*\* — 검색 대상 8개 중 완료 6 · 부분 완료 2 \(상한으로 생략한 후보 3개 · hit 2개\)\. 부분 완료 대상이 닿은 상한: 후보 상한 1\. HEAD `[0-9a-f]{12}` · base 끝 `bbbbbbbbbbbb`에서 찾았다\. 다른 파일과 견준 05-7 지적 2개를 검증으로 보냈다\(검증 작업 \+1\)\./)
+  assert.match(markdown, /\*\*기존 구현 검색\*\* — 검색 대상 8개 중 완료 6 · 부분 완료 2 \(상한으로 생략한 후보 3개 · hit 2개\)\. 부분 완료 대상이 닿은 상한: 대상별 후보 상한 1\. HEAD `[0-9a-f]{12}` · base 끝 `bbbbbbbbbbbb`에서 찾았다\. 다른 파일과 견준 05-7 지적 2개를 검증으로 보냈다\(검증 작업 \+1\)\./)
 })
 
 test('검색 대상이 없거나 실패·유실·시간 초과로 끝났으면 그대로 적는다 — 05가 근거 없이 돌았다는 것까지', () => {

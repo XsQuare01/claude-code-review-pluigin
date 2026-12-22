@@ -9,6 +9,7 @@
 // 입력은 모두 이 실행의 파일이다. 조립이 실행 ID와 상세 지적의 해시로 같은 실행 · 같은 렌더인지 먼저 본다.
 
 import { codeSpan, escapeProse, leftAwayText } from '../render-findings.mjs'
+import { REUSE_LIMIT_TEXT } from './reuse-state.mjs'
 
 const short = sha => String(sha ?? '').slice(0, 12)
 // 표 칸 안의 code span — GFM 표는 code span 안의 `|`에서도 칸을 가른다. `\|`로 막는다(표 안에서는 `|`로 보인다)
@@ -242,8 +243,6 @@ export function toolsSection({ tools, events, run, workflow }) {
   return lines.join('\n')
 }
 
-const REUSE_LIMIT = { candidates: '후보 상한', hits: 'hit 상한', quote: '원문 길이 상한' }
-
 /**
  * 기존 구현 검색이 다 끝나지 않았을 때의 후속 확인. 검색 결과는 `05` 리뷰어만 받는다 — 그래서 결과가 모자라면 영향을
  * 받는 것은 `05`의 중복 구현 판단이다. 2026-12-21 두 리포트는 이를 "중복 검색 미완료", "중복 구현 판단은 해당 대상의
@@ -256,14 +255,37 @@ function reuseFollowup(reuse) {
   if (reuse.state !== 'done') return `기존 구현 검색이 ${reuse.started ? '끝나지 않았다' : '돌지 않았다'} — ${consequence}: 검색 근거 없이 리뷰했다.`
   if (reuse.givenTo05 === false) return `기존 구현 검색은 끝났지만 \`05\`가 그 결과보다 먼저 돌았다 — \`05\`의 중복 구현 판단은 검색 근거 없이 나왔다.`
   if (reuse.status !== 'partial') return null
+  // 부분 완료인 검색의 대상은 셋으로 갈린다 — 상한에 닿은 대상, 상한에 닿지 않고 검색 일부가 오류로 끝난 대상, 검색이 한
+  // 번도 끝나지 않은 실패 대상. 모두 "상한에 닿았다"고 적던 때에는 실패 대상만 있는 검색도 "0개가 상한에 닿았다"가 됐다(PR #126 리뷰).
+  const targets = reuse.targets ?? {}
   const by = reuse.partialBy
-  const detail = by ? Object.entries(REUSE_LIMIT).filter(([key]) => by[key]).map(([key, text]) => `${text} ${by[key]}개`).join(' · ') : ''
-  const total = Object.values(reuse.targets ?? {}).reduce((sum, value) => sum + value, 0)
-  // 원문 길이만 잘린 대상은 후보를 다 받았다 — 그 대상까지 "후보를 보지 못했다"고 하면 틀린다
-  const omitted = by && by.quoteOnly === reuse.targets?.partial
-    ? '후보는 다 받았고 일부 원문만 잘렸다'
-    : `상한으로 생략된 후보는 보지 못했다${by?.quoteOnly ? `(원문만 잘린 대상 ${by.quoteOnly}개는 후보를 다 받았다)` : ''}`
-  return `기존 구현 검색이 부분 완료다 — 대상 ${total}개 중 ${reuse.targets?.partial ?? 0}개가 상한에 닿았다${detail ? `(${detail} — 한 대상이 여러 상한에 닿을 수 있다)` : ''}. ${consequence}: ${omitted}. 그 대상들의 기존 구현은 따로 확인한다.`
+  const total = Object.values(targets).reduce((sum, value) => sum + value, 0)
+  const parts = []
+  const effects = []
+  if (targets.partial && by && typeof by.limited === 'number') {
+    const detail = REUSE_LIMIT_TEXT.filter(([key]) => by[key]).map(([key, text]) => `${text} ${by[key]}개`).join(' · ')
+    if (by.limited) {
+      parts.push(`${by.limited}개가 상한에 닿았다${detail ? `(${detail} — 한 대상이 여러 상한에 닿을 수 있다)` : ''}`)
+      // 원문 길이만 잘린 대상은 후보를 다 받았다 — 그 대상까지 "후보를 보지 못했다"고 하면 틀린다
+      effects.push(by.quoteOnly === by.limited
+        ? '상한에 닿은 대상은 후보를 다 받았고 일부 원문만 잘렸다'
+        : `상한으로 생략된 후보는 보지 못했다${by.quoteOnly ? `(원문만 잘린 대상 ${by.quoteOnly}개는 후보를 다 받았다)` : ''}`)
+    }
+    if (by.errorsOnly) {
+      parts.push(`${by.errorsOnly}개는 상한이 아니라 검색 일부가 오류로 끝났다`)
+      effects.push('오류로 끝난 검색이 찾았을 후보는 보지 못했다')
+    }
+  } else if (targets.partial) {
+    // 대상별 내역(`partialBy.limited`)이 없는 스냅숏(2.31.9 이전) — 상한에 닿은 대상과 오류로 끝난 대상을 가를 근거가 없다
+    const detail = by ? REUSE_LIMIT_TEXT.filter(([key]) => by[key]).map(([key, text]) => `${text} ${by[key]}개`).join(' · ') : ''
+    parts.push(`${targets.partial}개는 일부만 검색했다(${detail ? `${detail}에 닿은 대상이 있다 — ` : ''}상한과 오류를 가른 내역이 없는 예전 기록이다)`)
+    effects.push('일부만 검색한 대상의 후보는 다 보지 못했을 수 있다')
+  }
+  if (targets.failed) {
+    parts.push(`${targets.failed}개는 검색하지 못했다(git 검색이 한 번도 끝나지 않았다 — 상한이 아니다)`)
+    effects.push('검색하지 못한 대상은 후보 없이 리뷰했다')
+  }
+  return `기존 구현 검색이 부분 완료다 — 대상 ${total}개 중 ${parts.join(', ')}. ${consequence}: ${effects.join(' · ')}. 그 대상들의 기존 구현은 따로 확인한다.`
 }
 
 /**

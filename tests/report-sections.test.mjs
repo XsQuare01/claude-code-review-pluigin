@@ -40,7 +40,7 @@ test('sidiz 실행의 기록 — 높은 영향 3건, 그중 둘을 담은 묶음
   })
   const s = snapshot({
     drift: [{ field: 'head', recorded: '9d53c3262e85aaaa', current: 'dd581188ee2abbbb' }],
-    reuse: { state: 'done', status: 'partial', givenTo05: true, targets: { complete: 5, partial: 7 }, partialBy: { candidates: 4, hits: 0, quote: 3, quoteOnly: 2 } },
+    reuse: { state: 'done', status: 'partial', givenTo05: true, targets: { complete: 5, partial: 7 }, partialBy: { time: 0, hits: 0, candidates: 4, 'candidates-total': 0, quote: 3, limited: 7, errorsOnly: 0, quoteOnly: 2 } },
   })
   const tools = { done: [
     { name: 'lint', callId: 'a1', command: 'npm run lint', packageRoot: 'apps/frontend', exit: 0, durationSec: 172.9, summary: null },
@@ -64,7 +64,7 @@ test('sidiz 실행의 기록 — 높은 영향 3건, 그중 둘을 담은 묶음
   assert.match(out.tools, /baseline 미측정 — 지침 파일이 비교할 트리를 만드는 일을 막았다 \(지침 파일 `C:\/Users\/u\/\.claude\/CLAUDE\.md`\)/)
   assert.doesNotMatch(out.tools, /저장소 지침/)
   // 미해결: 검색의 영향은 05의 중복 구현 판단, 다시 잴 트리 · 폴더 · 명령
-  assert.match(out.followups, /기존 구현 검색이 부분 완료다 — 대상 12개 중 7개가 상한에 닿았다\(후보 상한 4개 · 원문 길이 상한 3개 — 한 대상이 여러 상한에 닿을 수 있다\)\. 검색 결과는 `05` 리뷰어만 받는다 — `05`의 중복 구현 판단이 영향을 받는다/)
+  assert.match(out.followups, /기존 구현 검색이 부분 완료다 — 대상 12개 중 7개가 상한에 닿았다\(대상별 후보 상한 4개 · 원문 길이 상한 3개 — 한 대상이 여러 상한에 닿을 수 있다\)\. 검색 결과는 `05` 리뷰어만 받는다 — `05`의 중복 구현 판단이 영향을 받는다/)
   assert.match(out.followups, /`test` 실패를 baseline과 비교하지 않았다 — merge-base `1d8fdff5c465`를 꺼낸 트리의 같은 폴더\(`apps\/frontend`\)에서 같은 명령\(`npm run test`\)을 돌려/)
   assert.match(out.followups, /검토 도중 대상이 바뀌었다 — 바뀐 뒤의 코드로 다시 리뷰한다/)
   assert.deepEqual(lintOrchestratorText(allLines(out)), [])
@@ -221,4 +221,17 @@ test('도구 실패의 후속 확인은 비교 트리와 비교하지 않은 이
   // base 끝이나 merge-base에서 쟀으면 답이 나왔다 — 후속 확인이 없다
   assert.deepEqual(about('m3'), [])
   assert.deepEqual(about('b1'), [])
+})
+
+// 실패 대상만 있는 부분 완료 검색을 "0개가 상한에 닿았다"로 적던 때가 있었다 — 실패 · 오류 · 상한을 따로 적는다(PR #126 리뷰)
+test('기존 구현 검색의 후속 확인은 실패한 대상 · 오류로 끝난 대상 · 상한에 닿은 대상을 따로 적는다', () => {
+  const followups = reuse => sections({ s: snapshot({ reuse: { state: 'done', status: 'partial', givenTo05: true, ...reuse } }) }).followups
+  const onlyFailed = followups({ targets: { complete: 3, failed: 2 } })
+  assert.match(onlyFailed, /기존 구현 검색이 부분 완료다 — 대상 5개 중 2개는 검색하지 못했다\(git 검색이 한 번도 끝나지 않았다 — 상한이 아니다\)\. 검색 결과는 `05` 리뷰어만 받는다 — `05`의 중복 구현 판단이 영향을 받는다: 검색하지 못한 대상은 후보 없이 리뷰했다\./)
+  assert.doesNotMatch(onlyFailed, /상한에 닿았다/)
+  const mixed = followups({ targets: { partial: 3, failed: 1 }, partialBy: { time: 0, hits: 0, candidates: 0, 'candidates-total': 2, quote: 0, limited: 2, errorsOnly: 1, quoteOnly: 0 } })
+  assert.match(mixed, /대상 4개 중 2개가 상한에 닿았다\(전체 후보 상한 2개 — 한 대상이 여러 상한에 닿을 수 있다\), 1개는 상한이 아니라 검색 일부가 오류로 끝났다, 1개는 검색하지 못했다/)
+  assert.match(mixed, /상한으로 생략된 후보는 보지 못했다 · 오류로 끝난 검색이 찾았을 후보는 보지 못했다 · 검색하지 못한 대상은 후보 없이 리뷰했다/)
+  // 2.31.9 이전 스냅숏은 상한과 오류를 가른 내역이 없다 — 상한에 닿았다고 단정하지 않는다
+  assert.match(followups({ targets: { partial: 2 }, partialBy: { candidates: 1, hits: 0, quote: 0, quoteOnly: 0 } }), /대상 2개 중 2개는 일부만 검색했다\(대상별 후보 상한 1개에 닿은 대상이 있다 — 상한과 오류를 가른 내역이 없는 예전 기록이다\)/)
 })

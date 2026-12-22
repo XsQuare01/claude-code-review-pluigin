@@ -1,7 +1,7 @@
 import * as nodeFs from 'node:fs'
 
 import { writeTextAtomic } from './atomic-write.mjs'
-import { REUSE_STATUSES, lastReuseModuleStart, reuseState, reuseStateBefore } from './reuse-state.mjs'
+import { REUSE_LIMIT_TEXT, REUSE_STATUSES, lastReuseModuleStart, reuseState, reuseStateBefore } from './reuse-state.mjs'
 import { outsideSummary } from './review-scope.mjs'
 
 import { codeSpan, dispositionOf, escapeProse } from '../render-findings.mjs'
@@ -302,14 +302,15 @@ function reuseSummaryOf(events, { context, routedReuse, now }) {
     candidates: sum.candidates + (target.limits?.omittedCandidates ?? 0), hits: sum.hits + (target.limits?.omittedHits ?? 0),
     quotes: sum.quotes + (target.limits?.truncatedQuotes ?? 0),
   }), { candidates: 0, hits: 0, quotes: 0 }) : null
-  // 부분 완료 대상이 어느 상한에 닿았는지 — 상한마다 뜻이 다르다. 후보 · hit 상한은 후보를 덜 받았고, 원문 길이 상한만
-  // 닿은 대상은 후보를 다 받고 원문만 잘렸다(2026-12-21 modified-at 실행: 부분 완료 7개 중 1개가 원문만 잘렸다).
+  // 부분 완료 대상이 어느 상한에 닿았는지 — 상한마다 뜻이 다르다. 후보 · hit · 시간 상한은 후보를 덜 받았고, 원문 길이
+  // 상한만 닿은 대상은 후보를 다 받고 원문만 잘렸다(2026-12-21 modified-at 실행: 부분 완료 7개 중 1개가 원문만 잘렸다).
+  // 상한에 닿지 않고 검색 일부가 오류로 끝나도 부분 완료다 — 그 대상은 상한으로 세지 않고 따로 센다(PR #126 리뷰).
   const reachedOf = target => (Array.isArray(target.limits?.reached) ? target.limits.reached : [])
   const partialTargets = doc ? doc.targets.filter(target => target.status === 'partial') : []
   const partialBy = doc && partialTargets.length ? {
-    candidates: partialTargets.filter(target => reachedOf(target).includes('candidates')).length,
-    hits: partialTargets.filter(target => reachedOf(target).includes('hits')).length,
-    quote: partialTargets.filter(target => reachedOf(target).includes('quote')).length,
+    ...Object.fromEntries(REUSE_LIMIT_TEXT.map(([limit]) => [limit, partialTargets.filter(target => reachedOf(target).includes(limit)).length])),
+    limited: partialTargets.filter(target => reachedOf(target).length > 0).length,
+    errorsOnly: partialTargets.filter(target => reachedOf(target).length === 0).length,
     quoteOnly: partialTargets.filter(target => reachedOf(target).length > 0 && reachedOf(target).every(limit => limit === 'quote')).length,
   } : null
   // 끝나지 않은 검색은 계획·시작까지 갔는지를 함께 싣는다. 계획이 없던 검색도 상한 뒤에는 timed-out으로 풀리는데,
@@ -872,8 +873,8 @@ function reuseLine(reuse, target, verificationState) {
   ].filter(Boolean) : []
   const omitted = omittedParts.length ? ` (상한으로 ${omittedParts.join(' · ')})` : ''
   const by = reuse.partialBy
-  const reached = by ? [['candidates', '후보 상한'], ['hits', 'hit 상한'], ['quote', '원문 길이 상한']].filter(([key]) => by[key]).map(([key, text]) => `${text} ${by[key]}`).join(' · ') : ''
-  const reachedText = reached ? ` 부분 완료 대상이 닿은 상한: ${reached}${by.quoteOnly ? `(원문 길이만 닿은 대상 ${by.quoteOnly}개는 후보를 다 받았다)` : ''}.` : ''
+  const reached = by ? REUSE_LIMIT_TEXT.filter(([key]) => by[key]).map(([key, text]) => `${text} ${by[key]}`).join(' · ') : ''
+  const reachedText = `${reached ? ` 부분 완료 대상이 닿은 상한: ${reached}${by.quoteOnly ? `(원문 길이만 닿은 대상 ${by.quoteOnly}개는 후보를 다 받았다)` : ''}.` : ''}${by?.errorsOnly ? ` 상한이 아니라 검색 일부가 오류로 끝나 부분 완료인 대상 ${by.errorsOnly}개.` : ''}${targets.failed ? ` 실패한 대상 ${targets.failed}개는 git 검색이 한 번도 끝나지 않았다 — 상한이 아니다.` : ''}`
   const where = `HEAD ${codeSpan(short(target.head))}${'baseHead' in target && target.baseHead !== target.mergeBase ? ` · base 끝 ${codeSpan(short(target.baseHead))}` : ''}`
   // 검증을 끈 실행은 그 지적을 검증하지 않았다 — 보냈다고 쓰지 않는다(C-6B)
   const verification = !reuse.verification?.crossFileEvidence ? ''
