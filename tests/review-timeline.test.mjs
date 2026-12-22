@@ -2650,7 +2650,7 @@ test('--check의 무기록 구간은 검색이 도는 동안을 비었다고 하
 })
 
 // 검색은 다른 모듈과 겹쳐 돈다. 단계 시간을 더해 전체 지연으로 읽지 않도록 --summary가 네 값을 따로 낸다:
-// 첫 디스패치까지, 검색 경과, 05가 검색을 기다린 시간(작업 대장이 05를 잡아 둔 때→검색 해제), 전체.
+// 첫 디스패치까지, 검색 경과, 05가 검색을 기다린 시간(05 차례가 왔는데 검색이 풀리지 않은 때→검색 해제), 전체.
 test('--summary는 첫 디스패치까지·검색 경과·05 대기·전체를 따로 낸다', t => {
   const dir = freshDir(t)
   plant(dir, numbered([reuseStart(),
@@ -2668,7 +2668,7 @@ test('--summary는 첫 디스패치까지·검색 경과·05 대기·전체를 �
   ]))
   const out = summary(dir)
   assert.equal(out.status, 0, out.stderr)
-  assert.match(out.stdout, /\*\*기존 구현 검색\*\* 첫 디스패치까지 20s · 검색 120s\(complete\) · 05 대기 122s\(작업 대장이 05를 잡아 둔 때→검색 해제\) · 전체 400s — 검색은 모듈과 겹쳐 돌므로 더하지 않는다/)
+  assert.match(out.stdout, /\*\*기존 구현 검색\*\* 첫 디스패치까지 20s · 검색 120s\(complete\) · 05 대기 122s\(05 차례가 왔는데 검색이 풀리지 않은 때→검색 해제\) · 전체 400s — 검색은 모듈과 겹쳐 돌므로 더하지 않는다/)
 })
 
 // 2026-12-21 실행: 05는 둘째 묶음(345초)에서 띄워졌고 검색은 그 전에 풀렸다 — 기다린 적이 없는데 첫 디스패치부터 재서
@@ -2683,11 +2683,16 @@ test('--summary는 작업 대장이 05를 잡아 둔 적이 없으면 05 대기�
     reuseLine(400, 'module.done', { module: '05-structure', attempt: 1, status: 'ok' }),
   ])
   const fresh = freshDir(t)
-  plant(fresh, events('2.31.8'))
+  plant(fresh, events('2.31.9'))
   assert.match(summary(fresh).stdout, /검색 45s\(complete\) · 05 대기 없음\(05 차례에 검색이 이미 풀렸다\)/)
-  const legacy = freshDir(t)
-  plant(legacy, events('2.31.7'))
-  assert.match(summary(legacy).stdout, /05 대기 미측정\(05를 잡아 둔 기록 `reuse\.held`가 없는 2\.31\.8 이전 기록\)/)
+  // 2.31.8은 슬롯이 모두 찬 때부터 `reuse.held`를 남겼다 — 그 줄이 있어도 05가 기다린 시간이 아니다(PR #126 리뷰)
+  const earlyHeld = reuseLine(20, 'reuse.held', { module: '05-structure', searchId: 's1', state: 'planned' })
+  for (const version of ['2.31.7', '2.31.8']) {
+    const legacy = freshDir(t)
+    const planted = events(version)
+    plant(legacy, version === '2.31.8' ? numbered([...planted.slice(0, 3).map(({ seq, ...event }) => event), earlyHeld, ...planted.slice(3).map(({ seq, ...event }) => event)]) : planted)
+    assert.match(summary(legacy).stdout, /05 대기 미측정\(05 차례에 검색이 막았는지 남기지 않은 2\.31\.9 이전 기록\)/)
+  }
 })
 
 test('--summary는 시작하지 않은 검색의 경과를 재지 않고, 예전 기록에는 검색 줄을 내지 않는다', t => {
@@ -2700,7 +2705,7 @@ test('--summary는 시작하지 않은 검색의 경과를 재지 않고, 예전
   ]))
   const out = summary(unstarted)
   assert.equal(out.status, 0, out.stderr)
-  assert.match(out.stdout, /\*\*기존 구현 검색\*\* 첫 디스패치까지 70s · 검색 시작 기록 없음\(timed-out\) · 05 대기 45s\(작업 대장이 05를 잡아 둔 때→검색 해제\) · 전체 90s/)
+  assert.match(out.stdout, /\*\*기존 구현 검색\*\* 첫 디스패치까지 70s · 검색 시작 기록 없음\(timed-out\) · 05 대기 45s\(05 차례가 왔는데 검색이 풀리지 않은 때→검색 해제\) · 전체 90s/)
 
   const legacy = freshDir(t)
   plant(legacy, numbered([reuseStart({ reuseSearch: undefined }), reuseLine(20, 'module.start', { module: '05-structure', attempt: 1 }), reuseLine(90, 'module.done', { module: '05-structure', attempt: 1, status: 'ok' })]))

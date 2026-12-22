@@ -277,12 +277,12 @@ const TOOL_SKIP_REASONS = ['user-request', 'no-script', 'deps-missing', 'no-pack
 /** full이 기본으로 돌리는 도구(C-6). 도구마다 `tool.start`나 `tool.skipped`가 있어야 한다 — 이름은 `review-tool.mjs --name` 그대로다. */
 const GATE_TOOLS = ['lint', 'typecheck', 'test']
 
-/** `reuse.held`를 남기는 버전(2.31.8)부터의 기록인가. 버전을 읽지 못하면(개발 · 테스트 기록) 그렇다고 본다. */
+/** `reuse.held`를 05 차례가 왔을 때만 남기는 버전(2.31.9)부터의 기록인가. 버전을 읽지 못하면(개발 · 테스트 기록) 그렇다고 본다. */
 function recordsReuseHold(version) {
   const parts = String(version ?? '').match(/^(\d+)\.(\d+)\.(\d+)/)
   if (!parts) return true
   const [major, minor, patch] = parts.slice(1).map(Number)
-  return major !== 2 ? major > 2 : minor !== 31 ? minor > 31 : patch >= 8
+  return major !== 2 ? major > 2 : minor !== 31 ? minor > 31 : patch >= 9
 }
 
 const CLOSED_VALUES = new Map([
@@ -1346,8 +1346,9 @@ if (has('summary')) {
 
   // 기존 구현 검색(C-6C)의 시간. 검색은 다른 모듈과 겹쳐 돌므로 단계 시간을 더하면 지연이 부풀려진다 —
   // 첫 디스패치까지, 검색 경과, 05가 검색을 기다린 시간, 전체를 따로 낸다.
-  // 05가 기다린 시간은 작업 대장이 05를 처음 잡아 둔 때(`reuse.held`)부터 검색이 풀린 때까지다. 2.31.7까지는 첫 디스패치부터
-  // 재서, 둘째 묶음에서 띄워져 기다린 적 없는 05도 「05 대기 47s」로 적었다(2026-12-21 실행).
+  // 05가 기다린 시간은 05 차례가 왔는데(슬롯과 호출이 남았는데) 검색이 풀리지 않아 작업 대장이 잡아 둔 때(`reuse.held`)부터
+  // 검색이 풀린 때까지다. 2.31.7까지는 첫 디스패치부터, 2.31.8은 슬롯이 모두 찬 때부터 재서, 둘째 묶음에서 띄워져 기다린 적
+  // 없는 05도 「05 대기 47s」로 적었다(2026-12-21 실행, PR #126 리뷰). 2.31.9 이전 기록은 재지 않는다.
   // 검색을 예정하지 않은 예전 기록에는 이 줄이 없다.
   {
     const reuse = reuseState(events)
@@ -1363,8 +1364,8 @@ if (has('summary')) {
       const reuseFirstStart = events.find(event => event?.phase === 'module.start' && event.module === REUSE_MODULE)
       const held = events.find(event => event?.phase === 'reuse.held' && (!reuseFirstStart || ms(event) <= ms(reuseFirstStart)))
       const waited = !reuse.released ? '05 대기 중(검색이 아직 풀리지 않았다)'
-        : held ? `05 대기 ${secondsOf(Math.max(0, Date.parse(reuse.releasedAt) - ms(held)))}(작업 대장이 05를 잡아 둔 때→검색 해제)`
-          : !recordsReuseHold(runStart?.version) ? '05 대기 미측정(05를 잡아 둔 기록 `reuse.held`가 없는 2.31.8 이전 기록)'
+        : !recordsReuseHold(runStart?.version) ? '05 대기 미측정(05 차례에 검색이 막았는지 남기지 않은 2.31.9 이전 기록)'
+          : held ? `05 대기 ${secondsOf(Math.max(0, Date.parse(reuse.releasedAt) - ms(held)))}(05 차례가 왔는데 검색이 풀리지 않은 때→검색 해제)`
             : reuseFirstStart ? '05 대기 없음(05 차례에 검색이 이미 풀렸다)'
               : '05 대기 미측정(05 시작 기록 없음)'
       out.push('', `**기존 구현 검색** ${[

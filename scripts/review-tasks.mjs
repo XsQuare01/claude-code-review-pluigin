@@ -470,9 +470,10 @@ const next = () => {
     const round = stage === 'verify' ? verifyRoundOf(events) : null
     if (decision.dispatch.length) mkdirSync(join(timing, `${run}.attempts`, ...(round ? [round] : [])), { recursive: true })
     for (const { phase, data } of decisionRecords({ stage, decision, plan, fold, events, runId, inflight })) record(phase, data)
-    // 05를 검색 때문에 처음 잡아 둔 때를 남긴다. 타임라인은 05가 기다린 시간을 이 줄부터 잰다 — 이 줄이 없던 2.31.7까지는
-    // 첫 디스패치부터 재서, 차례가 왔을 때 검색이 이미 풀려 기다리지 않은 05도 「05 대기 47s」로 적었다(2026-12-21 실행).
-    const reuseHeld = decision.held.find(entry => entry.task === REUSE_MODULE)
+    // 05가 검색 때문에 처음 못 나간 때를 남긴다 — 슬롯과 호출이 남아 있어 잡아 두지 않았으면 나갔을 때(`ready`)다. 타임라인은
+    // 05가 기다린 시간을 이 줄부터 잰다. 2.31.7까지는 첫 디스패치부터 쟀고, 2.31.8은 슬롯이 모두 찬 때부터 남겼다 — 둘 다
+    // 앞 묶음이 끝나기 전에 검색이 풀려 기다리지 않은 05에도 「05 대기 47s」를 적었다(2026-12-21 실행, PR #126 리뷰).
+    const reuseHeld = decision.held.find(entry => entry.task === REUSE_MODULE && entry.ready)
     const reuseStarted = events.some(event => event?.phase === 'module.start' && event.module === REUSE_MODULE)
     if (reuseHeld && !reuseStarted && !events.some(event => event?.phase === 'reuse.held')) {
       record('reuse.held', { module: REUSE_MODULE, searchId: reuse.searchId ?? null, state: reuseHeld.state, until: reuseHeld.until })
