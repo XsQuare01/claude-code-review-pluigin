@@ -1251,6 +1251,10 @@ export function render(candidates, verdictByCandidateId, phaseByImpact, vocabula
   // 그려지지 않은 지적(범위 미확정으로 옮겨졌거나 삭제된 것)은 candidate ID와 그 사실로
   // 적는다 — 이름만 적으면 독자가 상세 지적에서 찾다 실패한다.
   const renderedName = new Map(numbered.map(candidate => [candidate.candidateId, candidate.renderedRuleId ?? candidate.ruleId]))
+  // 지적이 어느 모듈의 것인지 — 번호 모듈은 규칙 ID의 두 자리, 특수 패스는 카탈로그의 접두 목록(`rulePrefixes`)으로 찾은
+  // 패스다. 수학 패스는 `A`와 `C` 두 접두를 쓴다 — 접두를 모듈로 보면 `A-1`과 `C-1`이 서로 다른 모듈의 지적이 되어,
+  // 한 모듈의 지적끼리의 묶음이 공통 원인 묶음의 정의를 지나갔다(PR #126 리뷰에서 재현).
+  const moduleById = new Map(numbered.map(candidate => [candidate.candidateId, moduleOfRule(candidate.ruleId, specialistSections)]))
   // 각 관련 지적의 영향도 함께 적는다. 2026-11-10 full 실행은 같은 원인을 모듈 다섯이 냈는데 영향이 높음 둘·낮음 셋으로
   // 갈렸고, 이름만 적힌 줄로는 그것이 보이지 않았다. 판정 정책은 그대로다 — 갈린 것을 읽는 사람에게 보일 뿐이다.
   const impactOfId = new Map((candidates ?? []).map(candidate => [candidate.candidateId, candidate.impact]))
@@ -1261,7 +1265,7 @@ export function render(candidates, verdictByCandidateId, phaseByImpact, vocabula
       : `${codeSpan(id)} (상세 지적에 없음${impact ? ` · 영향 ${impact}` : ''})`
   })
   // 공통 원인 묶음(`10-principles` 종합). 정의에 맞는 묶음만 쓴다 — 아래 상세 지적의 잇기와 요약의 묶음 블록이 같은 결과를 본다.
-  const synthesisCheck = options.synthesis !== undefined ? validateClusters(options.synthesis, renderedName) : null
+  const synthesisCheck = options.synthesis !== undefined ? validateClusters(options.synthesis, renderedName, moduleById) : null
   const clustersOf = candidate => (synthesisCheck?.clusters ?? [])
     .filter(cluster => cluster.candidateIds.includes(candidate.candidateId))
     .map(cluster => {
@@ -1451,7 +1455,7 @@ export function render(candidates, verdictByCandidateId, phaseByImpact, vocabula
   const noteAt = lines.indexOf(NO_FINDINGS_NOTE)
   if (noteAt !== -1 && !lines.some(line => line === '지적 없음.' || /에서 나온 지적 없음\.$/.test(line))) lines.splice(noteAt, 1)
   const renderedById = new Map(numbered.map(candidate => [candidate.candidateId, candidate.renderedRuleId]))
-  return { markdown: lines.join('\n'), movedToOpenQuestions, activeDeletionRemovals, reviewCounts, renderedById, entries, synthesisCheck, passStates }
+  return { markdown: lines.join('\n'), movedToOpenQuestions, activeDeletionRemovals, reviewCounts, renderedById, moduleById, entries, synthesisCheck, passStates }
 }
 
 export const NO_FINDINGS_NOTE = '「지적 없음.」은 그 모듈의 리뷰어가 결과를 냈고 지적이 0건이라는 뜻이다. 리뷰어는 리뷰 diff와 규칙 문서를 받는다 — diff 밖의 소스 파일을 열었는지는 기록되지 않으므로, 0건은 결함이 없다는 증명이 아니다.'
@@ -1472,18 +1476,33 @@ export function blockingBreakdown(reviewCounts, vocabulary) {
 }
 
 /**
+ * 규칙 ID가 속한 모듈의 이름 — 번호 모듈은 두 자리(`04`), 특수 패스는 카탈로그 접두 목록으로 찾은 패스의 표시명(`수학`).
+ * 접두를 찾지 못하면 접두 자체를 쓴다(섹션 헤딩과 같은 안전장치).
+ *
+ * @param {string} ruleId
+ * @param {Array<{ title: string, prefixes: string[] }>} passes
+ */
+export function moduleOfRule(ruleId, passes = []) {
+  const prefix = String(ruleId).split('-')[0]
+  if (/^\d\d$/.test(prefix)) return prefix
+  return passes.find(pass => Array.isArray(pass.prefixes) && pass.prefixes.includes(prefix))?.title ?? prefix
+}
+
+/**
  * 공통 원인 묶음이 정의(`10-principles.md`: **서로 다른 모듈의 지적 둘 이상**이 같은 원인의 증상)에 맞는지 본다.
  *
  * 2026-12-21 두 실행의 종합은 8개 중 6개(지적 1건짜리 4개, 한 모듈짜리 2개), 1개 중 1개(`01-4`·`01-6`)가 정의에
  * 어긋났다 — 종합 프롬프트를 오케스트레이터가 쓰면서 그 조건을 옮기지 않았다. 묶음의 수는 판정에도 실리므로 정의 밖
  * 묶음을 그대로 그리면 "이 중 3건은 공통 원인 2개에서 나왔다"처럼 틀린 문장이 된다. 리포트에 그려진 지적만 센다
- * (반박돼 지워졌거나 미해결로 옮긴 것은 리포트에서 찾을 수 없다). 모듈은 리포트 표기의 접두(`04-3` → `04`, `EX-1` → `EX`)다.
+ * (반박돼 지워졌거나 미해결로 옮긴 것은 리포트에서 찾을 수 없다). 모듈은 `moduleOfRule`이 카탈로그 접두 목록으로 가른
+ * 이름이다(`04-3` → `04`, `A-1`·`C-1` → `수학`) — 표기의 접두로 가르면 수학 패스의 두 접두가 서로 다른 모듈이 된다.
  *
  * @param {{ clusters?: unknown[] } | null} synthesis
  * @param {Map<string, string>} renderedById  후보 ID → 리포트 표기
+ * @param {Map<string, string>} [moduleById]  후보 ID → 모듈 이름(`render`가 만든 것). 없으면 표기의 접두로 가른다
  * @returns {{ clusters: Array<{ title: string, rootCause: string|null, candidateIds: string[] }>, dropped: Array<{ title: string, candidateIds: string[], reason: string }> }}
  */
-export function validateClusters(synthesis, renderedById) {
+export function validateClusters(synthesis, renderedById, moduleById = null) {
   const clusters = []
   const dropped = []
   for (const cluster of Array.isArray(synthesis?.clusters) ? synthesis.clusters : []) {
@@ -1491,7 +1510,7 @@ export function validateClusters(synthesis, renderedById) {
     if (!candidateIds.length) continue
     const title = typeof cluster?.title === 'string' && cluster.title.trim() ? cluster.title : '(제목 없음)'
     const shown = candidateIds.filter(id => renderedById.has(id))
-    const modules = new Set(shown.map(id => String(renderedById.get(id)).split('-')[0]))
+    const modules = new Set(shown.map(id => moduleById?.get(id) ?? String(renderedById.get(id)).split('-')[0]))
     const reason = shown.length < 2
       ? `리포트에 그려진 지적이 ${shown.length}건이다`
       : modules.size < 2 ? `지적이 모두 한 모듈(${[...modules][0]})의 것이다` : null
@@ -1523,13 +1542,13 @@ export function relabelCandidateIds(text, renderedById) {
  * @param {Map<string, string>} renderedById
  * @returns {string}
  */
-export function renderSynthesisBlock(synthesis, renderedById, { problem = null } = {}) {
+export function renderSynthesisBlock(synthesis, renderedById, { problem = null, moduleById = null } = {}) {
   const unrelated = '지적끼리의 관계는 묶지 않았다 — 같은 위치의 지적은 각 블록의 `관련 지적`을 본다.'
   // 종합 단계 실패는 리포트 실패가 아니다(full 스킬 `steps/synthesis.md`) — 읽지 못한 사유를 이 자리에 적고 넘어간다
   if (problem) return `**공통 원인 묶음** — 종합 결과(\`synthesis.json\`)를 쓸 수 없다: ${escapeProse(problem)}. ${unrelated}`
   if (synthesis === null) return `**공통 원인 묶음** — 종합 결과(\`synthesis.json\`)가 없다. ${unrelated}`
   if (!Array.isArray(synthesis?.clusters)) return `**공통 원인 묶음** — 종합 결과(\`synthesis.json\`)에 \`clusters\` 목록이 없다. ${unrelated}`
-  const { clusters, dropped } = validateClusters(synthesis, renderedById)
+  const { clusters, dropped } = validateClusters(synthesis, renderedById, moduleById)
   // 종합은 지적의 글만 받는다(`synthesis-prompt.mjs`) — 코드를 다시 읽지 않는다. 그 한계를 묶음 옆에 적는다
   const limit = '종합은 지적의 글(제목·위치·본문)만 받고 코드를 다시 읽지 않는다 — 묶음은 원인 가설이고, 다른 모듈이 놓친 원칙 위반은 찾지 않는다.'
   const droppedLine = dropped.length
@@ -1895,7 +1914,7 @@ if (process.argv[1] && process.argv[1].endsWith('render-findings.mjs')) {
   if (synthesisWanted) {
     const synthesisOut = join(flag('dir'), '.timing', `${flag('run')}.synthesis.md`)
     try {
-      writeOutFile(synthesisOut, `${renderSynthesisBlock(synthesis, output.renderedById, { problem: synthesisProblem })}\n\n출처: \`render-findings.mjs\` · 공통 원인 묶음 · 실행 ID ${codeSpan(sourceRunId ?? '')}\n`)
+      writeOutFile(synthesisOut, `${renderSynthesisBlock(synthesis, output.renderedById, { problem: synthesisProblem, moduleById: output.moduleById })}\n\n출처: \`render-findings.mjs\` · 공통 원인 묶음 · 실행 ID ${codeSpan(sourceRunId ?? '')}\n`)
     } catch (error) {
       die(`공통 원인 묶음을 쓰지 못했다: ${synthesisOut} — ${error.message}`)
     }

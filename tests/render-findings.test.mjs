@@ -10,7 +10,7 @@ import {
   validateCandidates, loadVocabulary, renderFinding, severityOf, escapeProse, codeSpan,
   withInstanceNumbers, labelFor, dispositionOf, compareCandidates, loadModuleSections, loadSpecialistPasses, render, lineageLine,
   checkCardinality, deletionBasis, deletionPhaseLine, gateDeletion, validateDeletionApproval, renderSynthesisBlock,
-  quoteBlock, NO_FINDINGS_NOTE, validateClusters, relabelCandidateIds,
+  quoteBlock, NO_FINDINGS_NOTE, validateClusters, relabelCandidateIds, moduleOfRule,
 } from '../scripts/render-findings.mjs'
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -2237,6 +2237,27 @@ test('상세 지적은 같은 공통 원인 묶음의 다른 지적을 위치가
   assert.match(markdown, /#### 🔴 `04-3` 제목 04-3\n[^#]*같은 공통 원인 묶음 「저장 시각을 두 곳에서 쓴다」: `17-2` \(영향 높음\)/)
   assert.match(markdown, /#### 🔴 `17-2` 제목 17-2\n[^#]*같은 공통 원인 묶음 「저장 시각을 두 곳에서 쓴다」: `04-3` \(영향 높음\)/)
   assert.deepEqual(entries.map(entry => [entry.label, entry.severity, entry.group]), [['04-3', '🔴', 'module'], ['17-2', '🔴', 'module']])
+})
+
+// 수학 패스는 접두 `A`와 `C`를 함께 쓴다. 표기의 접두로 모듈을 가르면 `A-1`과 `C-1`이 서로 다른 모듈의 지적이 되어,
+// 한 모듈의 지적끼리의 묶음이 공통 원인 묶음의 정의를 지나갔다(PR #126 리뷰에서 재현). 모듈은 카탈로그 접두 목록으로 가른다.
+test('공통 원인 묶음의 모듈은 카탈로그 접두 목록으로 가른다 — 수학의 A-1과 C-1은 한 모듈이다', () => {
+  const vocab = { categoryLabels: { 'data-loss': '데이터 손상·유실' }, crossVerification: { upheld: '유지', 'not-eligible': '대상 아님' } }
+  const one = (id, path) => ok({ candidateId: id, ruleId: id.split('#')[0], impact: 'high', category: 'data-loss', eligibility: 'SKIP-VERIFY',
+    location: { kind: 'verified', path, line: 1, quote: 'x' }, content: { title: `제목 ${id.split('#')[0]}`, body: 'b' } })
+  const sections = [{ kind: 'module', id: '04', title: '상태' }, { kind: 'pass', id: 'math', title: '수학', prefixes: ['A', 'C'], source: 'math' }]
+  const synthesis = { clusters: [
+    { title: '행렬 저장 순서', candidateIds: ['A-1#1', 'C-1#1'] },
+    { title: '자세 변환과 상태', candidateIds: ['A-1#1', '04-3#1'] },
+  ] }
+  const out = render([one('A-1#1', 'src/a.ts'), one('C-1#1', 'src/b.ts'), one('04-3#1', 'src/c.ts')], new Map(), { high: 'rollout-shadow', low: 'rollout-shadow' },
+    vocab, sections, 'ran', { synthesis })
+  assert.deepEqual(out.synthesisCheck.clusters.map(cluster => cluster.title), ['자세 변환과 상태'])
+  assert.deepEqual(out.synthesisCheck.dropped.map(one => [one.title, one.reason]), [['행렬 저장 순서', '지적이 모두 한 모듈(수학)의 것이다']])
+  assert.equal(moduleOfRule('C-2', sections.filter(section => section.kind === 'pass')), '수학')
+  assert.equal(moduleOfRule('04-3', []), '04')
+  // 조각을 쓰는 CLI 경로도 같은 모듈 구분을 쓴다
+  assert.match(renderSynthesisBlock(synthesis, out.renderedById, { moduleById: out.moduleById }), /뺀 묶음 1개: 「행렬 저장 순서」\(지적이 모두 한 모듈\(수학\)의 것이다\)/)
 })
 
 test('full의 --dir·--run·--out은 공통 원인 묶음 조각도 쓰고, 종합 결과가 깨졌어도 상세 지적은 쓴다', t => {
