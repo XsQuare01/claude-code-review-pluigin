@@ -140,6 +140,15 @@ export const UNCOMPARED_REASON = {
   instructions: '지침 파일이 비교할 트리를 만드는 일을 막았다',
 }
 
+/**
+ * 비교하지 않은 이유 중 실패로 세지 않는 것(`steps/tool-results.md`) — 추적하지 않는 파일만의 실패는 이 변경 · 저장소와
+ * 무관하고, 시간 초과로 실패한 파일만 다시 돌려 통과했으면 부하로 난 시간 초과다. 둘 다 baseline을 재지 못한 것이 아니다.
+ */
+const UNCOMPARED_HEAD = {
+  'untracked-only': '비교하지 않음(이 변경 · 저장소와 무관)',
+  'rerun-passed': '실패로 세지 않음',
+}
+
 /** 도구 출력의 건수(`review-tool.mjs`의 `summary`)를 한 칸의 문장으로. */
 function resultText(call) {
   if (call.spawnError) return `띄우지 못했다 — ${escapeProse(call.spawnError)}`
@@ -220,7 +229,7 @@ export function toolsSection({ tools, events, run, workflow }) {
     }
     for (const reason of uncompared.filter(event => event.callId === call.callId)) {
       const source = reason.source ? ` (지침 파일 ${codeSpan(reason.source)})` : ''
-      lines.push(`  - baseline 미측정 — ${UNCOMPARED_REASON[reason.reasonCode] ?? codeSpan(reason.reasonCode)}${source}: ${escapeProse(reason.reason ?? '')}`)
+      lines.push(`  - ${UNCOMPARED_HEAD[reason.reasonCode] ?? 'baseline 미측정'} — ${UNCOMPARED_REASON[reason.reasonCode] ?? codeSpan(reason.reasonCode)}${source}: ${escapeProse(reason.reason ?? '')}`)
     }
   }
   if (unreceived.length) {
@@ -312,17 +321,28 @@ export function followupsSection({ facts, snapshot, tools, events }) {
     items.push(`${codeSpan(call.name)}(호출 ${codeSpan(call.callId)})의 결과를 받지 못했다(${escapeProse(call.why)}) — 같은 명령${call.command ? `(${codeSpan(call.command)})` : ''}을 \`--detach\` 없이 다시 돌려 결과를 확인한다.`)
   }
   const uncompared = events.filter(event => event?.phase === 'tool.uncompared')
+  // 실패마다 다시 잴 방법을 C-6의 비교 규칙대로 고른다(`flow-steps.mjs`의 `failedToolsNotCompared`와 같은 규칙).
+  // merge-base나 base 끝에서 쟀으면 풀렸다. 합친 트리에서 통과했으면 rebase 뒤 다시 잰다. 합친 트리에서도 실패했으면
+  // baseline은 merge-base가 아니라 base 끝이다. 비교하지 않았으면 이유마다 다르다 — 추적하지 않는 파일만의 실패와 다시
+  // 돌려 통과한 시간 초과는 실패로 세지 않으므로 다시 잴 것이 없다. 이유를 가리지 않고 모두 "merge-base에서 다시
+  // 돌린다"고 적던 때에는 이 두 경우와 합친 트리의 실패에서 계약과 다른 일을 시켰다(PR #126 리뷰).
   for (const call of calls.filter(one => !one.compares && (one.exit !== 0 || one.timedOut || one.spawnError))) {
-    const reasons = uncompared.filter(event => event.callId === call.callId)
-    const comparisons = calls.filter(one => one.compares === call.callId)
-    if (reasons.length && !comparisons.length) {
-      const prep = reasons.some(event => event.reasonCode === 'prep-stage')
-      items.push(prep
-        ? `${codeSpan(call.name)}가 준비 단계에서 멈췄다 — \`도구 실행 결과\`의 복구 안내대로 고친 뒤 같은 명령(${codeSpan(call.command)}, 폴더 ${codeSpan(call.packageRoot ?? '.')})을 다시 돌린다.`
-        : `${codeSpan(call.name)} 실패를 baseline과 비교하지 않았다 — merge-base ${codeSpan(short(snapshot.target?.mergeBase))}를 꺼낸 트리의 같은 폴더(${codeSpan(call.packageRoot ?? '.')})에서 같은 명령(${codeSpan(call.command)})을 돌려 이 변경이 만든 실패인지 가린다.`)
-    }
-    if (comparisons.some(one => one.tree === 'merged' && one.exit === 0)) {
+    const codes = new Set(uncompared.filter(event => event.callId === call.callId).map(event => event.reasonCode))
+    const comparisons = calls.filter(one => one.compares === call.callId && typeof one.exit === 'number')
+    const on = tree => comparisons.filter(one => one.tree === tree)
+    const folder = codeSpan(call.packageRoot ?? '.')
+    if (on('merged').some(one => one.exit === 0)) {
       items.push(`${codeSpan(call.name)} 실패가 base에 합친 트리에서는 사라졌다 — rebase 뒤 다시 잰다.`)
+    } else if (on('merge-base').length || on('base-tip').length) {
+      // 비교로 답이 나왔다 — 도구 실행 결과의 비교 줄이 그 답이다
+    } else if (on('merged').length) {
+      items.push(`${codeSpan(call.name)} 실패가 base에 합친 트리에서도 남았다 — 이 변경이 만든 실패인지는 base 끝${snapshot.target?.baseHead ? `(${codeSpan(short(snapshot.target.baseHead))})` : ''}을 꺼낸 트리의 같은 폴더(${folder})에서 같은 명령(${codeSpan(call.command)})을 돌려 가린다. 이때의 baseline은 merge-base가 아니라 base 끝이다.`)
+    } else if (codes.has('rerun-passed') || codes.has('untracked-only')) {
+      // 실패로 세지 않는다(`steps/tool-results.md`) — 다시 잴 것이 없다. 도구 실행 결과가 그 이유를 적는다
+    } else if (codes.has('prep-stage')) {
+      items.push(`${codeSpan(call.name)}가 준비 단계에서 멈췄다 — \`도구 실행 결과\`의 복구 안내대로 고친 뒤 같은 명령(${codeSpan(call.command)}, 폴더 ${folder})을 다시 돌린다.`)
+    } else {
+      items.push(`${codeSpan(call.name)} 실패를 baseline과 비교하지 않았다 — merge-base ${codeSpan(short(snapshot.target?.mergeBase))}를 꺼낸 트리의 같은 폴더(${folder})에서 같은 명령(${codeSpan(call.command)})을 돌려 이 변경이 만든 실패인지 가린다.`)
     }
     if (call.failures && !call.failures.parsed) items.push(`${codeSpan(call.name)}의 실패 자리를 출력에서 가려내지 못했다 — 로그(${codeSpan(`.timing/${String(call.log ?? '').split(/[\\/]/).pop()}`)})를 직접 읽어 확인한다.`)
   }

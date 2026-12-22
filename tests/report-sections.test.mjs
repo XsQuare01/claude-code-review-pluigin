@@ -185,3 +185,40 @@ test('범위 미확정으로 옮긴 지적의 본문 · 근거 · 출처 패스�
   assert.match(out.summary, /\| 수학 \| 실행 \| 0 \| 상세 지적에 남은 지적 없음 — 이 모듈의 지적 1건\(범위 미확정 1건\)은 `미해결 \/ 후속 확인`에 있다\. \|/)
   assert.equal(out.verdictCode, 'no-high-impact')
 })
+
+// 도구 실패의 후속 확인은 C-6의 비교 규칙을 따른다(`flow-steps.mjs`의 `failedToolsNotCompared`). 이유를 가리지 않고 모두
+// "merge-base에서 다시 돌린다"고 적던 때에는 추적하지 않는 파일만의 실패 · 다시 돌려 통과한 시간 초과(둘 다 실패로 세지
+// 않는다)와 합친 트리에서도 남은 실패(baseline은 base 끝)에서 계약과 다른 일을 시켰다(PR #126 리뷰).
+test('도구 실패의 후속 확인은 비교 트리와 비교하지 않은 이유대로 고른다', () => {
+  const failed = (callId, extra = {}) => ({ name: 'test', callId, command: `npm run test -- ${callId}`, packageRoot: 'apps/frontend', exit: 1, durationSec: 10, summary: null, ...extra })
+  const compare = (callId, compares, tree, exit) => ({ name: 'test', callId, command: 'npm run test', packageRoot: 'apps/frontend', exit, durationSec: 5, summary: null, compares, tree })
+  const tools = { done: [
+    failed('u1'), failed('r1'), failed('p1'), failed('n1'), failed('q1'),
+    failed('m1'), compare('m1c', 'm1', 'merged', 1),
+    failed('m2'), compare('m2c', 'm2', 'merged', 0),
+    failed('m3'), compare('m3c', 'm3', 'merged', 1), compare('m3t', 'm3', 'base-tip', 1),
+    failed('b1'), compare('b1c', 'b1', 'merge-base', 0),
+  ] }
+  const why = (callId, reasonCode) => ({ phase: 'tool.uncompared', name: 'test', callId, reasonCode, reason: `${reasonCode} 사유` })
+  const events = [why('u1', 'untracked-only'), why('r1', 'rerun-passed'), why('p1', 'prep-stage'), why('n1', 'no-comparison-tree')]
+  const s = snapshot({ target: { ...snapshot().target, baseHead: 'abcdef1234567890abcdef1234567890abcdef12' } })
+  const out = sections({ s, tools, events })
+  const about = callId => out.followups.split('\n').filter(line => line.includes(`npm run test -- ${callId}`))
+  // 실패로 세지 않는 두 경우는 다시 잴 것이 없다 — 도구 실행 결과는 baseline을 재지 못했다고 하지 않는다
+  assert.deepEqual(about('u1'), [])
+  assert.deepEqual(about('r1'), [])
+  assert.match(out.tools, /- 비교하지 않음\(이 변경 · 저장소와 무관\) — 실패한 자리가 모두 저장소가 추적하지 않는 파일이다: untracked-only 사유/)
+  assert.match(out.tools, /- 실패로 세지 않음 — 시간 초과로 실패한 파일만 다시 돌려 통과했다: rerun-passed 사유/)
+  assert.match(about('p1').join('\n'), /준비 단계에서 멈췄다 — `도구 실행 결과`의 복구 안내대로 고친 뒤/)
+  assert.match(about('n1').join('\n'), /baseline과 비교하지 않았다 — merge-base `1d8fdff5c465`를 꺼낸 트리/)
+  assert.match(out.tools, /- baseline 미측정 — 비교할 트리를 만들지 못했다: no-comparison-tree 사유/)
+  // 비교도 이유도 없는 실패(fast는 비교를 요구하지 않는다)도 다시 잴 방법을 적는다
+  assert.match(about('q1').join('\n'), /baseline과 비교하지 않았다 — merge-base/)
+  // 합친 트리에서도 실패했으면 baseline은 base 끝이다
+  assert.match(about('m1').join('\n'), /합친 트리에서도 남았다 — 이 변경이 만든 실패인지는 base 끝\(`abcdef123456`\)을 꺼낸 트리의 같은 폴더\(`apps\/frontend`\)에서 .* 이때의 baseline은 merge-base가 아니라 base 끝이다/)
+  assert.doesNotMatch(about('m1').join('\n'), /merge-base `/)
+  assert.match(out.followups, /`test` 실패가 base에 합친 트리에서는 사라졌다 — rebase 뒤 다시 잰다/)
+  // base 끝이나 merge-base에서 쟀으면 답이 나왔다 — 후속 확인이 없다
+  assert.deepEqual(about('m3'), [])
+  assert.deepEqual(about('b1'), [])
+})
