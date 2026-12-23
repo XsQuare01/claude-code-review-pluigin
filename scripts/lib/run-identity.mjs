@@ -161,6 +161,31 @@ const excludedPaths = (top, exclude) => exclude
   .map(rel => rel.split('\\').join('/').replace(/\/+$/, ''))
 
 /**
+ * 시작한 커밋(`from`) 뒤로 바뀐 파일과 그 뒤에 쌓인 커밋 수 — 검토 도중 대상이 바뀌었을 때 무엇이 바뀌었는지를 리포트에 적으려고 잰다.
+ * 2026-12-22 storage-mesh-sort 실행의 리포트는 「검토 도중 대상이 바뀌었다」만 적었다.
+ *
+ * - 파일은 `from`의 트리와 **지금 작업 트리**를 견준다 — 그 뒤에 커밋했든 안 했든 내용이 다르면 든다. 추적하지 않는 파일도 든다.
+ *   `currentTarget`처럼 `exclude`(이 실행이 쓰는 기록)는 뺀다
+ * - 커밋 수는 `from`이 지금 HEAD의 조상일 때만 센다. 아니면(rebase · amend · reset) `null`이다
+ */
+export function changedSince(repo, from, { exclude = [] } = {}) {
+  const top = git(repo, ['rev-parse', '--show-toplevel']).trim()
+  const skip = excludedPaths(top, exclude)
+  const keep = path => !skip.some(rel => path === rel || path.startsWith(`${rel}/`))
+  const tracked = git(top, ['diff', from, '--name-only', '-z', '--no-renames', '--ignore-submodules=none']).split('\0').filter(Boolean)
+  const untracked = git(top, ['ls-files', '--others', '--exclude-standard', '-z', '--full-name']).split('\0').filter(Boolean)
+  const files = [...new Set([...tracked, ...untracked])].filter(keep).sort()
+  let newCommits = null
+  try {
+    git(top, ['merge-base', '--is-ancestor', from, 'HEAD'])
+    newCommits = Number(git(top, ['rev-list', '--count', `${from}..HEAD`]).trim())
+  } catch {
+    newCommits = null
+  }
+  return { files, newCommits }
+}
+
+/**
  * 한 실행이 스스로 쓰는 자리 — 대상의 변경으로 세지 않는다. 리포트 디렉터리, 그 아래 `.timing/`, 리포트 파일이다.
  *
  * 리포트 디렉터리를 통째로 빼는 것만으로는 모자라다. **리포트를 대상 저장소의 루트에 쓰면** 루트는 뺄 수

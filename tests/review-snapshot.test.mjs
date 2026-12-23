@@ -770,3 +770,61 @@ test('리뷰 에이전트가 없어 멈춘 실행은 검토하지 않았다고 �
   assert.match(block, /\*\*리뷰 에이전트가 없어 리뷰를 멈췄다\*\* — 호스트에서 `react-code-review-plugin:rule-module-reviewer`를 띄울 수 없었다/)
   assert.match(block, /\| `exception` \| 결과 없음 \| 디스패치를 멈춰 띄우지 않았다 \(리뷰 에이전트가 없다\) \|/)
 })
+
+// 2026-12-22 storage-mesh-sort 실행: 리포트는 「검토 도중 대상이 바뀌었다 — 이 판정은 한 시점의 코드에 대한 것이 아니다」만 적었다.
+// 실제로는 종합이 끝난 뒤(1,065초 이후)에 리뷰 범위 안 파일 2개를 바꾼 커밋이 들어왔고, 지적 12건은 그 파일에 없었다.
+// 무엇이 바뀌었는지(파일 · 리뷰 범위 · 그 파일의 지적)와 언제 바뀌었는지(단계 끝에 잰 대상)를 스냅숏이 싣는다.
+const AFTER = '9'.repeat(40)
+const checkpoint = (phase, sinceStartSec, head = HEAD, worktree = 'clean') => ({ phase, sinceStartSec, target: { head, worktree } })
+const driftRun = (checkpoints, extra = {}) => fixture({
+  events: [runStart({ worktree: 'clean', dirtyFiles: 0 }), planned([{ module: 'math', reasonCode: 'no-linear-algebra', reason: '행렬 연산이 없다' }]),
+    ...ALL.filter(name => name !== 'math').map(name => done(name)), ...checkpoints],
+  current: { head: AFTER, worktree: 'clean', dirtyFiles: 0, rulesDigest: DIGEST },
+  driftChanges: { files: ['src/z.ts', 'src/a.ts', 'docs/x.md'], newCommits: 1 },
+  scopeFiles: ['src/a.ts', 'src/b.ts', 'src/z.ts'],
+  ...extra,
+})
+
+test('검토 도중 대상이 바뀌면 바뀐 파일 · 리뷰 범위와 겹치는 파일 · 그 파일의 지적 · 단계 끝에 잰 대상을 싣는다', () => {
+  const snapshot = buildSnapshot(driftRun([checkpoint('dispatch.end', 833), checkpoint('crossverify.end', 967), checkpoint('synthesis.end', 1065)]))
+  assert.deepEqual(snapshot.driftDetail, {
+    files: ['docs/x.md', 'src/a.ts', 'src/z.ts'], fileCount: 3, newCommits: 1, startDirty: false,
+    inScope: ['src/a.ts', 'src/z.ts'], findings: ['04-3#1'],
+    checkpoints: [
+      { phase: 'dispatch.end', sinceStartSec: 833, same: true },
+      { phase: 'crossverify.end', sinceStartSec: 967, same: true },
+      { phase: 'synthesis.end', sinceStartSec: 1065, same: true },
+    ],
+  })
+  assert.deepEqual(snapshotProblems(snapshot), [])
+  const md = renderSnapshotMarkdown(snapshot)
+  assert.match(md, /\*\*검토 도중 대상이 바뀌었다\*\* — head `aaaaaaaaaaaa` → `999999999999`\(커밋 1개\)\. 종합 끝\(1,065초\)까지 대상은 시작 때와 같았다 — 리뷰어와 검증자는 시작 때 코드를 읽었다\. 바뀐 것은 그 뒤다\./)
+  assert.match(md, /바뀐 파일 3개\(시작한 커밋과 지금 작업 트리를 견줬다\): `docs\/x\.md` · `src\/a\.ts` · `src\/z\.ts` — 리뷰 범위 안 2개\. 그 파일에 있는 지적: `04-3` `src\/a\.ts:3`\./)
+  assert.match(md, /단계 끝에 잰 대상: 모듈 리뷰 끝\(833초\) 같음 · 검증 끝\(967초\) 같음 · 종합 끝\(1,065초\) 같음\./)
+  assert.doesNotMatch(md, /한 시점의 코드에 대한 것이 아니다/)
+})
+
+test('처음 달라진 단계를 적는다 — 그 앞 단계는 시작 때 코드를, 그 단계는 바뀐 코드를 읽었을 수 있다', () => {
+  const md = renderSnapshotMarkdown(buildSnapshot(driftRun([checkpoint('dispatch.end', 833), checkpoint('crossverify.end', 967, AFTER), checkpoint('synthesis.end', 1065, AFTER)])))
+  assert.match(md, /모듈 리뷰 끝\(833초\)까지는 시작 때와 같았고 검증 끝\(967초\)에는 바뀌어 있었다 — 리뷰어는 시작 때 코드를 읽었고, 검증자는 바뀐 코드를 읽었을 수 있다\./)
+  assert.match(md, /단계 끝에 잰 대상: 모듈 리뷰 끝\(833초\) 같음 · 검증 끝\(967초\) 다름 · 종합 끝\(1,065초\) 다름\./)
+  const early = renderSnapshotMarkdown(buildSnapshot(driftRun([checkpoint('dispatch.end', 833, AFTER)])))
+  assert.match(early, /모듈 리뷰 끝\(833초\)에 이미 바뀌어 있었다 — 리뷰어가 시작 때 코드와 바뀐 코드 중 어느 쪽을 읽었는지 기록으로 가를 수 없다\./)
+})
+
+test('단계 끝에 잰 대상이 없거나 바뀐 파일을 재지 못했으면 모른다고 적는다 — 시작 때 작업 트리가 깨끗하지 않았으면 그것도 적는다', () => {
+  const unknown = buildSnapshot(driftRun([], { driftChanges: null }))
+  assert.deepEqual([unknown.driftDetail.files, unknown.driftDetail.fileCount, unknown.driftDetail.findings, unknown.driftDetail.checkpoints], [null, null, [], []])
+  assert.deepEqual(snapshotProblems(unknown), [])
+  const md = renderSnapshotMarkdown(unknown)
+  assert.match(md, /언제 바뀌었는지는 기록에 없다 — 단계가 끝날 때 잰 대상이 없다\./)
+  assert.match(md, /바뀐 파일은 재지 못했다\./)
+  const dirty = buildSnapshot(driftRun([], { events: [runStart(), ...ALL.map(name => done(name))], scopeFiles: null }))
+  assert.equal(dirty.driftDetail.startDirty, true)
+  assert.equal(dirty.driftDetail.inScope, null)
+  assert.match(renderSnapshotMarkdown(dirty), /바뀐 파일 3개\(시작한 커밋과 지금 작업 트리를 견줬다 — 시작할 때 이미 커밋하지 않은 변경이 있어, 그때 바뀌어 있던 파일도 섞여 있다\)/)
+  // 규칙 문서만 바뀌었으면 대상 파일을 견줄 일이 없다
+  assert.equal(buildSnapshot(fixture({ current: { head: HEAD, worktree: WORKTREE, dirtyFiles: 2, rulesDigest: `sha256:${'d'.repeat(64)}` } })).driftDetail, undefined)
+  // 손으로 고친 값은 계약 검사가 잡는다
+  assert.match(snapshotProblems({ ...unknown, driftDetail: { ...unknown.driftDetail, fileCount: 'x' } }).join('\n'), /driftDetail/)
+})

@@ -37,6 +37,15 @@ const MODULE_STATES = ['ok', 'failed', 'missing', 'skipped', 'unknown']
 const MISSING_REASONS = ['no-record', 'unfinished', 'status-outside-list', 'not-collected', 'halted']
 const DISPOSITIONS = ['upheld', 'rejected', 'scope-open', 'not-eligible', 'verification-disabled', 'verification-unavailable']
 const DRIFT_FIELDS = ['head', 'worktree', 'rulesDigest']
+// 검토 도중 대상이 바뀌었을 때 무엇이 · 언제 바뀌었는지(`driftDetail`). 2026-12-22 storage-mesh-sort 실행의 리포트는 「검토 도중
+// 대상이 바뀌었다 — 이 판정은 한 시점의 코드에 대한 것이 아니다」만 적었다. 실제로는 종합이 끝난 뒤에 리뷰 범위 안 파일 2개를 바꾼
+// 커밋이 들어왔고, 지적은 그 파일에 없었다. 단계 끝의 대상은 `review-timeline.mjs`가 그 단계를 남길 때 잰다.
+const DRIFT_CHECKPOINTS = new Map([
+  ['dispatch.end', { name: '모듈 리뷰', readers: '리뷰어', actor: '리뷰어' }],
+  ['crossverify.end', { name: '검증', readers: '리뷰어와 검증자', actor: '검증자' }],
+  ['synthesis.end', { name: '종합', readers: '리뷰어와 검증자', actor: '종합' }],
+])
+const DRIFT_FILE_LIMIT = 100
 const INPUT_ROLES = ['timeline', 'routed', 'verdicts', 'result', 'evidence', 'execution', 'previous', 'rechecks', 'intent', 'reuse-context']
 const VERIFICATION_STATES = ['ran', 'disabled']
 
@@ -345,7 +354,37 @@ function reuseSummaryOf(events, { context, routedReuse, now }) {
   }
 }
 
-export function buildSnapshot({ name, events, catalog, routed, verdicts, verificationState, openQuestionsBySource, inputs, current, now, evidence = new Map(), ruleDocs, rechecks = new Map(), reuseContext = null }) {
+/**
+ * 검토 도중 바뀐 것 — `head`나 `worktree`가 바뀐 실행에만 만든다.
+ *
+ * - `files` · `fileCount`: 시작한 커밋과 스냅숏을 쓸 때의 작업 트리 사이에 내용이 다른 파일(`changedSince`). 재지 못했으면 둘 다 null
+ * - `startDirty`: 시작할 때 이미 커밋하지 않은 변경이 있었다 — 그때 바뀌어 있던 파일도 `files`에 섞인다
+ * - `inScope`: `files` 중 리뷰 범위(preflight의 `scope.json`)에 든 파일. 범위 목록을 읽지 못했으면 null
+ * - `findings`: 바뀐 파일에 위치한 지적의 `candidateId`
+ * - `checkpoints`: 단계가 끝날 때 잰 대상이 시작 때와 같았는지
+ */
+function driftDetailOf({ start, events, changes, scopeFiles, findings }) {
+  const all = Array.isArray(changes?.files) ? [...new Set(changes.files.map(String))].sort() : null
+  const changed = new Set(all ?? [])
+  const scope = Array.isArray(scopeFiles) ? new Set(scopeFiles.map(String)) : null
+  return {
+    files: all ? all.slice(0, DRIFT_FILE_LIMIT) : null,
+    fileCount: all ? all.length : null,
+    newCommits: count(changes?.newCommits) ? changes.newCommits : null,
+    startDirty: start.worktree !== 'clean',
+    inScope: all && scope ? all.filter(path => scope.has(path)) : null,
+    findings: findings.filter(finding => changed.has(finding.location?.path)).map(finding => finding.candidateId),
+    checkpoints: events
+      .filter(event => DRIFT_CHECKPOINTS.has(event?.phase) && isObject(event.target))
+      .map(event => ({
+        phase: event.phase,
+        sinceStartSec: count(event.sinceStartSec) ? event.sinceStartSec : null,
+        same: event.target.head === start.head && event.target.worktree === start.worktree,
+      })),
+  }
+}
+
+export function buildSnapshot({ name, events, catalog, routed, verdicts, verificationState, openQuestionsBySource, inputs, current, now, evidence = new Map(), ruleDocs, rechecks = new Map(), reuseContext = null, driftChanges = null, scopeFiles = null }) {
   const start = events.find(event => event?.phase === 'run.start')
   if (!start) throw new Error('타임라인에 run.start가 없다 — 실행 식별 없이 스냅숏을 만들지 않는다')
   if (!nonEmpty(start.runId)) {
@@ -436,6 +475,9 @@ export function buildSnapshot({ name, events, catalog, routed, verdicts, verific
   const drift = DRIFT_FIELDS
     .filter(field => current?.[field] !== undefined && current[field] !== recorded[field])
     .map(field => ({ field, recorded: recorded[field] ?? null, current: current[field] }))
+  const driftDetail = drift.some(entry => entry.field === 'head' || entry.field === 'worktree')
+    ? driftDetailOf({ start, events, changes: driftChanges, scopeFiles, findings })
+    : null
 
   return {
     schemaVersion: SNAPSHOT_SCHEMA_VERSION,
@@ -472,6 +514,7 @@ export function buildSnapshot({ name, events, catalog, routed, verdicts, verific
       ...(outside ? { outside } : {}),
     },
     drift,
+    ...(driftDetail ? { driftDetail } : {}),
     status: statusOf(counts),
     scope: { modules: states, counts },
     dispatch,
@@ -562,6 +605,7 @@ export function snapshotProblems(snapshot) {
       if (!isObject(entry) || !DRIFT_FIELDS.includes(entry.field)) problems.push(`drift 항목이 ${DRIFT_FIELDS.join('/')} 중 하나가 아니다`)
     }
   }
+  if ('driftDetail' in snapshot) problems.push(...driftDetailProblems(snapshot))
 
   const scope = snapshot.scope
   if (!isObject(scope) || !Array.isArray(scope.modules) || !isObject(scope.counts)) problems.push('scope.modules·scope.counts가 없다')
@@ -731,6 +775,79 @@ const HALT_TEXT = {
 }
 const short = id => (typeof id === 'string' && OBJECT_ID.test(id) ? id.slice(0, 12) : String(id))
 
+function driftDetailProblems(snapshot) {
+  const detail = snapshot.driftDetail
+  if (!isObject(detail)) return ['driftDetail이 객체가 아니다']
+  const problems = []
+  const paths = value => Array.isArray(value) && value.every(nonEmpty)
+  const filesOk = detail.files === null
+    ? detail.fileCount === null
+    : paths(detail.files) && count(detail.fileCount) && detail.fileCount >= detail.files.length
+  if (!filesOk) problems.push('driftDetail.files · fileCount가 맞지 않는다 — 재지 못했으면 둘 다 null이다')
+  if (detail.newCommits !== null && !count(detail.newCommits)) problems.push('driftDetail.newCommits가 0 이상의 정수도 null도 아니다')
+  if (typeof detail.startDirty !== 'boolean') problems.push('driftDetail.startDirty가 참·거짓이 아니다')
+  if (detail.inScope !== null && !paths(detail.inScope)) problems.push('driftDetail.inScope가 경로 배열도 null도 아니다')
+  if (!paths(detail.findings)) problems.push('driftDetail.findings가 후보 ID 배열이 아니다')
+  const checkpointOk = point => isObject(point) && DRIFT_CHECKPOINTS.has(point.phase) && (point.sinceStartSec === null || count(point.sinceStartSec)) && typeof point.same === 'boolean'
+  if (!Array.isArray(detail.checkpoints) || !detail.checkpoints.every(checkpointOk)) problems.push('driftDetail.checkpoints가 { phase, sinceStartSec, same }의 배열이 아니다')
+  if (!(snapshot.drift ?? []).some(entry => entry?.field === 'head' || entry?.field === 'worktree')) problems.push('driftDetail은 head나 worktree가 바뀐 스냅숏에만 있다')
+  return problems
+}
+
+const checkpointAt = point => `${DRIFT_CHECKPOINTS.get(point.phase).name} 끝${point.sinceStartSec === null ? '' : `(${point.sinceStartSec.toLocaleString('en-US')}초)`}`
+
+/** 무엇이 바뀌었는지 — `head \`a\` → \`b\`(커밋 1개)` 꼴. 시작한 커밋이 지금 커밋의 조상이 아니면 그렇게 적는다. */
+export function driftChangesText(snapshot) {
+  const detail = snapshot.driftDetail
+  return (snapshot.drift ?? []).map(entry => {
+    const base = `${entry.field} ${codeSpan(short(entry.recorded))} → ${codeSpan(short(entry.current))}`
+    if (entry.field !== 'head' || !detail || detail.files === null) return base
+    return detail.newCommits === null ? `${base}(시작한 커밋이 지금 커밋의 조상이 아니다)` : `${base}(커밋 ${detail.newCommits}개)`
+  }).join(' · ')
+}
+
+/**
+ * 언제 바뀌었는지 — 단계 끝에 잰 대상으로 가른다. 마지막으로 같았던 단계까지 읽은 쪽은 시작 때 코드를 읽었다. 처음 달라진 단계는
+ * 바뀐 코드를 읽었을 수 있다. 단계 끝 사이에 바뀌었다가 돌아온 것은 기록으로 알 수 없다.
+ */
+export function driftTimingText(detail) {
+  const points = detail.checkpoints ?? []
+  if (!points.length) return '언제 바뀌었는지는 기록에 없다 — 단계가 끝날 때 잰 대상이 없다.'
+  const firstChanged = points.findIndex(point => !point.same)
+  if (firstChanged === -1) {
+    const last = points.at(-1)
+    return `${checkpointAt(last)}까지 대상은 시작 때와 같았다 — ${DRIFT_CHECKPOINTS.get(last.phase).readers}는 시작 때 코드를 읽었다. 바뀐 것은 그 뒤다.`
+  }
+  const first = points[firstChanged]
+  if (firstChanged === 0) {
+    return `${checkpointAt(first)}에 이미 바뀌어 있었다 — ${DRIFT_CHECKPOINTS.get(first.phase).readers}가 시작 때 코드와 바뀐 코드 중 어느 쪽을 읽었는지 기록으로 가를 수 없다.`
+  }
+  const previous = points[firstChanged - 1]
+  return `${checkpointAt(previous)}까지는 시작 때와 같았고 ${checkpointAt(first)}에는 바뀌어 있었다 — ${DRIFT_CHECKPOINTS.get(previous.phase).readers}는 시작 때 코드를 읽었고, ${DRIFT_CHECKPOINTS.get(first.phase).actor}는 바뀐 코드를 읽었을 수 있다.`
+}
+
+/** 바뀐 파일에 있는 지적 — 리포트의 규칙 ID와 위치로 적는다(후보 ID는 리포트에서 찾을 수 없다). */
+export function driftFindingRefs(snapshot) {
+  const ids = new Set(snapshot.driftDetail?.findings ?? [])
+  return (snapshot.findings ?? [])
+    .filter(finding => ids.has(finding.candidateId))
+    .map(finding => `${codeSpan(finding.ruleId)} ${codeSpan(`${finding.location.path}${finding.location.line ? `:${finding.location.line}` : ''}`)}`)
+}
+
+/** 바뀐 파일 · 리뷰 범위와 겹치는 파일 · 그 파일의 지적. */
+export function driftFilesText(snapshot, { limit = 10 } = {}) {
+  const detail = snapshot.driftDetail
+  if (detail.files === null) return '바뀐 파일은 재지 못했다.'
+  if (detail.fileCount === 0) return '파일 내용은 시작한 커밋과 같다 — 다시 리뷰할 파일은 없다.'
+  const how = `시작한 커밋과 지금 작업 트리를 견줬다${detail.startDirty ? ' — 시작할 때 이미 커밋하지 않은 변경이 있어, 그때 바뀌어 있던 파일도 섞여 있다' : ''}`
+  const shown = detail.files.slice(0, limit)
+  const rest = detail.fileCount - shown.length
+  const scope = detail.inScope === null ? '' : ` — 리뷰 범위 안 ${detail.inScope.length}개`
+  const refs = driftFindingRefs(snapshot)
+  const findings = refs.length ? `그 파일에 있는 지적: ${refs.join(' · ')}.` : '그 파일에 있는 지적은 없다.'
+  return `바뀐 파일 ${detail.fileCount}개(${how}): ${shown.map(codeSpan).join(' · ')}${rest > 0 ? ` 외 ${rest}개` : ''}${scope}. ${findings}`
+}
+
 const PREVIOUS_STATUS_TEXT = { persisting: '미해결', resolved: '해결 확인', recheck: '재확인 필요' }
 const RECHECK_REASON_TEXT = {
   ambiguous: '같은 규칙·같은 자리에 지적이 여럿이라 어느 것과 이어지는지 모른다',
@@ -844,8 +961,16 @@ export function renderSnapshotMarkdown(snapshot) {
   }
   if (snapshot.reuse) lines.push('', reuseLine(snapshot.reuse, target, snapshot.verification?.state))
   if (snapshot.drift.length) {
-    const changes = snapshot.drift.map(entry => `${entry.field} ${codeSpan(short(entry.recorded))} → ${codeSpan(short(entry.current))}`).join(' · ')
-    lines.push('', `**검토 도중 대상이 바뀌었다** — ${changes}. 이 실행의 결과는 한 시점의 코드에 대한 것이 아니다.`)
+    const detail = snapshot.driftDetail
+    const changes = driftChangesText(snapshot)
+    if (detail) {
+      lines.push('', `**검토 도중 대상이 바뀌었다** — ${changes}. ${driftTimingText(detail)}`, '', driftFilesText(snapshot))
+      if (detail.checkpoints.length) {
+        lines.push('', `단계 끝에 잰 대상: ${detail.checkpoints.map(point => `${checkpointAt(point)} ${point.same ? '같음' : '다름'}`).join(' · ')}.`)
+      }
+    } else {
+      lines.push('', `**검토 도중 대상이 바뀌었다** — ${changes}. 이 실행의 결과는 한 시점의 코드에 대한 것이 아니다.`)
+    }
   }
   lines.push('', `출처: \`review-snapshot.mjs\` · ${codeSpan(`.timing/${run.name}.snapshot.json`)}`)
   return lines.join('\n')

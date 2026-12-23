@@ -30,8 +30,8 @@ import { join, relative } from 'node:path'
 import { writeOutFile } from './lib/atomic-write.mjs'
 import { requireStartedTimeline, readEvents } from './lib/run-record.mjs'
 import { reuseContextOf } from './prepare-verification.mjs'
-import { readTextFile } from './lib/read-text.mjs'
-import { currentTarget, ruleDocDigests, rulesDigest, runOutputs } from './lib/run-identity.mjs'
+import { readJsonFile, readTextFile } from './lib/read-text.mjs'
+import { changedSince, currentTarget, ruleDocDigests, rulesDigest, runOutputs } from './lib/run-identity.mjs'
 import { buildSnapshot, parseSnapshot, renderSnapshotMarkdown, writeSnapshotAtomic } from './lib/review-snapshot.mjs'
 import { assessEvidence, executionsDirOf, loadEvidence } from './lib/evidence.mjs'
 import { collectVerdicts } from './lib/verdicts.mjs'
@@ -221,6 +221,26 @@ try {
   die(`리뷰 대상의 지금 상태를 읽지 못했다(--repo ${repo}): ${String(error.stderr || error.message).trim()}`)
 }
 
+// 검토 도중 대상(커밋 · 작업 트리)이 바뀌었으면 무엇이 바뀌었는지 잰다 — 시작한 커밋 뒤로 바뀐 파일과 커밋 수, 리뷰 범위.
+// 2026-12-22 storage-mesh-sort 실행의 리포트는 바뀌었다는 사실만 적었다. 재지 못해도 스냅숏은 쓴다 — 모른다고 적힌다.
+const started = events.find(event => event?.phase === 'run.start')
+let driftChanges = null
+let scopeFiles = null
+if (started && (current.head !== started.head || current.worktree !== started.worktree)) {
+  try {
+    driftChanges = changedSince(repo, started.head, { exclude: runOutputs(dir, run) })
+  } catch (error) {
+    process.stderr.write(`경고: 검토 도중 바뀐 파일을 재지 못했다(--repo ${repo}) — 리포트에 모른다고 적힌다: ${String(error.stderr || error.message).trim()}\n`)
+  }
+  const scopePath = join(timing, `${run}.scope.json`)
+  try {
+    const scope = existsSync(scopePath) ? readJsonFile(scopePath) : null
+    if (scope?.runId === started.runId && Array.isArray(scope.files)) scopeFiles = scope.files
+  } catch {
+    // 범위 목록을 읽지 못하면 겹침을 적지 않는다(`inScope: null`)
+  }
+}
+
 let snapshot
 try {
   snapshot = buildSnapshot({
@@ -229,6 +249,8 @@ try {
     ruleDocs: ruleDocDigests(rules, (catalog.modules ?? []).map(module => module.path).filter(Boolean)),
     rechecks,
     reuseContext: reuse?.context ?? null,
+    driftChanges,
+    scopeFiles,
   })
 } catch (error) {
   die(`스냅숏을 만들지 못했다: ${error.message}`)

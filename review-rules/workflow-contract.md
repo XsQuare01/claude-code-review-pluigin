@@ -1555,7 +1555,7 @@ UTF-16 파일도 읽는다 — PowerShell 5.1의 `Set-Content -Encoding UTF8`은
 | `verify.start` / `verify.done` | 검증 작업의 시도 하나를 띄우기 전 / 끝을 받을 때 (작업 대장이 쓴다 — C-12) | `task`(routed의 작업 이름), `attempt`, `kind`, `claim`, `round` / `task`, `attempt`, `status`(`ok`/`failed`), `failureClass`, `taskId`, `resultSha256`, `cancelReason` |
 | `task.bind` | 띄운 시도에 호스트 작업 ID를 묶을 때 — 다시 남기면 살아 있다는 확인 (작업 대장) | `stage`(`module`/`verify`), `task`, `attempt`, `taskId` |
 | `dispatch.halt` | 한도나 사용자가 디스패치를 멈췄을 때, 리뷰 에이전트가 없을 때 (작업 대장) | `reason`(`max-tasks`/`max-duration`/`user`/`agent-unavailable`), `stage`, `queuedTasks`(띄우지 못한 작업), `running` |
-| `dispatch.end` | 전부 수집 후 (full·fast는 작업 대장이 모듈 단계가 끝났을 때 쓴다) | `terminalOk`, `terminalFailed`(최종 모듈 단위) · `attemptsTotal`, `attemptsFailed`(시도 단위) — **이 넷은 스크립트가 `module.done`에서 센다.** 세는 단위는 번호 모듈이고, `fast`는 번호 모듈을 띄우지 않으므로 리뷰어 하나(`module: fast`)를 센다. 넘기지 않아도 되고, 넘긴 값이 기록과 다르면 경고하고 센 값을 남긴다 · `attemptFailureClasses`(중첩, `--data-file`), (있으면) `tokensIn`·`tokensOut` |
+| `dispatch.end` | 전부 수집 후 (full·fast는 작업 대장이 모듈 단계가 끝났을 때 쓴다) | `terminalOk`, `terminalFailed`(최종 모듈 단위) · `attemptsTotal`, `attemptsFailed`(시도 단위) — **이 넷은 스크립트가 `module.done`에서 센다.** 세는 단위는 번호 모듈이고, `fast`는 번호 모듈을 띄우지 않으므로 리뷰어 하나(`module: fast`)를 센다. 넘기지 않아도 되고, 넘긴 값이 기록과 다르면 경고하고 센 값을 남긴다 · `attemptFailureClasses`(중첩, `--data-file`), (있으면) `tokensIn`·`tokensOut` · `target`(그때의 `head`·`worktree` — 스크립트가 잰다, 아래 「리뷰 도중 대상이 바뀌면」) |
 | `script.start` | `prepare-verification.mjs` 진입 직후 (스크립트가 직접 남긴다) | `script` |
 | `script.done` | `prepare-verification.mjs` 실행 후 | `ran`, `counts`(중첩, 스크립트가 직접 남긴다 — 검색을 예정한 실행이면 `counts.reuse`, C-6C) |
 | `reuse.planned` | **첫 디스패치 전** 기존 구현 검색을 예정할 때 — `review-reuse.mjs register`가 남긴다(C-6C) | `searchId`, `scopeSha256`, `plan`(계획 파일 경로) · `runId`, `head`, `baseHead` · (기다릴 상한을 바꿨으면) `waitSec` |
@@ -1567,8 +1567,8 @@ UTF-16 파일도 읽는다 — PowerShell 5.1의 `Set-Content -Encoding UTF8`은
 | `tool.skipped` | 도구를 돌리지 않기로 정했을 때 — 오케스트레이터가 남긴다(C-6) | `name`, `reasonCode`(`user-request`/`no-script`/`deps-missing`/`no-package-root`) · `reason`(확인한 내용) |
 | `tool.uncompared` | 실패한 도구를 다른 트리와 비교하지 않기로 정했을 때 — 오케스트레이터가 남긴다(C-6) | `name`, `callId`(실패한 호출), `reasonCode`(`untracked-only`/`prep-stage`/`rerun-passed`/`no-comparison-tree`/`user-request`/`instructions`), `reason`(시도한 작업과 본 오류) · `instructions`면 `source`(비교를 막은 지침 파일의 절대 경로 — 없거나 파일이 없으면 거부한다) |
 | `tool.done` | lint/typecheck/test를 돌린 직후 — `review-tool.mjs`가 남긴다 | `name`, `exit`(시간 상한으로 끊었으면 `null`), `treeSha`, `worktree`(시작할 때 작업 트리), `callId` · (도는 동안 대상이 바뀌었으면) `changedDuringRun`(중첩 — 끝날 때의 `head` · `worktree`) · (띄우지 못했으면) `launched: false` · (비교 호출이면) `compares`·`tree` · (실패했으면, C-6) `failureFiles`(중첩 — `inChange`·`outsideChange`·`untracked`, 변경 목록이 없으면 `tracked`·`untracked`, 자리를 정하지 못한 파일이 있으면 `unlocated`) · `failedNow`, `failedBaseline`(재지 못했으면 `null`) · `failing`(중첩, `--data-file`) · (재시도면) `attempt` · 재현 명령이면 `candidateId`·`evidenceId` |
-| `crossverify.start` / `.end` | 교차검증 패스 — 시작은 `prepare-verification.mjs`가 검증 작업을 만든 직후, 끝은 `tally-verdicts.mjs`가 **직접 남긴다** | `targets`, `round`(이 교차검증 라운드의 이름 — C-12) / `upheld`, `rejected`, `needsContext`, `noVerdict`, `countsFrom`, (있으면) `malformedTasksCorrected`·`tokensIn`·`tokensOut` |
-| `synthesis.start` / `.end` | synthesis 패스 | `findings` / `clusters`, (있으면) `tokensIn`·`tokensOut` |
+| `crossverify.start` / `.end` | 교차검증 패스 — 시작은 `prepare-verification.mjs`가 검증 작업을 만든 직후, 끝은 `tally-verdicts.mjs`가 **직접 남긴다** | `targets`, `round`(이 교차검증 라운드의 이름 — C-12) / `upheld`, `rejected`, `needsContext`, `noVerdict`, `countsFrom`, (있으면) `malformedTasksCorrected`·`tokensIn`·`tokensOut` · (`.end`) `target`(스크립트가 잰다) |
+| `synthesis.start` / `.end` | synthesis 패스 | `findings` / `clusters`, (있으면) `tokensIn`·`tokensOut` · (`.end`) `target`(스크립트가 잰다) |
 | `render.start` | **문서를 쓰기 직전** | `findings`(중복 제거 후 — routed 출력의 `counts.total`. 그 파일이 있으면 스크립트가 세고, 넘긴 값이 다르면 알린다. 셀 재료도 넘긴 값도 없으면 거부한다 — 렌더 뒤에는 이 줄을 다시 남길 수 없다) |
 | `render.wrote` | 파일을 쓴 직후 — full · fast는 `assemble-report.mjs`가 남긴다(2.31.9부터) | `path`, `lines` · `sha256`(리포트 파일의 해시) · `verdict`(조립이 고른 판정), (있으면) `tokensIn`·`tokensOut`. full · fast에서는 `sha256`과 `verdict`가 없거나, `path`의 파일 해시가 `sha256`과 다르거나, `verdict`가 렌더 결과 · 스냅숏에서 다시 고른 판정과 다르면 스크립트가 거부한다 — 2.31.8까지는 오케스트레이터가 조립의 판정을 옮겨 적었고, 다른 판정을 적어도 받았다(PR #126 리뷰) |
 | `run.end` | 마지막 | `verdict`(없으면 스크립트가 거부한다 — 그 뒤에 고칠 줄을 덧붙일 수 없다. 이 구간의 `render.wrote`에 `verdict`가 있으면 그것과 같아야 하고, `sha256`이 있으면 리포트 파일이 지금도 그 해시여야 한다 — 조립한 뒤에 리포트를 고쳤으면 받지 않는다. 끝난 뒤에 고쳤으면 `--check`가 짚는다), `usageSource`, (있으면) `tokensIn`·`tokensOut`·`tokensCacheRead`·`costUsd` |
@@ -1989,6 +1989,13 @@ preflight가 `run.start`에 다음을 함께 남긴다(`scripts/lib/run-identity
 - 검증자는 디스크의 파일을 읽는다. 그래서 검증자 프롬프트에 대상이 바뀌었다는 것과 **지금 파일에만 있는
   코드(대상 뒤에 들어온 수정)를 반박 근거로 쓰지 않는다**를 적는다. 판정에 필요한 줄이 다르면 `needs-context`다
 - 스냅숏이 다시 잰 값으로 `drift`를 남기고, 리포트 `판정`에 그 줄을 옮긴다(아래)
+- **무엇이 · 언제 바뀌었는지도 남긴다.** `dispatch.end` · `crossverify.end` · `synthesis.end`를 남길 때 `review-timeline.mjs`가
+  그때의 `head` · `worktree`를 재서 `target`으로 붙인다(부른 폴더가 `run.start`의 `repoRoot`와 같은 저장소일 때만, 넘긴 값은
+  버린다). 스냅숏은 `head`나 `worktree`가 바뀌었으면 `driftDetail`에 시작한 커밋 뒤로 바뀐 파일, 리뷰 범위와 겹치는 파일,
+  그 파일에 있는 지적, 단계 끝마다 대상이 시작 때와 같았는지를 싣는다. 리포트는 `판정`에 마지막으로 같았던 단계와 처음
+  달라진 단계를, `실행 계획`에 파일 목록을, `미해결 / 후속 확인`에 다시 리뷰할 파일과 바뀐 파일에 있는 지적을 적는다.
+  2026-12-22 storage-mesh-sort 실행은 종합이 끝난 뒤 리뷰 범위 안 파일 2개를 바꾼 커밋이 들어왔는데, 리포트는 「이 판정은 한
+  시점의 코드에 대한 것이 아니다 — 바뀐 뒤의 코드로 다시 리뷰한다」만 적었다
 
 ### 결과 스냅숏 — `<리포트 basename>.snapshot.json`
 
@@ -2007,6 +2014,7 @@ node <RULES_DIR>/../scripts/review-snapshot.mjs --dir <리포트 디렉터리> -
 | `run` | `runId`, 리포트 basename, 워크플로우, 플러그인 버전, 규칙 경로·digest, 규칙 문서별 digest(`ruleDocs` — C-13), host, 시작 시각, (이어 받았으면) `continues` |
 | `target` | `run.start`가 기록한 대상 |
 | `drift` | 스냅숏을 쓸 때 다시 잰 HEAD·작업 트리·규칙 digest 중 기록과 다른 것 |
+| `driftDetail` | HEAD나 작업 트리가 바뀐 실행에만 — 시작한 커밋과 지금 작업 트리 사이에 다른 파일(`files` 최대 100개 · `fileCount`, 재지 못했으면 둘 다 `null`), 쌓인 커밋 수(`newCommits` — 시작한 커밋이 조상이 아니면 `null`), 시작 때 작업 트리가 깨끗하지 않았는지(`startDirty`), 리뷰 범위와 겹치는 파일(`inScope`), 바뀐 파일에 있는 지적(`findings` — `candidateId`), 단계 끝마다 대상이 시작 때와 같았는지(`checkpoints`) |
 | `status` | `complete` · `partial` · `failed` |
 | `scope` | 모듈마다 `ok` · `failed` · `missing` · `skipped` · `unknown`과 사유, 그리고 그 수 |
 | `dispatch` | 시작된 시도 수, 한도(`maxTasks`·`maxDurationSec`, 없으면 `null`), 이어 간 구간 수(`resumed`), 마지막 구간의 멈춤(`halted` — `reason`·`at`, 없으면 `null`) (C-12) |

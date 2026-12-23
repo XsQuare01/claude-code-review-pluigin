@@ -39,6 +39,7 @@ import { moduleOutcomes } from './lib/run-record.mjs'
 import { recomputedVerdict } from './lib/report-parts.mjs'
 import { CANCEL_REASONS, HALT_REASONS, STAGES, endState, haltOf, resultBindingProblems } from './lib/task-ledger.mjs'
 import { runNameProblem } from './lib/run-name.mjs'
+import { currentTarget, repoIdentity, runOutputs } from './lib/run-identity.mjs'
 
 const die = message => {
   process.stderr.write(`${message}\n`)
@@ -189,7 +190,9 @@ const PHASES = new Map([
   ['task.bind', { required: ['stage', 'task', 'attempt', 'taskId'], structured: [], allowed: [] }],
   // 한도나 사용자가 디스패치를 멈췄다. 띄우지 못한 작업이 미검토 범위다.
   ['dispatch.halt', { required: ['reason'], structured: ['queuedTasks'], allowed: ['stage', 'running'] }],
-  ['dispatch.end', { required: ['terminalOk', 'terminalFailed', 'attemptsTotal', 'attemptsFailed'], structured: ['attemptFailureClasses'], allowed: [] }],
+  // `target`(`dispatch.end` · `crossverify.end` · `synthesis.end`): 그 단계가 끝날 때의 `head` · `worktree`. 이 스크립트가 잰다 —
+  // 넘긴 값은 버린다. 스냅숏이 검토 도중 대상이 언제 바뀌었는지 가르는 근거다(아래 TARGET_CHECKPOINTS).
+  ['dispatch.end', { required: ['terminalOk', 'terminalFailed', 'attemptsTotal', 'attemptsFailed'], structured: ['attemptFailureClasses', 'target'], allowed: [] }],
   ['script.start', { required: [], structured: [], allowed: ['script'] }],
   ['script.done', { required: ['ran'], structured: ['counts'], allowed: [] }],
   // `callId`는 `review-tool.mjs`가 호출마다 시작·끝 양쪽에 적는다 — 그 호출의 로그 이름이고, 짝을 맞추는 값이다.
@@ -211,9 +214,9 @@ const PHASES = new Map([
   // 도는 동안 커밋이 들어갔는데 리포트가 그 결과를 「리뷰 대상」의 것으로 적었다).
   ['tool.done', { required: ['name', 'exit', 'treeSha'], structured: ['failing', 'failureFiles', 'changedDuringRun'], allowed: ['failedNow', 'failedBaseline', 'attempt', 'callId', 'candidateId', 'evidenceId', 'compares', 'tree', 'launched', 'packageRoot', 'folderReason', 'worktree'] }],
   ['crossverify.start', { required: ['targets'], structured: [], allowed: ['round'] }],
-  ['crossverify.end', { required: ['upheld', 'rejected'], structured: [], allowed: ['needsContext', 'noVerdict', 'malformedTasksCorrected', 'countsFrom'] }],
+  ['crossverify.end', { required: ['upheld', 'rejected'], structured: ['target'], allowed: ['needsContext', 'noVerdict', 'malformedTasksCorrected', 'countsFrom'] }],
   ['synthesis.start', { required: [], structured: [], allowed: ['findings'] }],
-  ['synthesis.end', { required: [], structured: [], allowed: ['clusters'] }],
+  ['synthesis.end', { required: [], structured: ['target'], allowed: ['clusters'] }],
   ['render.start', { required: ['findings'], structured: [], allowed: [] }],
   ['render.wrote', { required: ['path', 'lines'], structured: [], allowed: ['verdict', 'sha256'] }],
   ['run.end', { required: ['verdict'], structured: [], allowed: ['usageSource', 'costUsd', 'tokensCacheRead'] }],
@@ -1738,6 +1741,30 @@ if (dispatchRecord && dispatchRecord.counts.attemptsTotal > 0) {
     Object.assign(data, counts)
   } else {
     process.stderr.write('경고: `module.done`의 status가 닫힌 목록 밖이라 `dispatch.end`를 기록으로 셀 수 없다. 넘긴 수치를 그대로 남긴다\n')
+  }
+}
+
+// 모듈 리뷰 · 검증 · 종합이 끝날 때의 대상(`head` · `worktree`)을 여기서 잰다. 스냅숏은 시작과 끝만 견줘 「검토 도중 대상이
+// 바뀌었다」고만 말할 수 있었다 — 2026-12-22 storage-mesh-sort 실행은 종합이 끝난 뒤에 커밋이 들어왔는데, 리포트는 지적이
+// 시작 때 코드에서 나왔는지 가르지 못했다. 이 줄을 부른 폴더가 리뷰 대상 저장소(root commit이 `run.start`의 `repoRoot`와
+// 같다)일 때만 잰다 — 다른 저장소의 값을 대상의 것으로 남기지 않는다. 재지 못하면 남기지 않는다. 넘긴 값은 버린다 — 잰 값과
+// 주장한 값을 같은 자리에 두지 않는다(아래 MEASURED와 같은 이유).
+const TARGET_CHECKPOINTS = new Set(['dispatch.end', 'crossverify.end', 'synthesis.end'])
+if (TARGET_CHECKPOINTS.has(phase)) {
+  if ('target' in data) {
+    process.stderr.write(`참고: \`${phase}\`에 넘긴 target은 버린다 — 이 스크립트가 지금 대상을 잰다\n`)
+    delete data.target
+  }
+  const start = events.find(event => event?.phase === 'run.start')
+  if (typeof start?.repoRoot === 'string') {
+    try {
+      if (repoIdentity(process.cwd()).root === start.repoRoot) {
+        const { head, worktree } = currentTarget(process.cwd(), { exclude: runOutputs(dir, run) })
+        data.target = { head, worktree }
+      }
+    } catch {
+      // git 저장소가 아닌 폴더에서 불렀다 — 대상을 모르면 남기지 않는다
+    }
   }
 }
 

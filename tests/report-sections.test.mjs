@@ -265,3 +265,34 @@ test('도는 동안 대상이 바뀐 도구와 리뷰 대상과 다른 트리에
   assert.match(dirty.tools, /도는 동안 대상이 바뀌었다\(시작 → 끝: 작업 트리 clean → 커밋하지 않은 변경 있음\)/)
   assert.deepEqual(lintOrchestratorText(allLines(out)), [])
 })
+
+// 2026-12-22 storage-mesh-sort 실행: 판정은 「검토 도중 대상이 바뀌었다 — 이 판정은 한 시점의 코드에 대한 것이 아니다」, 미해결은
+// 「바뀐 뒤의 코드로 다시 리뷰한다」만 적었다. 실제로는 종합이 끝난 뒤 리뷰 범위 안 파일 2개를 바꾼 커밋 하나가 들어왔다.
+test('storage-mesh-sort 실행의 기록 — 판정에 언제 바뀌었는지와 바뀐 파일 수를, 미해결에 다시 리뷰할 파일을 적는다', () => {
+  const files = ['apps/frontend/src/shared/ui/sort-column-header.tsx', 'apps/frontend/src/widgets/mesh-picker/ui/MeshPickerDialog.tsx']
+  const point = (phase, sinceStartSec, same = true) => ({ phase, sinceStartSec, same })
+  const drifted = extra => snapshot({
+    drift: [{ field: 'head', recorded: '8197d390571986f42b5cd856edf023cef183b1a5', current: 'c5fa54d485f55a5df5680fdc9de39402ca144061' }],
+    driftDetail: { files, fileCount: 2, newCommits: 1, startDirty: false, inScope: files, findings: [], checkpoints: [point('dispatch.end', 833), point('crossverify.end', 967), point('synthesis.end', 1065)], ...extra },
+    findings: [{ candidateId: '05-7#1', ruleId: '05-7', location: { kind: 'verified', path: files[0], line: 12 } }],
+  })
+  const out = sections({ s: drifted() })
+  assert.match(out.verdict, /검토 도중 대상이 바뀌었다 — head `8197d3905719` → `c5fa54d485f5`\(커밋 1개\)\. 종합 끝\(1,065초\)까지 대상은 시작 때와 같았다 — 리뷰어와 검증자는 시작 때 코드를 읽었다\. 바뀐 것은 그 뒤다\. 바뀐 파일 2개는 모두 리뷰 범위 안이고, 그 파일에 있는 지적은 없다\. 바뀐 파일 목록은 `실행 계획`에 있다\./)
+  assert.doesNotMatch(out.verdict, /한 시점의 코드에 대한 것이 아니다/)
+  assert.match(out.followups, /검토 도중 바뀐 파일 2개는 바뀐 뒤의 코드를 리뷰하지 않았다 — 그 파일만 다시 리뷰한다: `apps\/frontend\/src\/shared\/ui\/sort-column-header\.tsx` · `apps\/frontend\/src\/widgets\/mesh-picker\/ui\/MeshPickerDialog\.tsx`\./)
+  assert.doesNotMatch(out.followups, /바뀐 뒤의 코드로 다시 리뷰한다/)
+  assert.deepEqual(lintOrchestratorText(allLines(out)), [])
+
+  // 모듈 리뷰가 끝날 때 이미 바뀌어 있었고 바뀐 파일에 지적이 있으면, 어느 코드를 읽었는지 모른다고 적고 그 지적을 다시 확인하게 한다
+  const early = sections({ s: drifted({ inScope: [files[0]], findings: ['05-7#1'], checkpoints: [point('dispatch.end', 833, false)] }) })
+  assert.match(early.verdict, /모듈 리뷰 끝\(833초\)에 이미 바뀌어 있었다 — 리뷰어가 시작 때 코드와 바뀐 코드 중 어느 쪽을 읽었는지 기록으로 가를 수 없다\. 바뀐 파일 2개 중 1개가 리뷰 범위 안이고, 그 파일에 지적 1건이 있다\(`05-7` `apps\/frontend\/src\/shared\/ui\/sort-column-header\.tsx:12`\)\./)
+  assert.match(early.followups, /검토 도중 바뀐 파일 2개는 리뷰어가 바뀌기 전과 뒤 중 어느 코드를 읽었는지 가를 수 없다 — 그 파일만 다시 리뷰한다/)
+  assert.match(early.followups, /바뀐 파일에 있는 지적 1건\(`05-7` `[^`]+:12`\)은 바뀐 코드에도 남아 있는지 확인한다\./)
+  assert.deepEqual(lintOrchestratorText(allLines(early)), [])
+
+  // 바뀐 파일을 재지 못했으면 예전처럼 다시 리뷰하라고만 적는다
+  const unmeasured = sections({ s: drifted({ files: null, fileCount: null, inScope: null, checkpoints: [] }) })
+  assert.match(unmeasured.verdict, /언제 바뀌었는지는 기록에 없다 — 단계가 끝날 때 잰 대상이 없다\. 바뀐 파일은 재지 못했다\./)
+  assert.doesNotMatch(unmeasured.verdict, /목록은 `실행 계획`에 있다/)
+  assert.match(unmeasured.followups, /검토 도중 대상이 바뀌었는데 바뀐 파일을 재지 못했다 — 바뀐 뒤의 코드로 다시 리뷰한다\./)
+})

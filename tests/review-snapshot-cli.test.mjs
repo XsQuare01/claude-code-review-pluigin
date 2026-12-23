@@ -116,6 +116,24 @@ test('preflight 뒤에 작업 트리가 바뀌면 스냅숏이 그 사실을 남
   assert.match(out.stdout, /검토 도중 대상이 바뀌었다/)
 })
 
+// 2026-12-22 storage-mesh-sort 실행: 리포트가 무엇이 바뀌었는지 말하지 않았다. 스크립트가 시작한 커밋 뒤로 바뀐 파일과 리뷰 범위를 읽어 싣는다.
+test('preflight 뒤에 커밋이 들어오면 바뀐 파일 · 커밋 수 · 그 파일의 지적을 스냅숏에 싣는다', t => {
+  const { repo, dir, timing } = startedRun(t)
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, stdio: 'ignore' })
+  writeFileSync(join(repo, 'a.txt'), 'committed during review\n')
+  git('commit', '-qam', 'during review')
+  writeFileSync(join(repo, 'c.txt'), 'new\n')
+  const out = snapshot(dir, repo, ['--verification-state', 'ran'])
+  assert.equal(out.status, 0, out.stderr)
+  const saved = savedSnapshot(timing).value
+  assert.deepEqual(saved.drift.map(entry => entry.field), ['head', 'worktree'])
+  assert.deepEqual(
+    [saved.driftDetail.files, saved.driftDetail.newCommits, saved.driftDetail.findings, saved.driftDetail.inScope, saved.driftDetail.startDirty],
+    [['a.txt', 'c.txt'], 1, ['04-3#1'], [], false],
+  )
+  assert.match(out.stdout, /바뀐 파일 2개\(시작한 커밋과 지금 작업 트리를 견줬다\): `a\.txt` · `c\.txt` — 리뷰 범위 안 0개\. 그 파일에 있는 지적: `04-3` `a\.txt:1`\./)
+})
+
 test('검증 대상이 있는데 판정 파일이 없으면 멈춘다 — 검증 실패로 조용히 채우지 않는다', t => {
   const { repo, dir, timing } = startedRun(t, { verdicts: null })
   const out = snapshot(dir, repo, ['--verification-state', 'ran'])

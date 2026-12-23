@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import {
-  currentTarget, normalizeRemote, repoIdentity, rulesDigest, newRunId, runOutputs,
+  changedSince, currentTarget, normalizeRemote, repoIdentity, rulesDigest, newRunId, runOutputs,
 } from '../scripts/lib/run-identity.mjs'
 
 // 실행이 **무엇을** 리뷰했는지를 기록에서 가려내는 계산을 고정한다(#88 PR 0).
@@ -235,4 +235,25 @@ test('서브모듈은 체크아웃된 commit으로 센다 — 상위에서 stage
   git(inner, 'checkout', '-q', commits[0])
   writeFileSync(join(inner, 'lib.txt'), 'dirty\n')
   assert.equal(currentTarget(repo).worktree, 'clean')
+})
+
+// 2026-12-22 storage-mesh-sort 실행: 스냅숏은 「검토 도중 대상이 바뀌었다」만 알았고, 무엇이 바뀌었는지는 리포트에 없었다.
+test('시작한 커밋 뒤로 바뀐 파일은 커밋했든 안 했든 지금 작업 트리와 견줘 세고, 이 실행이 쓴 기록은 뺀다', t => {
+  const repo = freshRepo(t)
+  const start = git(repo, 'rev-parse', 'HEAD')
+  const run = 'code-review-full-feat-x-2026-12-22'
+  assert.deepEqual(changedSince(repo, start, { exclude: runOutputs(repo, run) }), { files: [], newCommits: 0 })
+  writeFileSync(join(repo, 'a.txt'), 'committed\n')
+  git(repo, 'commit', '-qam', 'during review')
+  writeFileSync(join(repo, 'b.txt'), 'not committed\n')
+  writeFileSync(join(repo, 'c.txt'), 'new\n')
+  mkdirSync(join(repo, '.timing'), { recursive: true })
+  writeFileSync(join(repo, '.timing', `${run}.jsonl`), '{}\n')
+  writeFileSync(join(repo, `${run}.md`), '# 리포트\n')
+  assert.deepEqual(changedSince(repo, start, { exclude: runOutputs(repo, run) }), { files: ['a.txt', 'b.txt', 'c.txt'], newCommits: 1 })
+  // 시작한 커밋이 지금 커밋의 조상이 아니면(rebase · amend · reset) 커밋 수를 세지 않는다
+  git(repo, 'commit', '-q', '--allow-empty', '-m', 'other line')
+  const amendedStart = git(repo, 'rev-parse', 'HEAD')
+  git(repo, 'commit', '-q', '--amend', '--allow-empty', '-m', 'other line, amended')
+  assert.equal(changedSince(repo, amendedStart, { exclude: runOutputs(repo, run) }).newCommits, null)
 })

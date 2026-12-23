@@ -2851,3 +2851,37 @@ test('run.end의 verdict는 render.wrote에 남은 조립의 판정과 같아야
   out = log(dir, 'run.end', { verdict: 'blocking' })
   assert.equal(out.status, 0, out.stderr)
 })
+
+// 2026-12-22 storage-mesh-sort 실행: 스냅숏은 「검토 도중 대상이 바뀌었다」만 알았다. 언제 바뀌었는지 — 지적이 시작 때 코드에서
+// 나왔는지 — 를 말하려면 단계가 끝날 때의 대상이 기록에 있어야 한다. 모듈 리뷰 · 검증 · 종합의 끝에서 스크립트가 잰다.
+test('모듈 리뷰 · 검증 · 종합의 끝은 그때의 대상(head · worktree)을 스크립트가 재서 남기고, 넘긴 값은 버린다', t => {
+  const dir = freshDir(t)
+  const repo = join(dir, 'repo')
+  mkdirSync(repo)
+  const git = (...args) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8' })
+  git('init', '-q')
+  writeFileSync(join(repo, 'a.txt'), 'a\n')
+  git('add', 'a.txt')
+  git('commit', '-q', '-m', 'init')
+  const head = git('rev-parse', 'HEAD').stdout.trim()
+  const reports = join(repo, 'review-reports')
+  const at = (phase, data, cwd = repo) => spawnSync(process.execPath, [SCRIPT, '--dir', reports, '--run', RUN, '--phase', phase, ...(data ? ['--data', JSON.stringify(data)] : [])], { cwd, encoding: 'utf8' })
+  assert.equal(at('run.start', { runId: 'r1', head, worktree: 'clean', repoRoot: head }).status, 0)
+  // 이 실행의 기록 폴더(review-reports/.timing)는 대상이 아니다 — clean으로 잰다
+  assert.equal(at('synthesis.end', { clusters: 1, target: { head: 'x', worktree: 'clean' } }).status, 0)
+  git('commit', '-q', '--allow-empty', '-m', 'during')
+  const after = git('rev-parse', 'HEAD').stdout.trim()
+  writeFileSync(join(repo, 'a.txt'), 'changed\n')
+  assert.equal(at('crossverify.end', { upheld: 1, rejected: 0 }).status, 0)
+  // 다른 저장소에서 부르면(root commit이 다르면) 재지 않는다 — 대상이 아닌 저장소의 값을 남기지 않는다
+  const elsewhere = at('dispatch.end', { terminalOk: 0, terminalFailed: 0, attemptsTotal: 0, attemptsFailed: 0 }, dir)
+  assert.equal(elsewhere.status, 0, elsewhere.stderr)
+  const lines = readFileSync(join(reports, '.timing', `${RUN}.jsonl`), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line))
+  const byPhase = phase => lines.find(line => line.phase === phase)
+  assert.deepEqual(byPhase('synthesis.end').target, { head, worktree: 'clean' })
+  assert.equal(byPhase('crossverify.end').target.head, after)
+  assert.match(byPhase('crossverify.end').target.worktree, /^sha256:[0-9a-f]{64}$/)
+  assert.equal(byPhase('dispatch.end').target, undefined)
+  const check = spawnSync(process.execPath, [SCRIPT, '--dir', reports, '--run', RUN, '--check'], { cwd: repo, encoding: 'utf8' })
+  assert.doesNotMatch(check.stdout + check.stderr, /target는 C-9의 닫힌 목록에 없다/)
+})
