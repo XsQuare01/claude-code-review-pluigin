@@ -521,6 +521,36 @@ test('--queue: 다른 호출이 차례를 가진 동안 시작하지 않고, 시
   assert.ok(until(() => !existsSync(slot)), '끝나면 차례를 내놓는다')
 })
 
+// 2026-12-22 storage-mesh-sort 실행: test가 16:45~17:15에 도는 동안 같은 worktree에 커밋이 들어갔다(17:06). 스크립트는
+// 시작할 때의 커밋만 treeSha로 남겨, 리포트가 그 결과를 「리뷰 대상」의 것으로 적었다. 끝날 때 대상을 다시 재서 다르면 남긴다.
+test('도구가 도는 동안 커밋이 바뀌면 끝날 때의 대상을 changedDuringRun으로 남긴다 — treeSha는 시작할 때의 커밋이다', t => {
+  const ctx = setup(t)
+  const commit = "require('node:child_process').execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'during'])"
+  const out = tool(ctx, '--name', 'test', '--', process.execPath, '-e', commit)
+  assert.equal(out.status, 0, out.stderr)
+  const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ctx.repo, encoding: 'utf8' }).trim()
+  assert.notEqual(head, ctx.head)
+  const result = JSON.parse(out.stdout)
+  assert.deepEqual([result.treeSha, result.worktree, result.changedDuringRun], [ctx.head, 'clean', { head, worktree: 'clean' }])
+  const done = linesOf(ctx).find(line => line.phase === 'tool.done')
+  assert.deepEqual([done.treeSha, done.worktree, done.changedDuringRun], [ctx.head, 'clean', { head, worktree: 'clean' }])
+})
+
+test('도구가 도는 동안 커밋하지 않은 파일이 바뀌어도 changedDuringRun으로 남기고, 이 실행이 쓴 기록 폴더는 세지 않는다', t => {
+  const ctx = setup(t)
+  const out = tool(ctx, '--name', 'test', '--', process.execPath, '-e', "require('node:fs').writeFileSync('a.txt', 'changed\\n')")
+  assert.equal(out.status, 0, out.stderr)
+  const result = JSON.parse(out.stdout)
+  assert.equal(result.worktree, 'clean')
+  assert.equal(result.changedDuringRun.head, ctx.head)
+  assert.match(result.changedDuringRun.worktree, /^sha256:[0-9a-f]{64}$/)
+  const quiet = tool(ctx, '--name', 'lint', '--', process.execPath, '-e', '0')
+  assert.equal(quiet.status, 0, quiet.stderr)
+  const unchanged = JSON.parse(quiet.stdout)
+  assert.equal(unchanged.changedDuringRun, undefined, '바뀌지 않으면 남기지 않는다 — 기록 폴더(.timing)의 로그는 대상이 아니다')
+  assert.equal(unchanged.worktree, result.changedDuringRun.worktree)
+})
+
 // PR #119 리뷰 4: tool.queued를 쓰지 못했는데 호출이 성공으로 돌아가면, 띄워진 프로세스는 돌지 않고 --wait는 빈 결과로 성공했다.
 test('--detach: 띄웠다는 줄을 남기지 못하면 띄우지 않고 실패로 돌아간다', t => {
   const ctx = setup(t)

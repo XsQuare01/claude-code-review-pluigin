@@ -206,7 +206,10 @@ const PHASES = new Map([
   // 실패한 도구를 다른 트리와 비교하지 않은 이유(C-6). `reasonCode`는 닫힌 목록(`TOOL_UNCOMPARED_REASONS`)이다.
   // 흐름(review-flow)은 실패한 도구마다 비교 실행이나 이 줄이 있어야 렌더로 간다.
   ['tool.uncompared', { required: ['name', 'callId', 'reasonCode', 'reason'], structured: [], allowed: ['source'] }],
-  ['tool.done', { required: ['name', 'exit', 'treeSha'], structured: ['failing', 'failureFiles'], allowed: ['failedNow', 'failedBaseline', 'attempt', 'callId', 'candidateId', 'evidenceId', 'compares', 'tree', 'launched', 'packageRoot', 'folderReason'] }],
+  // `worktree`: 도구가 시작할 때 작업 트리(preflight의 `worktree`와 같은 값). `treeSha`와 함께 그 도구가 잰 대상이다.
+  // `changedDuringRun`: 끝날 때 다시 잰 `head` · `worktree` — 도는 동안 대상이 바뀐 호출에만 있다(2026-12-22 실행: test가
+  // 도는 동안 커밋이 들어갔는데 리포트가 그 결과를 「리뷰 대상」의 것으로 적었다).
+  ['tool.done', { required: ['name', 'exit', 'treeSha'], structured: ['failing', 'failureFiles', 'changedDuringRun'], allowed: ['failedNow', 'failedBaseline', 'attempt', 'callId', 'candidateId', 'evidenceId', 'compares', 'tree', 'launched', 'packageRoot', 'folderReason', 'worktree'] }],
   ['crossverify.start', { required: ['targets'], structured: [], allowed: ['round'] }],
   ['crossverify.end', { required: ['upheld', 'rejected'], structured: [], allowed: ['needsContext', 'noVerdict', 'malformedTasksCorrected', 'countsFrom'] }],
   ['synthesis.start', { required: [], structured: [], allowed: ['findings'] }],

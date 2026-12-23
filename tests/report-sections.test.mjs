@@ -235,3 +235,33 @@ test('기존 구현 검색의 후속 확인은 실패한 대상 · 오류로 끝
   // 2.31.9 이전 스냅숏은 상한과 오류를 가른 내역이 없다 — 상한에 닿았다고 단정하지 않는다
   assert.match(followups({ targets: { partial: 2 }, partialBy: { candidates: 1, hits: 0, quote: 0, quoteOnly: 0 } }), /대상 2개 중 2개는 일부만 검색했다\(대상별 후보 상한 1개에 닿은 대상이 있다 — 상한과 오류를 가른 내역이 없는 예전 기록이다\)/)
 })
+
+// 2026-12-22 storage-mesh-sort 실행: test가 도는 동안 같은 worktree에 커밋이 들어갔는데 도구 표가 「리뷰 대상」이라고 적었다.
+// 트리 칸은 도구가 잰 대상(시작 · 끝)을 리뷰 대상(`run.start`)과 견줘 적는다.
+test('도는 동안 대상이 바뀐 도구와 리뷰 대상과 다른 트리에서 돈 도구는 「리뷰 대상」으로 적지 않고, 미해결에 다시 돌리라고 옮긴다', () => {
+  const head = '8197d390571986f42b5cd856edf023cef183b1a5'
+  const after = 'c5fa54d485f55a5df5680fdc9de39402ca144061'
+  const events = [{ phase: 'run.start', head, worktree: 'clean' }]
+  const call = (name, callId, extra) => ({ name, callId, command: `npm run ${name}`, packageRoot: 'apps/frontend', exit: 0, durationSec: 10, treeSha: head, worktree: 'clean', ...extra })
+  const tools = { done: [
+    call('lint', 'l1'),
+    call('typecheck', 'y1', { treeSha: after }),
+    call('test', 'af09d210', { changedDuringRun: { head: after, worktree: 'clean' } }),
+    // 작업 트리를 남기지 않은 예전 호출은 커밋만 견준다
+    call('e2e', 'e1', { worktree: undefined }),
+  ] }
+  const out = sections({ tools, events })
+  assert.match(out.tools, /\| `lint` \| `npm run lint` \| `apps\/frontend` \| 리뷰 대상 \|/)
+  assert.match(out.tools, /\| `e2e` \| `npm run e2e` \| `apps\/frontend` \| 리뷰 대상 \|/)
+  assert.match(out.tools, /\| `typecheck` \| `npm run typecheck` \| `apps\/frontend` \| 리뷰 대상 아님 \|/)
+  assert.match(out.tools, /\| `test` \| `npm run test` \| `apps\/frontend` \| 도는 동안 바뀜 \|/)
+  assert.match(out.tools, /- `test`\(호출 `af09d210`\)가 도는 동안 대상이 바뀌었다\(시작 → 끝: HEAD `8197d3905719` → `c5fa54d485f5`\)\. 어느 코드에서 잰 결과인지 정할 수 없어 리뷰 대상의 결과로 세지 않는다\./)
+  assert.match(out.tools, /- `typecheck`\(호출 `y1`\)는 리뷰 대상과 다른 트리에서 돌았다\(리뷰 대상 → 이 도구: HEAD `8197d3905719` → `c5fa54d485f5`\)\. 리뷰 대상의 결과가 아니다\./)
+  assert.match(out.followups, /`test`\(호출 `af09d210`\)는 도는 동안 대상이 바뀌어 어느 코드의 결과인지 정할 수 없다 — 같은 명령\(`npm run test`\)을 지금 코드에서 다시 돌려 확인한다\./)
+  assert.match(out.followups, /`typecheck`\(호출 `y1`\)는 리뷰 대상과 다른 트리에서 돌았다 — 같은 명령\(`npm run typecheck`\)을 지금 코드에서 다시 돌려 확인한다\./)
+  assert.doesNotMatch(out.followups, /`lint`|`e2e`/)
+  // 작업 트리만 바뀌었으면 커밋하지 않은 변경으로 적는다
+  const dirty = sections({ tools: { done: [call('test', 't2', { changedDuringRun: { head, worktree: `sha256:${'a'.repeat(64)}` } })] }, events })
+  assert.match(dirty.tools, /도는 동안 대상이 바뀌었다\(시작 → 끝: 작업 트리 clean → 커밋하지 않은 변경 있음\)/)
+  assert.deepEqual(lintOrchestratorText(allLines(out)), [])
+})

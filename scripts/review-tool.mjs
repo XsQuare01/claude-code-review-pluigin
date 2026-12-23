@@ -56,6 +56,7 @@ import { TOOL_COMPARISON_TREES, replacementOf, toolPackageRoots } from './lib/fl
 import { packageManagerOf } from './lib/package-manager.mjs'
 import { REUSE_TOOL_NAME } from './lib/reuse-state.mjs'
 import { logPhase, readEvents, recordPhase, requireStartedTimeline } from './lib/run-record.mjs'
+import { currentTarget, runOutputs } from './lib/run-identity.mjs'
 import { classifyFailures, failureCounts, failureLocations, outputSummary } from './lib/tool-failures.mjs'
 import { windowsCommandLine } from './lib/windows-arg.mjs'
 
@@ -328,17 +329,24 @@ if (skipNoScript) {
   process.exit(0)
 }
 
-// 어느 트리에서 잰 결과인지(C-9 `treeSha`). 재지 못하면 돌리지 않는다 — 출처 없는 수치가 된다.
-const readTreeSha = () => {
+// 어느 대상에서 잰 결과인지(C-9 `treeSha` · `worktree`). preflight · 스냅숏과 같은 함수로 잰다 — 커밋만 보면 커밋하지
+// 않은 변경이 빠진다. 이 실행이 쓰는 기록 폴더(`.timing/`)와 리포트는 대상이 아니다. 재지 못하면 돌리지 않는다 — 출처
+// 없는 수치가 된다.
+const measureTarget = () => {
+  const { head, worktree } = currentTarget(repo, { exclude: runOutputs(dir, run) })
+  return { head, worktree }
+}
+const readTarget = () => {
   try {
-    return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+    return measureTarget()
   } catch (error) {
     return die(`도구를 돌릴 트리를 읽지 못했다(--repo ${repo}): ${String(error.stderr || error.message).trim()}`)
   }
 }
 // 차례를 기다린 호출은 시작하기 직전에 다시 읽는다 — 기다리는 동안 커밋이 바뀌면 도구는 새 커밋에서 도는데 결과는
 // 띄울 때의 커밋으로 적혔다(PR #119 리뷰).
-let treeSha = readTreeSha()
+let target = readTarget()
+let treeSha = target.head
 
 // 시간 상한을 넘기면 **도구가 띄운 프로세스까지** 끊는다. 직접 띄운 프로세스만 끊으면(`spawnSync`의 timeout이
 // 그렇다) `npm test`의 셸이나 러너만 죽고 그 아래 실제 도구는 계속 돈다 — Windows에서 `--shell --timeout 1`로
@@ -543,7 +551,8 @@ if (queue && childCall !== undefined) {
       // 남아도 이 프로세스가 죽은 것을 다음 호출이 pid로 안다
     }
   })
-  treeSha = readTreeSha()
+  target = readTarget()
+  treeSha = target.head
   logPhase(dir, run, 'tool.start', { name, callId, detached: true, queued: true, command: commandText, ...comparison, ...extra })
 } else if (childCall === undefined) {
   logPhase(dir, run, 'tool.start', { name, callId, command: commandText, ...comparison, ...extra })
@@ -557,6 +566,17 @@ const { timedOut, spawnError } = result
 // 끊은 도구에는 제 종료 코드가 없다 — Windows에서 끊긴 프로세스가 내는 1은 taskkill의 것이다.
 const exit = !timedOut && typeof result.code === 'number' ? result.code : null
 const { stdout, stderr } = result
+// 끝날 때 대상을 다시 잰다. 도는 동안 커밋이나 파일이 바뀌었으면 이 결과는 어느 코드의 것인지 정할 수 없다 — 2026-12-22
+// storage-mesh-sort 실행은 test가 도는 동안 같은 worktree에 커밋이 들어갔는데, 시작할 때의 커밋만 남아 리포트가 그 결과를
+// 「리뷰 대상」의 것으로 적었다. 다시 재지 못해도 결과는 남긴다 — 도구는 이미 돌았다.
+let changedDuringRun
+try {
+  const after = measureTarget()
+  if (after.head !== target.head || after.worktree !== target.worktree) changedDuringRun = after
+} catch (error) {
+  process.stderr.write(`경고: 도구가 끝난 뒤 대상을 다시 재지 못했다(--repo ${repo}) — 도는 동안 바뀌었는지 모른다: ${String(error.stderr || error.message).trim()}\n`)
+}
+const targetFields = { worktree: target.worktree, ...(changedDuringRun ? { changedDuringRun } : {}) }
 
 // 실패한 자리를 가른다(C-6). 변경 목록은 preflight가 남긴 `scope.json`(리뷰 대상, 테스트·mock으로 뺀 파일, 검토 안 함)이다.
 let failures = null
@@ -575,7 +595,7 @@ if (exit !== 0 && name !== REUSE_TOOL_NAME) {
   failures = classifyFailures(failureLocations(`${stdout.toString('utf8')}\n${stderr.toString('utf8')}`), { repo, changed, packageRoots })
 }
 const failureFiles = failureCounts(failures)
-logPhase(dir, run, 'tool.done', { name, exit, treeSha, callId, ...comparison, ...extra, ...(failureFiles ? { failureFiles } : {}) })
+logPhase(dir, run, 'tool.done', { name, exit, treeSha, ...targetFields, callId, ...comparison, ...extra, ...(failureFiles ? { failureFiles } : {}) })
 
 const header = [
   shell ? `$ ${command[0]}` : `$ ${JSON.stringify(command)}`,
@@ -591,7 +611,7 @@ const tail = `${stdout.toString('utf8')}\n${stderr.toString('utf8')}`.split(/\r?
 // vitest는 요약을 표준 출력에, 처리되지 않은 오류를 표준 오류에 내므로 `tail`(끝 30줄)에는 요약이 없을 수 있다
 const summary = name === REUSE_TOOL_NAME ? null : outputSummary(`${stdout.toString('utf8')}\n${stderr.toString('utf8')}`)
 const output = {
-  name, callId, command: commandText, ...comparison, exit, timedOut, signal: result.signal ?? null, ...(spawnError ? { spawnError } : {}), durationSec, treeSha, log: logPath,
+  name, callId, command: commandText, ...comparison, exit, timedOut, signal: result.signal ?? null, ...(spawnError ? { spawnError } : {}), durationSec, treeSha, ...targetFields, log: logPath,
   ...(failures ? { failures } : {}), ...(summary ? { summary } : {}), tail,
 }
 writeTextAtomic(resultPath, `${JSON.stringify({ status: 'done', output })}\n`)

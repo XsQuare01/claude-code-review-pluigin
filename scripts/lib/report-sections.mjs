@@ -189,6 +189,30 @@ function failurePlaces(call) {
 }
 
 const toolCalls = tools => (Array.isArray(tools?.done) ? tools.done : []).filter(call => call?.name !== 'reuse-search')
+
+const worktreeText = worktree => (worktree === 'clean' ? 'clean' : '커밋하지 않은 변경 있음')
+/** 두 대상(`head` · `worktree`)의 차이 — 다른 부분만 적는다. */
+const targetChange = (from, to) => [
+  from.head !== to.head ? `HEAD ${codeSpan(short(from.head))} → ${codeSpan(short(to.head))}` : null,
+  from.worktree !== to.worktree ? `작업 트리 ${worktreeText(from.worktree)} → ${worktreeText(to.worktree)}` : null,
+].filter(Boolean).join(' · ')
+
+/**
+ * 도구가 잰 대상이 리뷰 대상(`run.start`의 `head` · `worktree`)인가. `review-tool.mjs`가 시작할 때(`treeSha` · `worktree`)와
+ * 끝날 때(`changedDuringRun`) 잰 값으로 가른다. 작업 트리를 남기지 않은 예전 호출은 커밋만 견준다.
+ *
+ * 2026-12-22 storage-mesh-sort 실행은 test가 도는 동안 같은 worktree에 커밋이 들어갔는데, 비교 호출이 아니면 모두
+ * 「리뷰 대상」으로 적던 표가 그 결과를 리뷰 대상의 것으로 적었다.
+ */
+function treeOf(call, start) {
+  if (call.compares) return { label: `비교 — ${codeSpan(call.tree)}` }
+  if (typeof call.treeSha !== 'string' || typeof start?.head !== 'string') return { label: '리뷰 대상' }
+  const reviewed = { head: start.head, worktree: start.worktree }
+  const began = { head: call.treeSha, worktree: call.worktree ?? start.worktree }
+  if (began.head !== reviewed.head || began.worktree !== reviewed.worktree) return { label: '리뷰 대상 아님', other: targetChange(reviewed, began) }
+  if (call.changedDuringRun) return { label: '도는 동안 바뀜', changed: targetChange(began, call.changedDuringRun) }
+  return { label: '리뷰 대상' }
+}
 /**
  * 결과를 받지 못한 호출 — 기다린 시간 안에 끝나지 않았거나(`running`) 끝을 남기지 못하고 사라졌다(`lost`). 다시 돌린
  * 호출이 대신한 것(`replacedBy`)은 빼고, 대신한 호출의 결과가 그 자리를 채운다. 이 호출들을 빼고 쓰면 돈 도구가
@@ -209,6 +233,7 @@ export function toolsSection({ tools, events, run, workflow }) {
   const unreceived = unreceivedCalls(tools)
   const skipped = events.filter(event => event?.phase === 'tool.skipped')
   const uncompared = events.filter(event => event?.phase === 'tool.uncompared')
+  const start = events.find(event => event?.phase === 'run.start')
   if (!calls.length && !unreceived.length && !skipped.length) {
     return workflow === 'fast'
       ? '실행하지 않음 — fast 기본값(lint · typecheck · test를 돌리지 않는다).'
@@ -218,8 +243,13 @@ export function toolsSection({ tools, events, run, workflow }) {
   if (calls.length) {
     lines.push('| 도구 | 명령 | 폴더 | 트리 | 종료 코드 | 시간 | 결과 |', '|---|---|---|---|---:|---:|---|')
     for (const call of calls) {
-      const tree = call.compares ? `비교 — ${codeSpan(call.tree)}` : '리뷰 대상'
-      lines.push(`| ${cellCode(call.name)} | ${cellCode(call.command)} | ${cellCode(call.packageRoot ?? '.')} | ${tree} | ${call.exit ?? '—'} | ${call.durationSec ?? '—'}초 | ${resultText(call)} |`)
+      lines.push(`| ${cellCode(call.name)} | ${cellCode(call.command)} | ${cellCode(call.packageRoot ?? '.')} | ${treeOf(call, start).label} | ${call.exit ?? '—'} | ${call.durationSec ?? '—'}초 | ${resultText(call)} |`)
+    }
+    const offTarget = calls.map(call => ({ call, tree: treeOf(call, start) })).filter(({ tree }) => tree.other || tree.changed)
+    if (offTarget.length) {
+      lines.push('', ...offTarget.map(({ call, tree }) => tree.changed
+        ? `- ${codeSpan(call.name)}(호출 ${codeSpan(call.callId)})가 도는 동안 대상이 바뀌었다(시작 → 끝: ${tree.changed}). 어느 코드에서 잰 결과인지 정할 수 없어 리뷰 대상의 결과로 세지 않는다.`
+        : `- ${codeSpan(call.name)}(호출 ${codeSpan(call.callId)})는 리뷰 대상과 다른 트리에서 돌았다(리뷰 대상 → 이 도구: ${tree.other}). 리뷰 대상의 결과가 아니다.`))
     }
   }
   for (const call of calls.filter(one => !one.compares && (one.exit !== 0 || one.timedOut || one.spawnError))) {
@@ -339,6 +369,13 @@ export function followupsSection({ facts, snapshot, tools, events }) {
     items.push(`검토하지 않은 변경 파일 ${target.outside.files}개(React 규칙이 다루지 않는 언어) — 이 리뷰의 판정에 들지 않았다. 그 변경은 해당 언어의 리뷰로 따로 확인한다.`)
   }
   const calls = toolCalls(tools)
+  const start = events.find(event => event?.phase === 'run.start')
+  for (const call of calls) {
+    const tree = treeOf(call, start)
+    if (!tree.other && !tree.changed) continue
+    const why = tree.changed ? '도는 동안 대상이 바뀌어 어느 코드의 결과인지 정할 수 없다' : '리뷰 대상과 다른 트리에서 돌았다'
+    items.push(`${codeSpan(call.name)}(호출 ${codeSpan(call.callId)})는 ${why} — 같은 명령${call.command ? `(${codeSpan(call.command)})` : ''}을 지금 코드에서 다시 돌려 확인한다.`)
+  }
   for (const call of unreceivedCalls(tools)) {
     items.push(`${codeSpan(call.name)}(호출 ${codeSpan(call.callId)})의 결과를 받지 못했다(${escapeProse(call.why)}) — 같은 명령${call.command ? `(${codeSpan(call.command)})` : ''}을 \`--detach\` 없이 다시 돌려 결과를 확인한다.`)
   }
