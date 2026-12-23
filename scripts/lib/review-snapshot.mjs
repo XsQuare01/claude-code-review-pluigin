@@ -314,13 +314,18 @@ function reuseSummaryOf(events, { context, routedReuse, now }) {
   // 부분 완료 대상이 어느 상한에 닿았는지 — 상한마다 뜻이 다르다. 후보 · hit · 시간 상한은 후보를 덜 받았고, 원문 길이
   // 상한만 닿은 대상은 후보를 다 받고 원문만 잘렸다(2026-12-21 modified-at 실행: 부분 완료 7개 중 1개가 원문만 잘렸다).
   // 상한에 닿지 않고 검색 일부가 오류로 끝나도 부분 완료다 — 그 대상은 상한으로 세지 않고 따로 센다(PR #126 리뷰).
+  // 원문 길이 상한에만 닿았어도 검색 일부가 오류로 끝났으면(예: 파일을 읽지 못했다) 후보를 다 받은 것이 아니다 — 원문만
+  // 잘린 대상(`quoteOnly`)에서 빼고, 상한과 오류가 함께 있는 대상(`limitedWithErrors`)으로 센다(PR #127 리뷰).
   const reachedOf = target => (Array.isArray(target.limits?.reached) ? target.limits.reached : [])
+  const hasErrors = target => Array.isArray(target.errors) && target.errors.length > 0
+  const quoteOnlyOf = target => reachedOf(target).length > 0 && reachedOf(target).every(limit => limit === 'quote')
   const partialTargets = doc ? doc.targets.filter(target => target.status === 'partial') : []
   const partialBy = doc && partialTargets.length ? {
     ...Object.fromEntries(REUSE_LIMIT_TEXT.map(([limit]) => [limit, partialTargets.filter(target => reachedOf(target).includes(limit)).length])),
     limited: partialTargets.filter(target => reachedOf(target).length > 0).length,
     errorsOnly: partialTargets.filter(target => reachedOf(target).length === 0).length,
-    quoteOnly: partialTargets.filter(target => reachedOf(target).length > 0 && reachedOf(target).every(limit => limit === 'quote')).length,
+    quoteOnly: partialTargets.filter(target => quoteOnlyOf(target) && !hasErrors(target)).length,
+    limitedWithErrors: partialTargets.filter(target => reachedOf(target).length > 0 && hasErrors(target)).length,
   } : null
   // 상한 값과, 후보를 다 받지 못한 대상의 위치(2026-12-22 실행: 리포트가 「대상별 후보 상한 8개」라고 적어 닿은 대상 수가 상한 값처럼
   // 읽혔고, 「그 대상들의 기존 구현은 따로 확인한다」는 어느 대상인지 말하지 않았다). 원문만 잘린 대상은 후보를 다 받았으므로 빼고,
@@ -331,7 +336,7 @@ function reuseSummaryOf(events, { context, routedReuse, now }) {
   const causeOf = target => (target.status === 'failed' ? 'failed'
     : target.status !== 'partial' ? null
       : reachedOf(target).length === 0 ? 'error'
-        : reachedOf(target).every(limit => limit === 'quote') ? null : 'limit')
+        : quoteOnlyOf(target) ? (hasErrors(target) ? 'error' : null) : 'limit')
   const CAUSE_ORDER = ['failed', 'error', 'limit']
   const missedAll = doc ? doc.targets
     .map(target => ({ target, cause: causeOf(target) }))
@@ -1035,7 +1040,7 @@ function reuseLine(reuse, target, verificationState) {
   const omitted = omittedParts.length ? ` (상한으로 ${omittedParts.join(' · ')})` : ''
   const by = reuse.partialBy
   const reached = by ? REUSE_LIMIT_TEXT.filter(([key]) => by[key]).map(([key]) => `${reuseLimitLabel(key, reuse.limits)}에 ${by[key]}개`).join(' · ') : ''
-  const reachedText = `${reached ? ` 부분 완료 대상이 닿은 상한: ${reached}${by.quoteOnly ? `(원문 길이만 닿은 대상 ${by.quoteOnly}개는 후보를 다 받았다)` : ''}.` : ''}${by?.errorsOnly ? ` 상한이 아니라 검색 일부가 오류로 끝나 부분 완료인 대상 ${by.errorsOnly}개.` : ''}${targets.failed ? ` 실패한 대상 ${targets.failed}개는 git 검색이 한 번도 끝나지 않았다 — 상한이 아니다.` : ''}`
+  const reachedText = `${reached ? ` 부분 완료 대상이 닿은 상한: ${reached}${by.quoteOnly ? `(원문 길이만 닿고 오류가 없는 대상 ${by.quoteOnly}개는 후보를 다 받았다)` : ''}.` : ''}${by?.limitedWithErrors ? ` 상한에 닿고 검색 일부도 오류로 끝난 대상 ${by.limitedWithErrors}개.` : ''}${by?.errorsOnly ? ` 상한이 아니라 검색 일부가 오류로 끝나 부분 완료인 대상 ${by.errorsOnly}개.` : ''}${targets.failed ? ` 실패한 대상 ${targets.failed}개는 git 검색이 한 번도 끝나지 않았다 — 상한이 아니다.` : ''}`
   const where = `HEAD ${codeSpan(short(target.head))}${'baseHead' in target && target.baseHead !== target.mergeBase ? ` · base 끝 ${codeSpan(short(target.baseHead))}` : ''}`
   // 검증을 끈 실행은 그 지적을 검증하지 않았다 — 보냈다고 쓰지 않는다(C-6B)
   const verification = !reuse.verification?.crossFileEvidence ? ''

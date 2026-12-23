@@ -669,7 +669,7 @@ test('부분 완료 검색은 전체 후보 상한 · 오류로 끝난 대상 ·
     { targetId: 't4', status: 'partial', candidates: [], limits: { reached: ['quote', 'time'], truncatedQuotes: 1 } },
   ] }
   const snapshot = buildSnapshot(fixture({ events: reuseEvents(reuseDone('partial', { targets: { failed: 1, partial: 3 }, reason: 'limits-or-errors' })), reuseContext: doc }))
-  assert.deepEqual(snapshot.reuse.partialBy, { time: 1, hits: 0, candidates: 0, 'candidates-total': 1, quote: 1, limited: 2, errorsOnly: 1, quoteOnly: 0 })
+  assert.deepEqual(snapshot.reuse.partialBy, { time: 1, hits: 0, candidates: 0, 'candidates-total': 1, quote: 1, limited: 2, errorsOnly: 1, quoteOnly: 0, limitedWithErrors: 0 })
   assert.match(renderSnapshotMarkdown(snapshot), /부분 완료 대상이 닿은 상한: 시간 상한에 1개 · 전체 후보 상한에 1개 · 원문 길이 상한에 1개\. 상한이 아니라 검색 일부가 오류로 끝나 부분 완료인 대상 1개\. 실패한 대상 1개는 git 검색이 한 번도 끝나지 않았다 — 상한이 아니다\./)
 })
 
@@ -678,7 +678,7 @@ test('검색이 끝났으면 대상별 상태·생략 수·조사한 commit·늘
   const snapshot = buildSnapshot(fixture({ events: reuseEvents(reuseDone('partial', { targets: { complete: 6, partial: 2 }, reason: 'limits-or-errors' })), routed, reuseContext: reuseDoc }))
   assert.deepEqual(snapshot.reuse, {
     state: 'done', searchId: 's1', status: 'partial', reason: 'limits-or-errors', targets: { complete: 6, partial: 2 },
-    omitted: { candidates: 3, hits: 2, quotes: 0 }, partialBy: { time: 0, hits: 0, candidates: 1, 'candidates-total': 0, quote: 0, limited: 1, errorsOnly: 0, quoteOnly: 0 },
+    omitted: { candidates: 3, hits: 2, quotes: 0 }, partialBy: { time: 0, hits: 0, candidates: 1, 'candidates-total': 0, quote: 0, limited: 1, errorsOnly: 0, quoteOnly: 0, limitedWithErrors: 0 },
     verification: { crossFileEvidence: 2, newlyEligible: 1, movedToIsolated: 1, verificationTasksAdded: 1 },
   })
   assert.deepEqual(snapshotProblems(snapshot), [])
@@ -840,16 +840,20 @@ test('검색 요약에 상한 값과 후보를 다 받지 못한 대상의 위�
     { targetId: 't4', status: 'partial', anchor: anchor('src/d.ts', 2, 4), candidates: [], limits: { reached: ['quote'], truncatedQuotes: 1 } },
     { targetId: 't5', status: 'partial', anchor: anchor('src/f.ts', 3, 3), candidates: [], errors: ['git show 실패'] },
     { targetId: 't6', status: 'failed', anchor: anchor('src/e.ts', 7, 7), candidates: [], errors: ['git grep 실패'] },
+    // PR #127 리뷰 6: 원문 길이 상한에만 닿았지만 파일을 읽지 못한 대상은 후보를 다 받지 못했다 — 오류로 센다
+    { targetId: 't7', status: 'partial', anchor: anchor('src/g.ts', 4, 6), candidates: [], limits: { reached: ['quote'], truncatedQuotes: 1 }, errors: ['src/x.ts(HEAD)를 읽지 못했다'] },
   ] }
-  const snapshot = buildSnapshot(fixture({ events: reuseEvents(reuseDone('partial', { targets: { complete: 1, partial: 4, failed: 1 }, reason: 'limits-or-errors' })), reuseContext: doc }))
+  const snapshot = buildSnapshot(fixture({ events: reuseEvents(reuseDone('partial', { targets: { complete: 1, partial: 5, failed: 1 }, reason: 'limits-or-errors' })), reuseContext: doc }))
+  assert.deepEqual([snapshot.reuse.partialBy.quoteOnly, snapshot.reuse.partialBy.limitedWithErrors, snapshot.reuse.partialBy.errorsOnly], [1, 1, 1])
   assert.deepEqual(snapshot.reuse.limits, { candidatesPerTarget: 5, candidatesTotal: 40, hitsPerQuery: 200, quoteLines: 40, quoteBytes: 4096, timeLimitSec: 300 })
-  assert.deepEqual(snapshot.reuse.missed, { count: 4, targets: [
+  assert.deepEqual(snapshot.reuse.missed, { count: 5, targets: [
     { path: 'src/e.ts', startLine: 7, endLine: 7, cause: 'failed' },
     { path: 'src/f.ts', startLine: 3, endLine: 3, cause: 'error' },
+    { path: 'src/g.ts', startLine: 4, endLine: 6, cause: 'error' },
     { path: 'src/b.ts', startLine: 10, endLine: 30, cause: 'limit', omittedCandidates: 112 },
     { path: 'src/c.ts', startLine: 5, endLine: 8, cause: 'limit', omittedCandidates: 1 },
   ] })
   assert.deepEqual(snapshotProblems(snapshot), [])
-  assert.match(renderSnapshotMarkdown(snapshot), /부분 완료 대상이 닿은 상한: 대상별 후보 상한\(대상마다 5개\)에 2개 · 원문 길이 상한\(원문마다 40줄 · 4,096바이트\)에 2개\(원문 길이만 닿은 대상 1개는 후보를 다 받았다\)\./)
+  assert.match(renderSnapshotMarkdown(snapshot), /부분 완료 대상이 닿은 상한: 대상별 후보 상한\(대상마다 5개\)에 2개 · 원문 길이 상한\(원문마다 40줄 · 4,096바이트\)에 3개\(원문 길이만 닿고 오류가 없는 대상 1개는 후보를 다 받았다\)\. 상한에 닿고 검색 일부도 오류로 끝난 대상 1개\./)
   assert.ok(snapshotProblems({ ...snapshot, reuse: { ...snapshot.reuse, missed: { count: 1, targets: [{ path: 'x' }] } } }).some(problem => /reuse\.missed/.test(problem)))
 })

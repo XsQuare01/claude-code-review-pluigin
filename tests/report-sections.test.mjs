@@ -236,6 +236,11 @@ test('기존 구현 검색의 후속 확인은 실패한 대상 · 오류로 끝
   const mixed = followups({ targets: { partial: 3, failed: 1 }, partialBy: { time: 0, hits: 0, candidates: 0, 'candidates-total': 2, quote: 0, limited: 2, errorsOnly: 1, quoteOnly: 0 } })
   assert.match(mixed, /대상 4개 중 2개가 상한에 닿았다, 1개는 상한이 아니라 검색 일부가 오류로 끝났다, 1개는 검색하지 못했다\(git 검색이 한 번도 끝나지 않았다 — 상한이 아니다\)\. 상한마다 닿은 대상: 전체 후보 상한에 2개\. /)
   assert.match(mixed, /상한으로 생략된 후보는 보지 못했다 · 오류로 끝난 검색이 찾았을 후보는 보지 못했다 · 검색하지 못한 대상은 후보 없이 리뷰했다/)
+  // PR #127 리뷰 6: 원문 길이 상한에만 닿고 검색 일부가 오류로 끝난 대상 — 상한으로 생략한 후보는 없고, 오류로 놓친 후보가 있다
+  const quoteErrors = followups({ targets: { partial: 1 }, partialBy: { time: 0, hits: 0, candidates: 0, 'candidates-total': 0, quote: 1, limited: 1, errorsOnly: 0, quoteOnly: 0, limitedWithErrors: 1 } })
+  assert.match(quoteErrors, /대상 1개 중 1개가 상한에 닿았다\(그중 1개는 검색 일부도 오류로 끝났다\)\./)
+  assert.match(quoteErrors, /상한으로 생략한 후보는 없고 일부 원문만 잘렸다 · 오류로 끝난 검색이 찾았을 후보는 보지 못했다/)
+  assert.doesNotMatch(quoteErrors, /상한으로 생략된 후보/)
   // 2.31.9 이전 스냅숏은 상한과 오류를 가른 내역이 없다 — 상한에 닿았다고 단정하지 않는다
   assert.match(followups({ targets: { partial: 2 }, partialBy: { candidates: 1, hits: 0, quote: 0, quoteOnly: 0 } }), /대상 2개 중 2개는 일부만 검색했다\(대상별 후보 상한에 닿은 대상이 1개 있다 — 상한과 오류를 가른 내역이 없는 예전 기록이다\)/)
 })

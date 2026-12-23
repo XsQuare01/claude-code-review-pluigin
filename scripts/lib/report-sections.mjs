@@ -360,16 +360,17 @@ function reuseFollowup(reuse) {
       limitDetail = ` 상한마다 닿은 대상: ${reachedKeys.map(key => `${reuseLimitLabel(key, reuse.limits)}에 ${by[key]}개`).join(' · ')}${reachedKeys.length > 1 ? ' — 한 대상이 여러 상한에 닿을 수 있다' : ''}.`
     }
     if (by.limited) {
-      parts.push(`${by.limited}개가 상한에 닿았다`)
-      // 원문 길이만 잘린 대상은 후보를 다 받았다 — 그 대상까지 "후보를 보지 못했다"고 하면 틀린다
+      parts.push(`${by.limited}개가 상한에 닿았다${by.limitedWithErrors ? `(그중 ${by.limitedWithErrors}개는 검색 일부도 오류로 끝났다)` : ''}`)
+      // 원문 길이만 잘린 대상은 상한으로 생략한 후보가 없다 — 그 대상까지 "후보를 보지 못했다"고 하면 틀린다. 후보를 덜 받게 하는
+      // 상한(원문 길이 밖)에 닿은 대상이 없으면 상한으로 생략한 후보는 없다. 오류로 놓친 후보는 아래에서 따로 적는다(PR #127 리뷰)
+      const omitting = REUSE_LIMIT_TEXT.some(([key]) => key !== 'quote' && by[key])
       effects.push(by.quoteOnly === by.limited
         ? '상한에 닿은 대상은 후보를 다 받았고 일부 원문만 잘렸다'
-        : `상한으로 생략된 후보는 보지 못했다${by.quoteOnly ? `(원문만 잘린 대상 ${by.quoteOnly}개는 후보를 다 받았다)` : ''}`)
+        : !omitting ? '상한으로 생략한 후보는 없고 일부 원문만 잘렸다'
+          : `상한으로 생략된 후보는 보지 못했다${by.quoteOnly ? `(원문만 잘린 대상 ${by.quoteOnly}개는 후보를 다 받았다)` : ''}`)
     }
-    if (by.errorsOnly) {
-      parts.push(`${by.errorsOnly}개는 상한이 아니라 검색 일부가 오류로 끝났다`)
-      effects.push('오류로 끝난 검색이 찾았을 후보는 보지 못했다')
-    }
+    if (by.errorsOnly) parts.push(`${by.errorsOnly}개는 상한이 아니라 검색 일부가 오류로 끝났다`)
+    if (by.errorsOnly || by.limitedWithErrors) effects.push('오류로 끝난 검색이 찾았을 후보는 보지 못했다')
   } else if (targets.partial) {
     // 대상별 내역(`partialBy.limited`)이 없는 스냅숏(2.31.9 이전) — 상한에 닿은 대상과 오류로 끝난 대상을 가를 근거가 없다
     const detail = by ? REUSE_LIMIT_TEXT.filter(([key]) => by[key]).map(([key, text]) => `${text}에 닿은 대상이 ${by[key]}개 있다`).join(' · ') : ''
