@@ -1276,7 +1276,14 @@ if (has('summary')) {
       const wall = lastDone - spans[0].from
       const attemptMs = spans.reduce((sum, span) => sum + (span.to - span.from), 0)
       const unfinished = spans.filter(span => span.open).length
-      const modules = new Set(spans.map(span => span.module)).size
+      const moduleNames = [...new Set(spans.map(span => span.module))]
+      // 번호 모듈과 그 밖의 패스(`props` 등)를 가른다 — `dispatch.end`의 수는 번호 모듈만 센다. 2026-12-22 실행은 이 줄이
+      // 「모듈 19개 · 시도 19개」, 같은 표의 `dispatch.end`가 terminalOk 18이라 두 수가 왜 다른지 기록에서 읽을 수 없었다.
+      const numberedCount = moduleNames.filter(name => /^\d\d-/.test(String(name))).length
+      const passNames = moduleNames.filter(name => !/^\d\d-/.test(String(name)))
+      const modulesText = numberedCount && passNames.length
+        ? `${moduleNames.length}개(번호 모듈 ${numberedCount} · ${passNames.map(name => `\`${name}\``).join(' · ')} — \`dispatch.end\`는 번호 모듈만 센다)`
+        : `${moduleNames.length}개`
 
       // 겹치는 구간을 합쳐 **하나라도 돌고 있던** 시간을 낸다. 벽시계에서 그것을
       // 빼면 슬롯이 통째로 빈 시간이 남는다 — 그것이 배리어의 값이다.
@@ -1329,10 +1336,10 @@ if (has('summary')) {
 
       const unstartedNote = unstarted.length ? ` · 시작 기록 없는 완료 ${unstarted.length}개(소요 미측정)` : ''
       if (allBatched) {
-        out.push('', `**디스패치** 모듈 ${modules}개 · 시도 ${spans.length}개(완료 ${spans.length - unfinished} · 미완료 ${unfinished}) · 벽시계 ${seconds(wall)}s · 최대 동시 ${peak} · **모듈별 소요 미측정**${unstartedNote}`)
+        out.push('', `**디스패치** 모듈 ${modulesText} · 시도 ${spans.length}개(완료 ${spans.length - unfinished} · 미완료 ${unfinished}) · 벽시계 ${seconds(wall)}s · 최대 동시 ${peak} · **모듈별 소요 미측정**${unstartedNote}`)
         out.push('', `> **끝이 묶음마다 한꺼번에 기록됐다** — ${BATCH_MIN}개 이상을 띄운 묶음 ${multi.length}개 모두 \`module.done\`이 ${BATCH_SPREAD_MS / 1000}초 안에 몰렸다. 오케스트레이터가 묶음의 리뷰어가 모두 돌아온 뒤에 적었다는 뜻이고, 이 기록의 끝 시각은 각 리뷰어가 끝난 시각이 아니라 수집한 시각이다. 그래서 모듈별 소요, 그 합, 실효 동시, 슬롯 유휴는 이 기록으로 셀 수 없다. 먼저 끝난 리뷰어가 같은 묶음의 마지막 리뷰어를 기다린 시간도 여기 보이지 않는다.`)
       } else {
-        out.push('', `**디스패치** 모듈 ${modules}개 · 시도 ${spans.length}개(완료 ${spans.length - unfinished} · 미완료 ${unfinished}) · 합 ${
+        out.push('', `**디스패치** 모듈 ${modulesText} · 시도 ${spans.length}개(완료 ${spans.length - unfinished} · 미완료 ${unfinished}) · 합 ${
           seconds(attemptMs)}s · 벽시계 ${seconds(wall)}s · 실효 동시 ${wall > 0 ? (attemptMs / wall).toFixed(2) : '—'} · 최대 동시 ${peak} · 슬롯 유휴 ${seconds(idle)}s${unstartedNote}`)
         if (batched.length) {
           out.push('', `> **묶음 ${multi.length}개 중 ${batched.length}개는 끝이 한꺼번에 기록됐다**(\`module.done\`이 ${BATCH_SPREAD_MS / 1000}초 안에 몰림). 그 묶음의 끝 시각은 수집 시각이므로, 합과 실효 동시는 실제보다 크고 슬롯 유휴는 실제보다 작다.`)

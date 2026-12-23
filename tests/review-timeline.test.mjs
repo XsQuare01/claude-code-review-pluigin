@@ -2885,3 +2885,31 @@ test('모듈 리뷰 · 검증 · 종합의 끝은 그때의 대상(head · workt
   const check = spawnSync(process.execPath, [SCRIPT, '--dir', reports, '--run', RUN, '--check'], { cwd: repo, encoding: 'utf8' })
   assert.doesNotMatch(check.stdout + check.stderr, /target는 C-9의 닫힌 목록에 없다/)
 })
+
+// 2026-12-22 storage-mesh-sort 실행: 디스패치 줄은 「모듈 19개 · 시도 19개(완료 19)」인데 같은 표의 `dispatch.end`는 terminalOk 18이었다.
+// `dispatch.end`는 번호 모듈만 센다(`props` 패스 제외) — 두 수가 왜 다른지를 디스패치 줄에 적는다.
+test('--summary의 디스패치 줄은 번호 모듈과 그 밖의 패스를 갈라 적는다 — dispatch.end는 번호 모듈만 센다', t => {
+  const dir = freshDir(t)
+  const at = second => new Date(Date.UTC(2026, 11, 22, 0, 0, second)).toISOString()
+  plant(dir, [
+    { at: at(0), seq: 1, phase: 'run.start', host: 'opencode', rules: 'r', version: '2.31.9', branch: 'b', changedFiles: 3 },
+    ...['01-fsd', '02-type', 'props'].flatMap((module, index) => [
+      { at: at(1), seq: 2 + index * 2, phase: 'module.start', module, attempt: 1 },
+      { at: at(10 + index * 7), seq: 3 + index * 2, phase: 'module.done', module, attempt: 1, status: 'ok', failureClass: 'none' },
+    ]),
+    { at: at(40), seq: 8, phase: 'dispatch.end', terminalOk: 2, terminalFailed: 0, attemptsTotal: 2, attemptsFailed: 0 },
+    { at: at(41), seq: 9, phase: 'run.end', verdict: 'WARN' },
+  ])
+  const out = summary(dir)
+  assert.equal(out.status, 0, out.stderr)
+  assert.match(out.stdout, /\*\*디스패치\*\* 모듈 3개\(번호 모듈 2 · `props` — `dispatch\.end`는 번호 모듈만 센다\) · 시도 3개\(완료 3 · 미완료 0\)/)
+  // 번호 모듈만 돈 실행은 그대로 적는다
+  const plain = freshDir(t)
+  plant(plain, [
+    { at: at(0), seq: 1, phase: 'run.start', host: 'opencode', rules: 'r', version: '2.31.9', branch: 'b', changedFiles: 3 },
+    { at: at(1), seq: 2, phase: 'module.start', module: '01-fsd', attempt: 1 },
+    { at: at(9), seq: 3, phase: 'module.done', module: '01-fsd', attempt: 1, status: 'ok', failureClass: 'none' },
+    { at: at(10), seq: 4, phase: 'run.end', verdict: 'WARN' },
+  ])
+  assert.match(summary(plain).stdout, /\*\*디스패치\*\* 모듈 1개 · 시도 1개/)
+})
