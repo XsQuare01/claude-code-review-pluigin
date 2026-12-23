@@ -33,7 +33,9 @@ const thousands = value => value.toLocaleString('en-US')
 const isCount = value => Number.isInteger(value) && value >= 0
 const REUSE_LIMIT_VALUE = {
   time: limits => (isCount(limits.timeLimitSec) ? `${thousands(limits.timeLimitSec)}초` : null),
-  hits: limits => (isCount(limits.hitsPerQuery) ? `검색어마다 ${thousands(limits.hitsPerQuery)}개` : null),
+  // 이름은 `hitsPerQuery`지만 상한은 검색어 하나의 git grep 한 번(검색 범위 하나 · commit 하나)마다 걸린다 — 가까운 폴더와
+  // 저장소 전체를 함께 찾은 검색어는 두 배까지 받는다. 「검색어마다」라고 적던 때가 있었다(PR #127 리뷰)
+  hits: limits => (isCount(limits.hitsPerQuery) ? `git grep 한 번마다 ${thousands(limits.hitsPerQuery)}개 — 검색 범위 · commit마다 따로 센다` : null),
   candidates: limits => (isCount(limits.candidatesPerTarget) ? `대상마다 ${thousands(limits.candidatesPerTarget)}개` : null),
   'candidates-total': limits => (isCount(limits.candidatesTotal) ? `모두 합쳐 ${thousands(limits.candidatesTotal)}개` : null),
   quote: limits => (isCount(limits.quoteLines) && isCount(limits.quoteBytes) ? `원문마다 ${thousands(limits.quoteLines)}줄 · ${thousands(limits.quoteBytes)}바이트` : null),

@@ -23,6 +23,8 @@ export const REUSE_SCHEMA_VERSION = 1
 export const REUSE_LIMITS = Object.freeze({
   candidatesPerTarget: 5,
   candidatesTotal: 40,
+  // git grep 한 번(검색어 하나 · 검색 범위 하나 · commit 하나)에서 받는 hit 수. 이름과 달리 검색어 전체의 합이 아니다 —
+  // 결과 파일의 키라 이름은 그대로 둔다
   hitsPerQuery: 200,
   linesBefore: 3,
   linesAfter: 20,
