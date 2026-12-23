@@ -568,15 +568,19 @@ const exit = !timedOut && typeof result.code === 'number' ? result.code : null
 const { stdout, stderr } = result
 // 끝날 때 대상을 다시 잰다. 도는 동안 커밋이나 파일이 바뀌었으면 이 결과는 어느 코드의 것인지 정할 수 없다 — 2026-12-22
 // storage-mesh-sort 실행은 test가 도는 동안 같은 worktree에 커밋이 들어갔는데, 시작할 때의 커밋만 남아 리포트가 그 결과를
-// 「리뷰 대상」의 것으로 적었다. 다시 재지 못해도 결과는 남긴다 — 도구는 이미 돌았다.
+// 「리뷰 대상」의 것으로 적었다. 다시 재지 못해도 결과는 남긴다 — 도구는 이미 돌았다. 다만 재지 못했다는 것도 남긴다
+// (`remeasureFailed`): 경고만 내던 때에는 결과에 표시가 없어 리포트가 「리뷰 대상 | 통과」로 적었다(PR #127 리뷰 — 도구가
+// 작업 트리 안에 따로 git 저장소를 만들면 그 폴더의 내용 id를 매기지 못해 재지 못한다).
 let changedDuringRun
+let remeasureFailed = false
 try {
   const after = measureTarget()
   if (after.head !== target.head || after.worktree !== target.worktree) changedDuringRun = after
 } catch (error) {
+  remeasureFailed = true
   process.stderr.write(`경고: 도구가 끝난 뒤 대상을 다시 재지 못했다(--repo ${repo}) — 도는 동안 바뀌었는지 모른다: ${String(error.stderr || error.message).trim()}\n`)
 }
-const targetFields = { worktree: target.worktree, ...(changedDuringRun ? { changedDuringRun } : {}) }
+const targetFields = { worktree: target.worktree, ...(changedDuringRun ? { changedDuringRun } : {}), ...(remeasureFailed ? { remeasureFailed } : {}) }
 
 // 실패한 자리를 가른다(C-6). 변경 목록은 preflight가 남긴 `scope.json`(리뷰 대상, 테스트·mock으로 뺀 파일, 검토 안 함)이다.
 let failures = null

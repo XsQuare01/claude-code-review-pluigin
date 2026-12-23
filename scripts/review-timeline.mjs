@@ -211,8 +211,9 @@ const PHASES = new Map([
   ['tool.uncompared', { required: ['name', 'callId', 'reasonCode', 'reason'], structured: [], allowed: ['source'] }],
   // `worktree`: 도구가 시작할 때 작업 트리(preflight의 `worktree`와 같은 값). `treeSha`와 함께 그 도구가 잰 대상이다.
   // `changedDuringRun`: 끝날 때 다시 잰 `head` · `worktree` — 도는 동안 대상이 바뀐 호출에만 있다(2026-12-22 실행: test가
-  // 도는 동안 커밋이 들어갔는데 리포트가 그 결과를 「리뷰 대상」의 것으로 적었다).
-  ['tool.done', { required: ['name', 'exit', 'treeSha'], structured: ['failing', 'failureFiles', 'changedDuringRun'], allowed: ['failedNow', 'failedBaseline', 'attempt', 'callId', 'candidateId', 'evidenceId', 'compares', 'tree', 'launched', 'packageRoot', 'folderReason', 'worktree'] }],
+  // 도는 동안 커밋이 들어갔는데 리포트가 그 결과를 「리뷰 대상」의 것으로 적었다). `remeasureFailed`: 끝난 뒤 대상을 다시 재지
+  // 못했다 — 도는 동안 바뀌었는지 모르는 결과다(PR #127 리뷰).
+  ['tool.done', { required: ['name', 'exit', 'treeSha'], structured: ['failing', 'failureFiles', 'changedDuringRun'], allowed: ['failedNow', 'failedBaseline', 'attempt', 'callId', 'candidateId', 'evidenceId', 'compares', 'tree', 'launched', 'packageRoot', 'folderReason', 'worktree', 'remeasureFailed'] }],
   ['crossverify.start', { required: ['targets'], structured: [], allowed: ['round'] }],
   ['crossverify.end', { required: ['upheld', 'rejected'], structured: ['target'], allowed: ['needsContext', 'noVerdict', 'malformedTasksCorrected', 'countsFrom'] }],
   ['synthesis.start', { required: [], structured: [], allowed: ['findings'] }],

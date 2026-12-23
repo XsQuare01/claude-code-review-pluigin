@@ -551,6 +551,23 @@ test('도구가 도는 동안 커밋하지 않은 파일이 바뀌어도 changed
   assert.equal(unchanged.worktree, result.changedDuringRun.worktree)
 })
 
+// PR #127 리뷰 4: 도구가 끝난 뒤 대상을 다시 재지 못하면 경고만 내고, 결과에는 아무 표시가 없어 리포트가 「리뷰 대상 | 통과」로
+// 적었다. 도는 동안 바뀌었는지 모르는 결과다 — 결과 파일과 tool.done에 remeasureFailed로 남긴다.
+test('도구가 끝난 뒤 대상을 다시 재지 못하면 remeasureFailed를 결과와 tool.done에 남긴다', t => {
+  const ctx = setup(t)
+  // 도구가 작업 트리 안에 따로 git 저장소를 만들었다 — 추적하지 않는 그 폴더는 내용 id를 매길 수 없어 대상을 재지 못한다
+  const nested = "require('node:child_process').execFileSync('git', ['init', '-q', 'nested']); require('node:fs').writeFileSync('nested/x.txt', 'x\\n')"
+  const out = tool(ctx, '--name', 'test', '--', process.execPath, '-e', nested)
+  assert.equal(out.status, 0, out.stderr)
+  assert.match(out.stderr, /도구가 끝난 뒤 대상을 다시 재지 못했다/)
+  const result = JSON.parse(out.stdout)
+  assert.deepEqual([result.treeSha, result.remeasureFailed, result.changedDuringRun], [ctx.head, true, undefined])
+  const done = linesOf(ctx).find(line => line.phase === 'tool.done')
+  assert.equal(done.remeasureFailed, true)
+  const check = spawnSync(process.execPath, [join(ROOT, 'scripts', 'review-timeline.mjs'), '--dir', ctx.dir, '--run', RUN, '--check'], { encoding: 'utf8' })
+  assert.doesNotMatch(check.stdout + check.stderr, /remeasureFailed/)
+})
+
 // PR #119 리뷰 4: tool.queued를 쓰지 못했는데 호출이 성공으로 돌아가면, 띄워진 프로세스는 돌지 않고 --wait는 빈 결과로 성공했다.
 test('--detach: 띄웠다는 줄을 남기지 못하면 띄우지 않고 실패로 돌아간다', t => {
   const ctx = setup(t)
