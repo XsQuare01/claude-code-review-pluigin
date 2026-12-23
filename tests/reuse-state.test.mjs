@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { DEFAULT_REUSE_WAIT_SEC, REUSE_MODULE, reuseLaunched, reuseState, reuseStateBefore } from '../scripts/lib/reuse-state.mjs'
+import { DEFAULT_REUSE_WAIT_SEC, REUSE_MODULE, reuseLaunched, reuseLimitLabel, reuseState, reuseStateBefore } from '../scripts/lib/reuse-state.mjs'
 
 // 기존 구현 검색의 상태를 기록에서 읽는다. 작업 대장은 이 값으로 05를 붙잡거나 풀고, 기록 검사는 이 값으로 05가
 // 너무 일찍 시작했는지 본다 — 두 곳이 같은 기록을 다르게 읽지 않도록 정의는 하나다.
@@ -100,4 +100,11 @@ test('검색을 띄웠는지는 한 함수가 판단한다 — 띄우지 못한 
   // 띄우지 못한 호출의 끝은 검색이 사라진 것(lost)이 아니다 — 05는 다시 띄운 검색을 기다린다
   const state = reuseState(retried, { now: Date.parse(at(20)) })
   assert.deepEqual([state.state, state.released], ['planned', false])
+})
+
+// PR #127 리뷰 7: hit 상한을 「검색어마다 200개」라고 적었는데, 상한은 검색어 하나의 git grep 한 번(검색 범위 하나 · commit
+// 하나)마다 걸린다 — 가까운 폴더와 저장소 전체를 함께 찾은 검색어는 400개까지 받았다. 실제로 거는 단위로 적는다.
+test('hit 상한의 값은 git grep 한 번(검색 범위 · commit마다)에 거는 수로 적는다', () => {
+  assert.equal(reuseLimitLabel('hits', { hitsPerQuery: 200 }), 'hit 상한(git grep 한 번마다 200개 — 검색 범위 · commit마다 따로 센다)')
+  assert.equal(reuseLimitLabel('hits', {}), 'hit 상한')
 })

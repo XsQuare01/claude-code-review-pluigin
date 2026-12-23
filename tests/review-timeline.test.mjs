@@ -2851,3 +2851,78 @@ test('run.end의 verdict는 render.wrote에 남은 조립의 판정과 같아야
   out = log(dir, 'run.end', { verdict: 'blocking' })
   assert.equal(out.status, 0, out.stderr)
 })
+
+// 2026-12-22 storage-mesh-sort 실행: 스냅숏은 「검토 도중 대상이 바뀌었다」만 알았다. 언제 바뀌었는지 — 지적이 시작 때 코드에서
+// 나왔는지 — 를 말하려면 단계가 끝날 때의 대상이 기록에 있어야 한다. 모듈 리뷰 · 검증 · 종합의 끝에서 스크립트가 잰다.
+// PR #127 리뷰 3 · 5: 같은 저장소의 다른 worktree(비교할 트리)는 root commit이 같아, 거기서 부른 단계 끝이 그쪽 HEAD를 남겼다.
+// 리뷰를 시작한 저장소 폴더(`run.start`의 `repoPath`)를 잰다. 시작 때와 다르면 그때 바뀐 파일도 남긴다 — 끝에 되돌아와도
+// 스냅숏이 그 파일을 알게 한다.
+test('모듈 리뷰 · 검증 · 종합의 끝은 리뷰를 시작한 저장소 폴더의 대상(head · worktree · 바뀐 파일)을 스크립트가 재서 남기고, 넘긴 값은 버린다', t => {
+  const dir = freshDir(t)
+  const repo = join(dir, 'repo')
+  mkdirSync(repo)
+  const git = (...args) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8' })
+  git('init', '-q')
+  writeFileSync(join(repo, 'a.txt'), 'a\n')
+  git('add', 'a.txt')
+  git('commit', '-q', '-m', 'init')
+  const head = git('rev-parse', 'HEAD').stdout.trim()
+  const reports = join(repo, 'review-reports')
+  const at = (phase, data, cwd = repo) => spawnSync(process.execPath, [SCRIPT, '--dir', reports, '--run', RUN, '--phase', phase, ...(data ? ['--data', JSON.stringify(data)] : [])], { cwd, encoding: 'utf8' })
+  assert.equal(at('run.start', { runId: 'r1', head, worktree: 'clean', repoRoot: head, repoPath: repo }).status, 0)
+  // 이 실행의 기록 폴더(review-reports/.timing)는 대상이 아니다 — clean으로 잰다
+  assert.equal(at('synthesis.end', { clusters: 1, target: { head: 'x', worktree: 'clean' } }).status, 0)
+  git('commit', '-q', '--allow-empty', '-m', 'during')
+  const after = git('rev-parse', 'HEAD').stdout.trim()
+  writeFileSync(join(repo, 'a.txt'), 'changed\n')
+  assert.equal(at('crossverify.end', { upheld: 1, rejected: 0 }).status, 0)
+  // 같은 저장소의 다른 worktree(시작한 커밋을 꺼낸 비교할 트리)에서 불러도 리뷰를 시작한 폴더를 잰다
+  const compare = join(dir, 'compare')
+  git('worktree', 'add', '-q', '--detach', compare, head)
+  const elsewhere = at('dispatch.end', { terminalOk: 0, terminalFailed: 0, attemptsTotal: 0, attemptsFailed: 0 }, compare)
+  assert.equal(elsewhere.status, 0, elsewhere.stderr)
+  const lines = readFileSync(join(reports, '.timing', `${RUN}.jsonl`), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line))
+  const byPhase = phase => lines.find(line => line.phase === phase)
+  assert.deepEqual(byPhase('synthesis.end').target, { head, worktree: 'clean' })
+  assert.equal(byPhase('crossverify.end').target.head, after)
+  assert.match(byPhase('crossverify.end').target.worktree, /^sha256:[0-9a-f]{64}$/)
+  assert.deepEqual([byPhase('crossverify.end').target.files, byPhase('crossverify.end').target.fileCount], [['a.txt'], 1])
+  assert.equal(byPhase('dispatch.end').target.head, after, '비교할 트리의 HEAD가 아니라 리뷰를 시작한 폴더의 HEAD다')
+  // 저장소 폴더를 남기지 않은 예전 기록은 재지 않는다 — 부른 폴더가 리뷰 대상인지 가를 수 없다
+  const old = join(repo, 'old-reports')
+  const atOld = (phase, data) => spawnSync(process.execPath, [SCRIPT, '--dir', old, '--run', RUN, '--phase', phase, '--data', JSON.stringify(data)], { cwd: repo, encoding: 'utf8' })
+  assert.equal(atOld('run.start', { runId: 'r2', head, worktree: 'clean', repoRoot: head }).status, 0)
+  assert.equal(atOld('synthesis.end', { clusters: 0 }).status, 0)
+  const oldLines = readFileSync(join(old, '.timing', `${RUN}.jsonl`), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line))
+  assert.equal(oldLines.find(line => line.phase === 'synthesis.end').target, undefined)
+  const check = spawnSync(process.execPath, [SCRIPT, '--dir', reports, '--run', RUN, '--check'], { cwd: repo, encoding: 'utf8' })
+  assert.doesNotMatch(check.stdout + check.stderr, /target는 C-9의 닫힌 목록에 없다/)
+})
+
+// 2026-12-22 storage-mesh-sort 실행: 디스패치 줄은 「모듈 19개 · 시도 19개(완료 19)」인데 같은 표의 `dispatch.end`는 terminalOk 18이었다.
+// `dispatch.end`는 번호 모듈만 센다(`props` 패스 제외) — 두 수가 왜 다른지를 디스패치 줄에 적는다.
+test('--summary의 디스패치 줄은 번호 모듈과 그 밖의 패스를 갈라 적는다 — dispatch.end는 번호 모듈만 센다', t => {
+  const dir = freshDir(t)
+  const at = second => new Date(Date.UTC(2026, 11, 22, 0, 0, second)).toISOString()
+  plant(dir, [
+    { at: at(0), seq: 1, phase: 'run.start', host: 'opencode', rules: 'r', version: '2.31.9', branch: 'b', changedFiles: 3 },
+    ...['01-fsd', '02-type', 'props'].flatMap((module, index) => [
+      { at: at(1), seq: 2 + index * 2, phase: 'module.start', module, attempt: 1 },
+      { at: at(10 + index * 7), seq: 3 + index * 2, phase: 'module.done', module, attempt: 1, status: 'ok', failureClass: 'none' },
+    ]),
+    { at: at(40), seq: 8, phase: 'dispatch.end', terminalOk: 2, terminalFailed: 0, attemptsTotal: 2, attemptsFailed: 0 },
+    { at: at(41), seq: 9, phase: 'run.end', verdict: 'WARN' },
+  ])
+  const out = summary(dir)
+  assert.equal(out.status, 0, out.stderr)
+  assert.match(out.stdout, /\*\*디스패치\*\* 모듈 3개\(번호 모듈 2 · `props` — `dispatch\.end`는 번호 모듈만 센다\) · 시도 3개\(완료 3 · 미완료 0\)/)
+  // 번호 모듈만 돈 실행은 그대로 적는다
+  const plain = freshDir(t)
+  plant(plain, [
+    { at: at(0), seq: 1, phase: 'run.start', host: 'opencode', rules: 'r', version: '2.31.9', branch: 'b', changedFiles: 3 },
+    { at: at(1), seq: 2, phase: 'module.start', module: '01-fsd', attempt: 1 },
+    { at: at(9), seq: 3, phase: 'module.done', module: '01-fsd', attempt: 1, status: 'ok', failureClass: 'none' },
+    { at: at(10), seq: 4, phase: 'run.end', verdict: 'WARN' },
+  ])
+  assert.match(summary(plain).stdout, /\*\*디스패치\*\* 모듈 1개 · 시도 1개/)
+})

@@ -64,7 +64,7 @@ test('sidiz 실행의 기록 — 높은 영향 3건, 그중 둘을 담은 묶음
   assert.match(out.tools, /baseline 미측정 — 지침 파일이 비교할 트리를 만드는 일을 막았다 \(지침 파일 `C:\/Users\/u\/\.claude\/CLAUDE\.md`\)/)
   assert.doesNotMatch(out.tools, /저장소 지침/)
   // 미해결: 검색의 영향은 05의 중복 구현 판단, 다시 잴 트리 · 폴더 · 명령
-  assert.match(out.followups, /기존 구현 검색이 부분 완료다 — 대상 12개 중 7개가 상한에 닿았다\(대상별 후보 상한 4개 · 원문 길이 상한 3개 — 한 대상이 여러 상한에 닿을 수 있다\)\. 검색 결과는 `05` 리뷰어만 받는다 — `05`의 중복 구현 판단이 영향을 받는다/)
+  assert.match(out.followups, /기존 구현 검색이 부분 완료다 — 대상 12개 중 7개가 상한에 닿았다\. 상한마다 닿은 대상: 대상별 후보 상한에 4개 · 원문 길이 상한에 3개 — 한 대상이 여러 상한에 닿을 수 있다\. 검색 결과는 `05` 리뷰어만 받는다 — `05`의 중복 구현 판단이 영향을 받는다/)
   assert.match(out.followups, /`test` 실패를 baseline과 비교하지 않았다 — merge-base `1d8fdff5c465`를 꺼낸 트리의 같은 폴더\(`apps\/frontend`\)에서 같은 명령\(`npm run test`\)을 돌려/)
   assert.match(out.followups, /검토 도중 대상이 바뀌었다 — 바뀐 뒤의 코드로 다시 리뷰한다/)
   assert.deepEqual(lintOrchestratorText(allLines(out)), [])
@@ -191,7 +191,8 @@ test('범위 미확정으로 옮긴 지적의 본문 · 근거 · 출처 패스�
 // 않는다)와 합친 트리에서도 남은 실패(baseline은 base 끝)에서 계약과 다른 일을 시켰다(PR #126 리뷰).
 test('도구 실패의 후속 확인은 비교 트리와 비교하지 않은 이유대로 고른다', () => {
   const failed = (callId, extra = {}) => ({ name: 'test', callId, command: `npm run test -- ${callId}`, packageRoot: 'apps/frontend', exit: 1, durationSec: 10, summary: null, ...extra })
-  const compare = (callId, compares, tree, exit) => ({ name: 'test', callId, command: 'npm run test', packageRoot: 'apps/frontend', exit, durationSec: 5, summary: null, compares, tree })
+  // 비교 호출은 돈 트리의 커밋(`treeSha`)을 남긴다 — 없으면 결과를 읽지 못한 비교다(흐름과 같은 규칙)
+  const compare = (callId, compares, tree, exit) => ({ name: 'test', callId, command: 'npm run test', packageRoot: 'apps/frontend', exit, durationSec: 5, summary: null, compares, tree, treeSha: 'c'.repeat(40) })
   const tools = { done: [
     failed('u1'), failed('r1'), failed('p1'), failed('n1'), failed('q1'),
     failed('m1'), compare('m1c', 'm1', 'merged', 1),
@@ -221,6 +222,9 @@ test('도구 실패의 후속 확인은 비교 트리와 비교하지 않은 이
   // base 끝이나 merge-base에서 쟀으면 답이 나왔다 — 후속 확인이 없다
   assert.deepEqual(about('m3'), [])
   assert.deepEqual(about('b1'), [])
+  // 결과(트리 · 코드)를 읽지 못한 비교는 답이 아니다 — 비교하지 않았다고도 적지 않는다
+  const lostResult = sections({ s, tools: { done: [failed('x1'), { ...compare('x1c', 'x1', 'merge-base', 0), treeSha: undefined }] } })
+  assert.match(lostResult.followups, /`test` 실패의 비교\(호출 `x1c`\)는 어느 트리에서 어떤 코드로 끝났는지 결과에 없어 비교로 세지 않았다 — merge-base `1d8fdff5c465`를 꺼낸 트리/)
 })
 
 // 실패 대상만 있는 부분 완료 검색을 "0개가 상한에 닿았다"로 적던 때가 있었다 — 실패 · 오류 · 상한을 따로 적는다(PR #126 리뷰)
@@ -230,8 +234,139 @@ test('기존 구현 검색의 후속 확인은 실패한 대상 · 오류로 끝
   assert.match(onlyFailed, /기존 구현 검색이 부분 완료다 — 대상 5개 중 2개는 검색하지 못했다\(git 검색이 한 번도 끝나지 않았다 — 상한이 아니다\)\. 검색 결과는 `05` 리뷰어만 받는다 — `05`의 중복 구현 판단이 영향을 받는다: 검색하지 못한 대상은 후보 없이 리뷰했다\./)
   assert.doesNotMatch(onlyFailed, /상한에 닿았다/)
   const mixed = followups({ targets: { partial: 3, failed: 1 }, partialBy: { time: 0, hits: 0, candidates: 0, 'candidates-total': 2, quote: 0, limited: 2, errorsOnly: 1, quoteOnly: 0 } })
-  assert.match(mixed, /대상 4개 중 2개가 상한에 닿았다\(전체 후보 상한 2개 — 한 대상이 여러 상한에 닿을 수 있다\), 1개는 상한이 아니라 검색 일부가 오류로 끝났다, 1개는 검색하지 못했다/)
+  assert.match(mixed, /대상 4개 중 2개가 상한에 닿았다, 1개는 상한이 아니라 검색 일부가 오류로 끝났다, 1개는 검색하지 못했다\(git 검색이 한 번도 끝나지 않았다 — 상한이 아니다\)\. 상한마다 닿은 대상: 전체 후보 상한에 2개\. /)
   assert.match(mixed, /상한으로 생략된 후보는 보지 못했다 · 오류로 끝난 검색이 찾았을 후보는 보지 못했다 · 검색하지 못한 대상은 후보 없이 리뷰했다/)
+  // PR #127 리뷰 6: 원문 길이 상한에만 닿고 검색 일부가 오류로 끝난 대상 — 상한으로 생략한 후보는 없고, 오류로 놓친 후보가 있다
+  const quoteErrors = followups({ targets: { partial: 1 }, partialBy: { time: 0, hits: 0, candidates: 0, 'candidates-total': 0, quote: 1, limited: 1, errorsOnly: 0, quoteOnly: 0, limitedWithErrors: 1 } })
+  assert.match(quoteErrors, /대상 1개 중 1개가 상한에 닿았다\(그중 1개는 검색 일부도 오류로 끝났다\)\./)
+  assert.match(quoteErrors, /상한으로 생략한 후보는 없고 일부 원문만 잘렸다 · 오류로 끝난 검색이 찾았을 후보는 보지 못했다/)
+  assert.doesNotMatch(quoteErrors, /상한으로 생략된 후보/)
   // 2.31.9 이전 스냅숏은 상한과 오류를 가른 내역이 없다 — 상한에 닿았다고 단정하지 않는다
-  assert.match(followups({ targets: { partial: 2 }, partialBy: { candidates: 1, hits: 0, quote: 0, quoteOnly: 0 } }), /대상 2개 중 2개는 일부만 검색했다\(대상별 후보 상한 1개에 닿은 대상이 있다 — 상한과 오류를 가른 내역이 없는 예전 기록이다\)/)
+  assert.match(followups({ targets: { partial: 2 }, partialBy: { candidates: 1, hits: 0, quote: 0, quoteOnly: 0 } }), /대상 2개 중 2개는 일부만 검색했다\(대상별 후보 상한에 닿은 대상이 1개 있다 — 상한과 오류를 가른 내역이 없는 예전 기록이다\)/)
+})
+
+// 2026-12-22 storage-mesh-sort 실행: test가 도는 동안 같은 worktree에 커밋이 들어갔는데 도구 표가 「리뷰 대상」이라고 적었다.
+// 트리 칸은 도구가 잰 대상(시작 · 끝)을 리뷰 대상(`run.start`)과 견줘 적는다.
+test('도는 동안 대상이 바뀐 도구와 리뷰 대상과 다른 트리에서 돈 도구는 「리뷰 대상」으로 적지 않고, 미해결에 다시 돌리라고 옮긴다', () => {
+  const head = '8197d390571986f42b5cd856edf023cef183b1a5'
+  const after = 'c5fa54d485f55a5df5680fdc9de39402ca144061'
+  const events = [{ phase: 'run.start', head, worktree: 'clean' }]
+  const call = (name, callId, extra) => ({ name, callId, command: `npm run ${name}`, packageRoot: 'apps/frontend', exit: 0, durationSec: 10, treeSha: head, worktree: 'clean', ...extra })
+  const tools = { done: [
+    call('lint', 'l1'),
+    call('typecheck', 'y1', { treeSha: after }),
+    call('test', 'af09d210', { changedDuringRun: { head: after, worktree: 'clean' } }),
+    // 작업 트리를 남기지 않은 예전 호출은 커밋만 견준다
+    call('e2e', 'e1', { worktree: undefined }),
+  ] }
+  const out = sections({ tools, events })
+  assert.match(out.tools, /\| `lint` \| `npm run lint` \| `apps\/frontend` \| 리뷰 대상 \|/)
+  assert.match(out.tools, /\| `e2e` \| `npm run e2e` \| `apps\/frontend` \| 리뷰 대상 \|/)
+  assert.match(out.tools, /\| `typecheck` \| `npm run typecheck` \| `apps\/frontend` \| 리뷰 대상 아님 \|/)
+  assert.match(out.tools, /\| `test` \| `npm run test` \| `apps\/frontend` \| 도는 동안 바뀜 \|/)
+  assert.match(out.tools, /- `test`\(호출 `af09d210`\)가 도는 동안 대상이 바뀌었다\(시작 → 끝: HEAD `8197d3905719` → `c5fa54d485f5`\)\. 어느 코드에서 잰 결과인지 정할 수 없어 리뷰 대상의 결과로 세지 않는다\./)
+  assert.match(out.tools, /- `typecheck`\(호출 `y1`\)는 리뷰 대상과 다른 트리에서 돌았다\(리뷰 대상 → 이 도구: HEAD `8197d3905719` → `c5fa54d485f5`\)\. 리뷰 대상의 결과가 아니다\./)
+  assert.match(out.followups, /`test`\(호출 `af09d210`\)는 도는 동안 대상이 바뀌어 어느 코드의 결과인지 정할 수 없다 — 같은 명령\(`npm run test`\)을 지금 코드에서 다시 돌려 확인한다\./)
+  assert.match(out.followups, /`typecheck`\(호출 `y1`\)는 리뷰 대상과 다른 트리에서 돌았다 — 같은 명령\(`npm run typecheck`\)을 지금 코드에서 다시 돌려 확인한다\./)
+  assert.doesNotMatch(out.followups, /`lint`|`e2e`/)
+  // 작업 트리만 바뀌었으면 커밋하지 않은 변경으로 적는다
+  const dirty = sections({ tools: { done: [call('test', 't2', { changedDuringRun: { head, worktree: `sha256:${'a'.repeat(64)}` } })] }, events })
+  assert.match(dirty.tools, /도는 동안 대상이 바뀌었다\(시작 → 끝: 작업 트리 clean → 커밋하지 않은 변경 있음\)/)
+  assert.deepEqual(lintOrchestratorText(allLines(out)), [])
+})
+
+// PR #127 리뷰 1 · 4: 도구 표 · 후속 확인과 실패 비교 판정(`failedToolsNotCompared`)은 같은 기준으로 결과를 센다(`tool-target.mjs`).
+// 2.31.10은 비교 트리가 도는 동안 바뀐 비교를 baseline의 답으로 셌고, 끝난 뒤 대상을 재지 못한 호출을 「리뷰 대상 | 통과」로 적었다.
+test('끝난 뒤 대상을 재지 못한 호출과 비교 트리가 도는 동안 바뀐 비교는 리뷰 대상의 결과 · baseline의 답으로 세지 않는다', () => {
+  const head = '8197d390571986f42b5cd856edf023cef183b1a5'
+  const mb = 'c'.repeat(40)
+  const events = [{ phase: 'run.start', head, worktree: 'clean' }]
+  const call = (name, callId, extra) => ({ name, callId, command: `npm run ${name}`, packageRoot: 'apps/frontend', exit: 0, durationSec: 10, treeSha: head, worktree: 'clean', ...extra })
+  const lost = sections({ tools: { done: [call('lint', 'l1', { remeasureFailed: true })] }, events })
+  assert.match(lost.tools, /\| `lint` \| `npm run lint` \| `apps\/frontend` \| 끝난 뒤 재지 못함 \|/)
+  assert.match(lost.tools, /- `lint`\(호출 `l1`\)는 끝난 뒤 대상을 다시 재지 못했다 — 도는 동안 대상이 바뀌었는지 알 수 없어 리뷰 대상의 결과로 세지 않는다\./)
+  assert.match(lost.followups, /`lint`\(호출 `l1`\)는 끝난 뒤 대상을 다시 재지 못해 어느 코드의 결과인지 정할 수 없다 — 같은 명령\(`npm run lint`\)을 지금 코드에서 다시 돌려 확인한다\./)
+  // 비교 트리가 도는 동안 바뀐 비교 — 비교로 세지 않고 baseline을 다시 재게 한다
+  const moved = { head: mb, worktree: `sha256:${'b'.repeat(64)}` }
+  const shaky = sections({ tools: { done: [call('test', 't1', { exit: 1 }), call('test', 'c1', { treeSha: mb, compares: 't1', tree: 'merge-base', changedDuringRun: moved })] }, events })
+  assert.match(shaky.tools, /\| `test` \| `npm run test` \| `apps\/frontend` \| 비교 — `merge-base` · 도는 동안 바뀜 \|/)
+  assert.match(shaky.tools, / {2}- baseline 비교: `merge-base` 트리에서 종료 코드 0 — 도는 동안 비교 트리가 바뀌어 비교로 세지 않는다/)
+  assert.match(shaky.followups, /`test` 실패의 비교\(호출 `c1`\)는 도는 동안 비교 트리가 바뀌었거나 끝난 뒤 재지 못해 비교로 세지 않았다 — merge-base `[0-9a-f]{12}`를 꺼낸 트리의 같은 폴더\(`apps\/frontend`\)에서 같은 명령\(`npm run test`\)을 다시 돌려 이 변경이 만든 실패인지 가린다\./)
+  // 같은 명령을 리뷰 대상에서 다시 돌려 통과했으면 그 범위의 결과는 통과다 — 흐름처럼 비교를 요구하지 않는다
+  const passedAgain = sections({ tools: { done: [call('test', 't1', { exit: 1 }), call('test', 't2')] }, events })
+  assert.doesNotMatch(passedAgain.followups, /baseline과 비교하지 않았다/)
+  // 다시 돌린 호출이 도는 동안 바뀌었으면 앞선 실패가 그대로 남는다
+  const movedAgain = sections({ tools: { done: [call('test', 't1', { exit: 1 }), call('test', 't2', { changedDuringRun: { head, worktree: moved.worktree } })] }, events })
+  assert.match(movedAgain.followups, /`test` 실패를 baseline과 비교하지 않았다/)
+  assert.deepEqual(lintOrchestratorText(allLines(shaky)), [])
+})
+
+// 2026-12-22 storage-mesh-sort 실행: 판정은 「검토 도중 대상이 바뀌었다 — 이 판정은 한 시점의 코드에 대한 것이 아니다」, 미해결은
+// 「바뀐 뒤의 코드로 다시 리뷰한다」만 적었다. 실제로는 종합이 끝난 뒤 리뷰 범위 안 파일 2개를 바꾼 커밋 하나가 들어왔다.
+test('storage-mesh-sort 실행의 기록 — 판정에 언제 바뀌었는지와 바뀐 파일 수를, 미해결에 다시 리뷰할 파일을 적는다', () => {
+  const files = ['apps/frontend/src/shared/ui/sort-column-header.tsx', 'apps/frontend/src/widgets/mesh-picker/ui/MeshPickerDialog.tsx']
+  const point = (phase, sinceStartSec, same = true) => ({ phase, sinceStartSec, same })
+  const drifted = extra => snapshot({
+    drift: [{ field: 'head', recorded: '8197d390571986f42b5cd856edf023cef183b1a5', current: 'c5fa54d485f55a5df5680fdc9de39402ca144061' }],
+    driftDetail: { files, fileCount: 2, newCommits: 1, verified: true, inScope: files, findings: [], checkpoints: [point('dispatch.end', 833), point('crossverify.end', 967), point('synthesis.end', 1065)], ...extra },
+    findings: [{ candidateId: '05-7#1', ruleId: '05-7', location: { kind: 'verified', path: files[0], line: 12 } }],
+  })
+  const out = sections({ s: drifted() })
+  assert.match(out.verdict, /검토 도중 대상이 바뀌었다 — head `8197d3905719` → `c5fa54d485f5`\(커밋 1개\)\. 종합 끝\(1,065초\)까지 대상은 시작 때와 같았다 — 리뷰어와 검증자는 시작 때 코드를 읽었다\. 바뀐 것은 그 뒤다\. 바뀐 파일 2개는 모두 리뷰 범위 안이고, 그 파일에 있는 지적은 없다\. 바뀐 파일 목록은 `실행 계획`에 있다\./)
+  assert.doesNotMatch(out.verdict, /한 시점의 코드에 대한 것이 아니다/)
+  assert.match(out.followups, /검토 도중 바뀐 파일 2개는 바뀐 뒤의 코드를 리뷰하지 않았다 — 그 파일만 다시 리뷰한다: `apps\/frontend\/src\/shared\/ui\/sort-column-header\.tsx` · `apps\/frontend\/src\/widgets\/mesh-picker\/ui\/MeshPickerDialog\.tsx`\./)
+  assert.doesNotMatch(out.followups, /바뀐 뒤의 코드로 다시 리뷰한다/)
+  assert.deepEqual(lintOrchestratorText(allLines(out)), [])
+
+  // 모듈 리뷰가 끝날 때 이미 바뀌어 있었고 바뀐 파일에 지적이 있으면, 어느 코드를 읽었는지 모른다고 적고 그 지적을 다시 확인하게 한다
+  const early = sections({ s: drifted({ inScope: [files[0]], findings: ['05-7#1'], checkpoints: [point('dispatch.end', 833, false)] }) })
+  assert.match(early.verdict, /모듈 리뷰 끝\(833초\)에 이미 바뀌어 있었다 — 리뷰어와 검증자가 시작 때 코드와 바뀐 코드 중 어느 쪽을 읽었는지 기록으로 가를 수 없다\. 바뀐 파일 2개 중 1개가 리뷰 범위 안이고, 그 파일에 지적 1건이 있다\(`05-7` `apps\/frontend\/src\/shared\/ui\/sort-column-header\.tsx:12`\)\./)
+  assert.match(early.followups, /검토 도중 바뀐 파일 2개는 리뷰어와 검증자가 바뀌기 전과 뒤 중 어느 코드를 읽었는지 가를 수 없다 — 그 파일만 다시 리뷰한다/)
+  assert.match(early.followups, /바뀐 파일에 있는 지적 1건\(`05-7` `[^`]+:12`\)은 바뀐 코드에도 남아 있는지 확인한다\./)
+  assert.deepEqual(lintOrchestratorText(allLines(early)), [])
+
+  // 바뀐 파일을 재지 못했으면 예전처럼 다시 리뷰하라고만 적는다
+  const unmeasured = sections({ s: drifted({ files: null, fileCount: null, inScope: null, checkpoints: [] }) })
+  assert.match(unmeasured.verdict, /언제 바뀌었는지는 기록에 없다 — 단계가 끝날 때 잰 대상이 없다\. 바뀐 파일은 재지 못했다\./)
+  assert.doesNotMatch(unmeasured.verdict, /목록은 `실행 계획`에 있다/)
+  assert.match(unmeasured.followups, /검토 도중 대상이 바뀌었는데 바뀐 파일을 재지 못했다 — 바뀐 뒤의 코드로 다시 리뷰한다\./)
+
+  // PR #127 리뷰 3: 단계 끝에 바뀌어 있다가 끝에 되돌아왔어도 판정과 후속 확인에 싣는다
+  const restored = sections({ s: { ...drifted({ newCommits: null, checkpoints: [point('dispatch.end', 833, false), point('synthesis.end', 1065)] }), drift: [] } })
+  assert.match(restored.verdict, /검토 도중 대상이 바뀌었다 — 도중에 바뀌었다가 지금은 시작 때와 같다\(HEAD · 작업 트리\)\. 모듈 리뷰 끝\(833초\)에 이미 바뀌어 있었다/)
+  assert.match(restored.followups, /검토 도중 바뀐 파일 2개는 리뷰어와 검증자가 바뀌기 전과 뒤 중 어느 코드를 읽었는지 가를 수 없다/)
+  assert.deepEqual(lintOrchestratorText(allLines(restored)), [])
+
+  // PR #127 리뷰 8: 검증을 돌리지 않았으면 모듈 리뷰 끝 뒤에 코드를 읽은 단계가 없다 — 바뀐 코드를 리뷰하지 않았다
+  const unverified = sections({ s: drifted({ verified: false, checkpoints: [point('dispatch.end', 833), point('synthesis.end', 1065, false)] }) })
+  assert.match(unverified.verdict, /— 리뷰어는 시작 때 코드를 읽었다\. 그 뒤에 코드를 읽은 단계는 없다 — 종합은 코드를 다시 읽지 않는다\./)
+  assert.doesNotMatch(unverified.verdict, /검증자/)
+  assert.match(unverified.followups, /검토 도중 바뀐 파일 2개는 바뀐 뒤의 코드를 리뷰하지 않았다/)
+})
+
+// 2026-12-22 storage-mesh-sort 실행: 「8개가 상한에 닿았다(대상별 후보 상한 8개 · 원문 길이 상한 5개 …)」의 8과 5가 상한 값처럼
+// 읽혔고, 「그 대상들의 기존 구현은 따로 확인한다」는 어느 대상인지 말하지 않았다.
+test('기존 구현 검색의 후속 확인은 상한 값을 이름 옆에 적고, 후보를 다 받지 못한 대상의 위치를 적는다', () => {
+  const missed = [
+    { path: 'src/widgets/MeshFileList.tsx', startLine: 40, endLine: 80, cause: 'limit', omittedCandidates: 112 },
+    { path: 'src/widgets/MeshColumnHeaders.tsx', startLine: 10, endLine: 30, cause: 'limit', omittedCandidates: 54 },
+    { path: 'src/lib/mesh-list-sort.ts', startLine: 1, endLine: 20, cause: 'limit', omittedCandidates: 9 },
+    { path: 'src/lib/visible-mesh-rows.ts', startLine: 3, endLine: 15, cause: 'limit', omittedCandidates: 4 },
+    { path: 'src/lib/mesh-column-class.ts', startLine: 1, endLine: 12, cause: 'limit', omittedCandidates: 2 },
+    { path: 'src/pages/MeshLibraryLayout.tsx', startLine: 5, endLine: 9, cause: 'limit', omittedCandidates: 1 },
+  ]
+  const reuse = {
+    state: 'done', status: 'partial', givenTo05: true, targets: { complete: 1, partial: 8 },
+    limits: { candidatesPerTarget: 5, candidatesTotal: 40, hitsPerQuery: 200, quoteLines: 40, quoteBytes: 4096, timeLimitSec: 300 },
+    partialBy: { time: 0, hits: 0, candidates: 8, 'candidates-total': 0, quote: 5, limited: 8, errorsOnly: 0, quoteOnly: 0 },
+    missed: { count: 8, targets: missed },
+  }
+  const out = sections({ s: snapshot({ reuse }) })
+  assert.match(out.followups, /기존 구현 검색이 부분 완료다 — 대상 9개 중 8개가 상한에 닿았다\. 상한마다 닿은 대상: 대상별 후보 상한\(대상마다 5개\)에 8개 · 원문 길이 상한\(원문마다 40줄 · 4,096바이트\)에 5개 — 한 대상이 여러 상한에 닿을 수 있다\. 검색 결과는 `05` 리뷰어만 받는다 — `05`의 중복 구현 판단이 영향을 받는다: 상한으로 생략된 후보는 보지 못했다\. 후보를 다 받지 못한 대상 8개: `src\/widgets\/MeshFileList\.tsx:40-80`\(생략한 후보 112개\) · `src\/widgets\/MeshColumnHeaders\.tsx:10-30`\(생략한 후보 54개\) · `src\/lib\/mesh-list-sort\.ts:1-20`\(생략한 후보 9개\) · `src\/lib\/visible-mesh-rows\.ts:3-15`\(생략한 후보 4개\) · `src\/lib\/mesh-column-class\.ts:1-12`\(생략한 후보 2개\) 외 3개 — 이 자리의 기존 구현은 따로 확인한다\./)
+  assert.doesNotMatch(out.followups, /그 대상들의 기존 구현은 따로 확인한다/)
+  // 검색하지 못한 대상 · 오류로 끝난 대상은 그 까닭을 적는다
+  const other = sections({ s: snapshot({ reuse: { ...reuse, targets: { complete: 1, partial: 1, failed: 1 }, partialBy: { time: 0, hits: 0, candidates: 0, 'candidates-total': 0, quote: 0, limited: 0, errorsOnly: 1, quoteOnly: 0 },
+    missed: { count: 2, targets: [{ path: 'src/e.ts', startLine: 7, endLine: 7, cause: 'failed' }, { path: 'src/f.ts', startLine: 3, endLine: 3, cause: 'error' }] } } }) })
+  assert.match(other.followups, /후보를 다 받지 못한 대상 2개: `src\/e\.ts:7`\(검색하지 못했다\) · `src\/f\.ts:3`\(검색 일부가 오류로 끝났다\) — 이 자리의 기존 구현은 따로 확인한다\./)
+  assert.deepEqual(lintOrchestratorText(allLines(out)), [])
 })

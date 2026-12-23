@@ -27,6 +27,29 @@ export const REUSE_LIMIT_TEXT = [
   ['quote', '원문 길이 상한'],
 ]
 
+// 상한 이름 옆에 붙이는 상한 값 — 검색 결과 파일의 `limits`에서 읽는다. 2026-12-22 실행의 리포트는 「대상별 후보 상한 8개」라고
+// 적어, 닿은 대상 수(8)가 상한 값(대상마다 5개)처럼 읽혔다.
+const thousands = value => value.toLocaleString('en-US')
+const isCount = value => Number.isInteger(value) && value >= 0
+const REUSE_LIMIT_VALUE = {
+  time: limits => (isCount(limits.timeLimitSec) ? `${thousands(limits.timeLimitSec)}초` : null),
+  // 이름은 `hitsPerQuery`지만 상한은 검색어 하나의 git grep 한 번(검색 범위 하나 · commit 하나)마다 걸린다 — 가까운 폴더와
+  // 저장소 전체를 함께 찾은 검색어는 두 배까지 받는다. 「검색어마다」라고 적던 때가 있었다(PR #127 리뷰)
+  hits: limits => (isCount(limits.hitsPerQuery) ? `git grep 한 번마다 ${thousands(limits.hitsPerQuery)}개 — 검색 범위 · commit마다 따로 센다` : null),
+  candidates: limits => (isCount(limits.candidatesPerTarget) ? `대상마다 ${thousands(limits.candidatesPerTarget)}개` : null),
+  'candidates-total': limits => (isCount(limits.candidatesTotal) ? `모두 합쳐 ${thousands(limits.candidatesTotal)}개` : null),
+  quote: limits => (isCount(limits.quoteLines) && isCount(limits.quoteBytes) ? `원문마다 ${thousands(limits.quoteLines)}줄 · ${thousands(limits.quoteBytes)}바이트` : null),
+}
+/** 스냅숏에 싣는 상한 값의 이름 — 검색 결과 파일의 `limits` 중 대상이 닿을 수 있는 것만. */
+export const REUSE_LIMIT_KEYS = ['candidatesPerTarget', 'candidatesTotal', 'hitsPerQuery', 'quoteLines', 'quoteBytes', 'timeLimitSec']
+
+/** `대상별 후보 상한(대상마다 5개)` — 값을 모르면 이름만. */
+export function reuseLimitLabel(key, limits) {
+  const name = REUSE_LIMIT_TEXT.find(([limit]) => limit === key)?.[1] ?? key
+  const value = limits && typeof limits === 'object' ? REUSE_LIMIT_VALUE[key]?.(limits) : null
+  return value ? `${name}(${value})` : name
+}
+
 /** 계획한 때부터 05가 검색을 기다리는 기본 상한(초). `reuse.planned`의 `waitSec`으로 바꾼다. */
 export const DEFAULT_REUSE_WAIT_SEC = 1800
 

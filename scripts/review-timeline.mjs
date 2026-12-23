@@ -39,6 +39,7 @@ import { moduleOutcomes } from './lib/run-record.mjs'
 import { recomputedVerdict } from './lib/report-parts.mjs'
 import { CANCEL_REASONS, HALT_REASONS, STAGES, endState, haltOf, resultBindingProblems } from './lib/task-ledger.mjs'
 import { runNameProblem } from './lib/run-name.mjs'
+import { changedSince, currentTarget, repoIdentity, runOutputs, startEntriesOf } from './lib/run-identity.mjs'
 
 const die = message => {
   process.stderr.write(`${message}\n`)
@@ -153,7 +154,7 @@ const PHASES = new Map([
   ['run.start', {
     required: ['host', 'rules', 'version', 'branch', 'changedFiles'],
     structured: ['baseOverlap', 'dependencyFiles'],
-    allowed: ['candidates', 'workflow', 'mergeBase', 'os', 'runId', 'base', 'baseSource', 'prNumber', 'prBase', 'head', 'worktree', 'dirtyFiles', 'repo', 'repoRoot', 'rulesDigest', 'correctness',
+    allowed: ['candidates', 'workflow', 'mergeBase', 'os', 'runId', 'base', 'baseSource', 'prNumber', 'prBase', 'head', 'worktree', 'dirtyFiles', 'repo', 'repoRoot', 'repoPath', 'rulesDigest', 'correctness',
       'maxTasks', 'maxDurationSec', 'staleAfterSec', 'continues', 'verify', 'previousSnapshot', 'previousRunId', 'previousSha256', 'baseAhead', 'baseOverlapCount',
       // `baseHead`: 기준 ref의 끝 commit(정한 순간). `reuseSearch`: full이 기존 구현 검색을 예정했는지(C-6C).
       // `language`: 사용자가 정한 리뷰 언어(정하지 않으면 없다 — 한국어)
@@ -189,7 +190,9 @@ const PHASES = new Map([
   ['task.bind', { required: ['stage', 'task', 'attempt', 'taskId'], structured: [], allowed: [] }],
   // 한도나 사용자가 디스패치를 멈췄다. 띄우지 못한 작업이 미검토 범위다.
   ['dispatch.halt', { required: ['reason'], structured: ['queuedTasks'], allowed: ['stage', 'running'] }],
-  ['dispatch.end', { required: ['terminalOk', 'terminalFailed', 'attemptsTotal', 'attemptsFailed'], structured: ['attemptFailureClasses'], allowed: [] }],
+  // `target`(`dispatch.end` · `crossverify.end` · `synthesis.end`): 그 단계가 끝날 때의 `head` · `worktree`. 이 스크립트가 잰다 —
+  // 넘긴 값은 버린다. 스냅숏이 검토 도중 대상이 언제 바뀌었는지 가르는 근거다(아래 TARGET_CHECKPOINTS).
+  ['dispatch.end', { required: ['terminalOk', 'terminalFailed', 'attemptsTotal', 'attemptsFailed'], structured: ['attemptFailureClasses', 'target'], allowed: [] }],
   ['script.start', { required: [], structured: [], allowed: ['script'] }],
   ['script.done', { required: ['ran'], structured: ['counts'], allowed: [] }],
   // `callId`는 `review-tool.mjs`가 호출마다 시작·끝 양쪽에 적는다 — 그 호출의 로그 이름이고, 짝을 맞추는 값이다.
@@ -206,11 +209,15 @@ const PHASES = new Map([
   // 실패한 도구를 다른 트리와 비교하지 않은 이유(C-6). `reasonCode`는 닫힌 목록(`TOOL_UNCOMPARED_REASONS`)이다.
   // 흐름(review-flow)은 실패한 도구마다 비교 실행이나 이 줄이 있어야 렌더로 간다.
   ['tool.uncompared', { required: ['name', 'callId', 'reasonCode', 'reason'], structured: [], allowed: ['source'] }],
-  ['tool.done', { required: ['name', 'exit', 'treeSha'], structured: ['failing', 'failureFiles'], allowed: ['failedNow', 'failedBaseline', 'attempt', 'callId', 'candidateId', 'evidenceId', 'compares', 'tree', 'launched', 'packageRoot', 'folderReason'] }],
+  // `worktree`: 도구가 시작할 때 작업 트리(preflight의 `worktree`와 같은 값). `treeSha`와 함께 그 도구가 잰 대상이다.
+  // `changedDuringRun`: 끝날 때 다시 잰 `head` · `worktree` — 도는 동안 대상이 바뀐 호출에만 있다(2026-12-22 실행: test가
+  // 도는 동안 커밋이 들어갔는데 리포트가 그 결과를 「리뷰 대상」의 것으로 적었다). `remeasureFailed`: 끝난 뒤 대상을 다시 재지
+  // 못했다 — 도는 동안 바뀌었는지 모르는 결과다(PR #127 리뷰).
+  ['tool.done', { required: ['name', 'exit', 'treeSha'], structured: ['failing', 'failureFiles', 'changedDuringRun'], allowed: ['failedNow', 'failedBaseline', 'attempt', 'callId', 'candidateId', 'evidenceId', 'compares', 'tree', 'launched', 'packageRoot', 'folderReason', 'worktree', 'remeasureFailed'] }],
   ['crossverify.start', { required: ['targets'], structured: [], allowed: ['round'] }],
-  ['crossverify.end', { required: ['upheld', 'rejected'], structured: [], allowed: ['needsContext', 'noVerdict', 'malformedTasksCorrected', 'countsFrom'] }],
+  ['crossverify.end', { required: ['upheld', 'rejected'], structured: ['target'], allowed: ['needsContext', 'noVerdict', 'malformedTasksCorrected', 'countsFrom'] }],
   ['synthesis.start', { required: [], structured: [], allowed: ['findings'] }],
-  ['synthesis.end', { required: [], structured: [], allowed: ['clusters'] }],
+  ['synthesis.end', { required: [], structured: ['target'], allowed: ['clusters'] }],
   ['render.start', { required: ['findings'], structured: [], allowed: [] }],
   ['render.wrote', { required: ['path', 'lines'], structured: [], allowed: ['verdict', 'sha256'] }],
   ['run.end', { required: ['verdict'], structured: [], allowed: ['usageSource', 'costUsd', 'tokensCacheRead'] }],
@@ -1270,7 +1277,14 @@ if (has('summary')) {
       const wall = lastDone - spans[0].from
       const attemptMs = spans.reduce((sum, span) => sum + (span.to - span.from), 0)
       const unfinished = spans.filter(span => span.open).length
-      const modules = new Set(spans.map(span => span.module)).size
+      const moduleNames = [...new Set(spans.map(span => span.module))]
+      // 번호 모듈과 그 밖의 패스(`props` 등)를 가른다 — `dispatch.end`의 수는 번호 모듈만 센다. 2026-12-22 실행은 이 줄이
+      // 「모듈 19개 · 시도 19개」, 같은 표의 `dispatch.end`가 terminalOk 18이라 두 수가 왜 다른지 기록에서 읽을 수 없었다.
+      const numberedCount = moduleNames.filter(name => /^\d\d-/.test(String(name))).length
+      const passNames = moduleNames.filter(name => !/^\d\d-/.test(String(name)))
+      const modulesText = numberedCount && passNames.length
+        ? `${moduleNames.length}개(번호 모듈 ${numberedCount} · ${passNames.map(name => `\`${name}\``).join(' · ')} — \`dispatch.end\`는 번호 모듈만 센다)`
+        : `${moduleNames.length}개`
 
       // 겹치는 구간을 합쳐 **하나라도 돌고 있던** 시간을 낸다. 벽시계에서 그것을
       // 빼면 슬롯이 통째로 빈 시간이 남는다 — 그것이 배리어의 값이다.
@@ -1323,10 +1337,10 @@ if (has('summary')) {
 
       const unstartedNote = unstarted.length ? ` · 시작 기록 없는 완료 ${unstarted.length}개(소요 미측정)` : ''
       if (allBatched) {
-        out.push('', `**디스패치** 모듈 ${modules}개 · 시도 ${spans.length}개(완료 ${spans.length - unfinished} · 미완료 ${unfinished}) · 벽시계 ${seconds(wall)}s · 최대 동시 ${peak} · **모듈별 소요 미측정**${unstartedNote}`)
+        out.push('', `**디스패치** 모듈 ${modulesText} · 시도 ${spans.length}개(완료 ${spans.length - unfinished} · 미완료 ${unfinished}) · 벽시계 ${seconds(wall)}s · 최대 동시 ${peak} · **모듈별 소요 미측정**${unstartedNote}`)
         out.push('', `> **끝이 묶음마다 한꺼번에 기록됐다** — ${BATCH_MIN}개 이상을 띄운 묶음 ${multi.length}개 모두 \`module.done\`이 ${BATCH_SPREAD_MS / 1000}초 안에 몰렸다. 오케스트레이터가 묶음의 리뷰어가 모두 돌아온 뒤에 적었다는 뜻이고, 이 기록의 끝 시각은 각 리뷰어가 끝난 시각이 아니라 수집한 시각이다. 그래서 모듈별 소요, 그 합, 실효 동시, 슬롯 유휴는 이 기록으로 셀 수 없다. 먼저 끝난 리뷰어가 같은 묶음의 마지막 리뷰어를 기다린 시간도 여기 보이지 않는다.`)
       } else {
-        out.push('', `**디스패치** 모듈 ${modules}개 · 시도 ${spans.length}개(완료 ${spans.length - unfinished} · 미완료 ${unfinished}) · 합 ${
+        out.push('', `**디스패치** 모듈 ${modulesText} · 시도 ${spans.length}개(완료 ${spans.length - unfinished} · 미완료 ${unfinished}) · 합 ${
           seconds(attemptMs)}s · 벽시계 ${seconds(wall)}s · 실효 동시 ${wall > 0 ? (attemptMs / wall).toFixed(2) : '—'} · 최대 동시 ${peak} · 슬롯 유휴 ${seconds(idle)}s${unstartedNote}`)
         if (batched.length) {
           out.push('', `> **묶음 ${multi.length}개 중 ${batched.length}개는 끝이 한꺼번에 기록됐다**(\`module.done\`이 ${BATCH_SPREAD_MS / 1000}초 안에 몰림). 그 묶음의 끝 시각은 수집 시각이므로, 합과 실효 동시는 실제보다 크고 슬롯 유휴는 실제보다 작다.`)
@@ -1735,6 +1749,48 @@ if (dispatchRecord && dispatchRecord.counts.attemptsTotal > 0) {
     Object.assign(data, counts)
   } else {
     process.stderr.write('경고: `module.done`의 status가 닫힌 목록 밖이라 `dispatch.end`를 기록으로 셀 수 없다. 넘긴 수치를 그대로 남긴다\n')
+  }
+}
+
+// 모듈 리뷰 · 검증 · 종합이 끝날 때의 대상(`head` · `worktree`)을 여기서 잰다. 스냅숏은 시작과 끝만 견줘 「검토 도중 대상이
+// 바뀌었다」고만 말할 수 있었다 — 2026-12-22 storage-mesh-sort 실행은 종합이 끝난 뒤에 커밋이 들어왔는데, 리포트는 지적이
+// 시작 때 코드에서 나왔는지 가르지 못했다. 리뷰를 시작한 저장소 폴더(`run.start`의 `repoPath`)를 잰다 — 이 줄을 부른 폴더가
+// 아니다. 같은 저장소의 다른 worktree(비교할 트리)는 root commit이 같아, 부른 폴더를 재면 그쪽 HEAD가 남았다(PR #127 리뷰).
+// 그 폴더가 지금도 같은 저장소(root commit이 `repoRoot`와 같다)일 때만 잰다. 폴더를 남기지 않은 예전 기록과 재지 못한
+// 때에는 남기지 않는다. 넘긴 값은 버린다 — 잰 값과 주장한 값을 같은 자리에 두지 않는다(아래 MEASURED와 같은 이유).
+//
+// 시작 때와 다르면 그때 바뀐 파일(시작 때의 작업 트리와 견준다, `changedSince`)도 남긴다. 스냅숏은 끝의 대상만 견주므로, 단계
+// 끝에 바뀌어 있다가 스냅숏 전에 되돌아오면 무엇이 바뀌었는지 남지 않았다(PR #127 리뷰).
+const TARGET_CHECKPOINTS = new Set(['dispatch.end', 'crossverify.end', 'synthesis.end'])
+const CHECKPOINT_FILE_LIMIT = 1000
+if (TARGET_CHECKPOINTS.has(phase)) {
+  if ('target' in data) {
+    process.stderr.write(`참고: \`${phase}\`에 넘긴 target은 버린다 — 이 스크립트가 지금 대상을 잰다\n`)
+    delete data.target
+  }
+  const start = events.find(event => event?.phase === 'run.start')
+  if (typeof start?.repoPath === 'string' && typeof start.repoRoot === 'string') {
+    try {
+      if (repoIdentity(start.repoPath).root === start.repoRoot) {
+        const exclude = runOutputs(dir, run)
+        const { head, worktree } = currentTarget(start.repoPath, { exclude })
+        data.target = { head, worktree }
+        if (head !== start.head || worktree !== start.worktree) {
+          let files = null
+          try {
+            const recordPath = join(dir, '.timing', `${run}.target.json`)
+            const record = existsSync(recordPath) ? readJsonFile(recordPath) : null
+            files = changedSince(start.repoPath, start.head, { exclude, startEntries: startEntriesOf(record, start) }).files
+          } catch {
+            // 바뀐 파일을 재지 못했다 — 모른다고 남긴다
+          }
+          // 목록이 상한을 넘으면 잘라 두고 수를 함께 남긴다 — 스냅숏은 잘린 목록을 합치지 않는다
+          Object.assign(data.target, files === null ? { files: null, fileCount: null } : { files: files.slice(0, CHECKPOINT_FILE_LIMIT), fileCount: files.length })
+        }
+      }
+    } catch {
+      // 그 폴더가 없거나 git 저장소가 아니다 — 대상을 모르면 남기지 않는다
+    }
   }
 }
 

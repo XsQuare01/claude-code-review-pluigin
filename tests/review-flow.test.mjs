@@ -395,10 +395,10 @@ const HEAD_SHA = 'a'.repeat(40)
 const BASE_SHA = 'b'.repeat(40)
 const MB_SHA = 'c'.repeat(40)
 const ran = (name, callId, exit, extra = {}) => {
-  const { treeSha = HEAD_SHA, command = `npm --prefix apps/frontend run ${name}`, compares, tree, noResult = false } = extra
+  const { treeSha = HEAD_SHA, command = `npm --prefix apps/frontend run ${name}`, compares, tree, noResult = false, done = {} } = extra
   return [
     ev('tool.start', { name, callId, command, ...(compares ? { compares, tree } : {}) }),
-    ev('tool.done', { name, callId, ...(noResult ? {} : { exit, treeSha }), ...(compares ? { compares, tree } : {}) }),
+    ev('tool.done', { name, callId, ...(noResult ? {} : { exit, treeSha }), ...(compares ? { compares, tree } : {}), ...done }),
   ]
 }
 const untilTools = () => [start(), ev('modules.planned'), ev('dispatch.start'), ev('dispatch.end'),
@@ -474,6 +474,31 @@ test('base에 합친 트리에서도 실패하면 base 끝 결과나 이유가 �
   // 또는 base 끝을 재지 못한 이유
   const excuse = ev('tool.uncompared', { name: 'test', callId: 'c-test', reasonCode: 'no-comparison-tree', reason: 'base 끝 worktree에서 npm ci가 EPERM으로 실패했다' })
   assert.equal(afterTools(...passing(), ran('test', 'c-test', 1), merged(1), [excuse]).step, 'render')
+})
+
+// PR #127 리뷰 1: 리포트의 도구 표는 도는 동안 대상이 바뀐 호출을 리뷰 대상의 결과로 세지 않는데, 이 판정은 커밋만 견줘
+// 같은 명령을 다시 돌린 호출이 도는 동안 바뀐 파일로 통과하자 앞선 실패를 지웠다. 비교 트리가 도는 동안 바뀐 비교도 답으로 셌다.
+test('도는 동안 대상이 바뀐 호출과 끝난 뒤 대상을 재지 못한 호출은 실패를 지우지도, 비교로 세지도 않는다', () => {
+  const changed = { changedDuringRun: { head: HEAD_SHA, worktree: `sha256:${'d'.repeat(64)}` } }
+  const rerun = afterTools(...passing(), ran('test', 'c-test', 1), ran('test', 'c-again', 0, { done: changed }))
+  assert.equal(rerun.step, 'tools-wait')
+  assert.deepEqual(rerun.failed.map(one => [one.callId, one.unsettled]), [['c-test', ['c-again']]])
+  assert.match(JSON.stringify(rerun.do), /c-again[^"]*도는 동안 대상이 바뀌었거나 끝난 뒤 대상을 재지 못해/)
+  assert.equal(afterTools(...passing(), ran('test', 'c-test', 1), ran('test', 'c-again', 0, { done: { remeasureFailed: true } })).step, 'tools-wait')
+  // 비교 트리가 도는 동안 바뀐 비교는 답이 아니다
+  const shaky = afterTools(...passing(), ran('test', 'c-test', 1), ran('test', 'c-mb', 0, { treeSha: MB_SHA, compares: 'c-test', tree: 'merge-base', done: changed }))
+  assert.equal(shaky.step, 'tools-wait')
+  assert.deepEqual([shaky.failed[0].unsettled, shaky.failed[0].comparisons], [['c-mb'], undefined])
+  // 바뀌지 않은 재실행의 통과는 앞선 실패를 지운다(같은 범위의 마지막 결과)
+  assert.equal(afterTools(...passing(), ran('test', 'c-test', 1), ran('test', 'c-again', 0)).step, 'render')
+  // 리뷰 대상은 run.start의 head · worktree다 — 커밋하지 않은 파일이 다른 트리에서 시작한 호출의 통과는 실패를 지우지 않는다
+  const decideFrom = (...calls) => {
+    const events = [start({ head: HEAD_SHA, worktree: 'clean' }), ...untilTools().slice(1), ...calls.flat()]
+    return decideStep({ dir: '/r', run: 'code-review-full-x-2026-11-30', events, segmentIndex: 0, verifyTargets: 0, files: { intent: true }, scope: null,
+      ledger: { perTaskNotification: false, halted: null, module: { complete: true } }, toolResults: collectedAll(events) })
+  }
+  const elsewhere = decideFrom(...passing(), ran('test', 'c-test', 1), ran('test', 'c-dirty', 0, { done: { worktree: `sha256:${'e'.repeat(64)}` } }))
+  assert.deepEqual(elsewhere.failed.map(one => [one.callId, one.unlinked]), [['c-test', ['c-dirty']]])
 })
 
 test('결과를 읽지 못한 비교 호출은 비교로 세지 않는다', () => {

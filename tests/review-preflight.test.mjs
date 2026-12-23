@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -457,6 +457,23 @@ const scopeRepo = (t, paths = SCOPE_PATHS) => {
 const preflightAt = (repo, dir, run, extra = []) => spawnSync(process.execPath, [
   SCRIPT, '--dir', dir, '--run', run, '--rules', RULES, '--workflow', 'full', '--repo', repo.dir, '--base', repo.base, '--host', 'test', ...extra,
 ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+
+// PR #127 리뷰 2 · 5: 스냅숏은 시작한 커밋과 지금을 견줘, 시작 때 고쳐 둔 파일을 도중에 되돌린 것을 놓쳤다. 단계 끝의 대상은
+// 그 줄을 부른 폴더에서 재서, 같은 저장소의 다른 worktree(비교할 트리)에서 부르면 그쪽을 쟀다. preflight가 시작 때 작업
+// 트리의 자리별 상태(target.json)와 리뷰를 시작한 저장소 폴더(repoPath)를 남긴다.
+test('preflight가 시작 때 작업 트리의 자리별 상태와 리뷰를 시작한 저장소 폴더를 남긴다', t => {
+  const repo = scopeRepo(t)
+  const dir = freshDir(t)
+  writeFileSync(join(repo.dir, 'src', 'app.ts'), 'dirty at start\n')
+  writeFileSync(join(repo.dir, 'extra.ts'), 'untracked at start\n')
+  const out = preflightAt(repo, dir, RUN)
+  assert.equal(out.status, 0, out.stderr)
+  const start = linesOf(dir).find(line => line.phase === 'run.start')
+  assert.equal(realpathSync(start.repoPath), realpathSync(repo.dir))
+  const record = JSON.parse(readFileSync(join(dir, '.timing', `${RUN}.target.json`), 'utf8'))
+  assert.deepEqual([record.runId, record.head, record.worktree], [start.runId, start.head, start.worktree])
+  assert.deepEqual(record.entries.map(([path]) => path), ['extra.ts', 'src/app.ts'])
+})
 
 test('실행 이름이 C-7의 code-review-{workflow}- 형식이 아니면 시작하지 않고 예를 보인다', t => {
   const repo = scopeRepo(t)

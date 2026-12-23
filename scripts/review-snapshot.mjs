@@ -12,7 +12,7 @@
 // Usage:
 //
 //   review-snapshot.mjs --dir <리포트 디렉터리> --run <리포트 basename> --rules <RULES_DIR> \
-//     --verification-state <ran|disabled> [--repo .] [--routed <경로>] [--verdicts <경로> | --no-verdicts] [--out <경로>]
+//     --verification-state <ran|disabled> [--repo <리뷰를 시작한 저장소 폴더>] [--routed <경로>] [--verdicts <경로> | --no-verdicts] [--out <경로>]
 //
 //   --out  리포트에 붙일 블록을 그 파일에 UTF-8로 쓰고, 표준 출력에는 쓴 경로·sha256·줄 수만 낸다
 //
@@ -30,8 +30,8 @@ import { join, relative } from 'node:path'
 import { writeOutFile } from './lib/atomic-write.mjs'
 import { requireStartedTimeline, readEvents } from './lib/run-record.mjs'
 import { reuseContextOf } from './prepare-verification.mjs'
-import { readTextFile } from './lib/read-text.mjs'
-import { currentTarget, ruleDocDigests, rulesDigest, runOutputs } from './lib/run-identity.mjs'
+import { readJsonFile, readTextFile } from './lib/read-text.mjs'
+import { changedSince, currentTarget, ruleDocDigests, rulesDigest, runOutputs, startEntriesOf } from './lib/run-identity.mjs'
 import { buildSnapshot, parseSnapshot, renderSnapshotMarkdown, writeSnapshotAtomic } from './lib/review-snapshot.mjs'
 import { assessEvidence, executionsDirOf, loadEvidence } from './lib/evidence.mjs'
 import { collectVerdicts } from './lib/verdicts.mjs'
@@ -101,7 +101,6 @@ const dir = flag('dir')
 const run = flag('run')
 const rules = flag('rules')
 const verificationState = flag('verification-state')
-const repo = flag('repo') ?? process.cwd()
 if (!rules) die('--rules <RULES_DIR>가 필요하다 — 어느 모듈이 적용 대상인지가 catalog에서 나온다')
 // 기본값이 없다. "검증을 껐다"와 "검증이 깨졌다"는 다른 사실이고(C-6B), 판정 파일이
 // 있는지로 추측하면 둘 중 하나를 다른 것으로 남긴다 — render-findings.mjs와 같은 이유다.
@@ -213,12 +212,48 @@ const reuse = reuseContextOf(events, events.find(event => event?.phase === 'run.
 if (reuse?.warning) process.stderr.write(`경고: ${reuse.warning}\n`)
 if (reuse?.context) inputs.push({ role: 'reuse-context', path: relativeToDir(reuse.path), sha256: digest(readText(reuse.path, '기존 구현 검색 결과')) })
 
-// 지금의 대상. 시작할 때 기록한 값과 다르면 실행 도중 대상이 바뀐 것이다.
+// 지금의 대상. 시작할 때 기록한 값과 다르면 실행 도중 대상이 바뀐 것이다. `--repo`가 없으면 리뷰를 시작한 저장소 폴더
+// (`run.start`의 `repoPath`)를 잰다 — 부른 폴더가 같은 저장소의 다른 worktree일 수 있다(PR #127 리뷰). 그 값이 없는 예전
+// 기록만 부른 폴더를 잰다.
+const started = events.find(event => event?.phase === 'run.start')
+const repo = flag('repo') ?? (typeof started?.repoPath === 'string' ? started.repoPath : process.cwd())
 let current
 try {
   current = { ...currentTarget(repo, { exclude: runOutputs(dir, run) }), rulesDigest: rulesDigest(rules) }
 } catch (error) {
   die(`리뷰 대상의 지금 상태를 읽지 못했다(--repo ${repo}): ${String(error.stderr || error.message).trim()}`)
+}
+
+// 검토 도중 대상(커밋 · 작업 트리)이 바뀌었으면 무엇이 바뀌었는지 잰다 — 시작 때의 작업 트리와 달라진 파일과 커밋 수, 리뷰 범위.
+// 2026-12-22 storage-mesh-sort 실행의 리포트는 바뀌었다는 사실만 적었다. 재지 못해도 스냅숏은 쓴다 — 모른다고 적힌다.
+//
+// 시작 때의 작업 트리는 preflight가 남긴 자리별 상태(`target.json`)로 안다. 시작한 커밋과 견주면 시작 때 고쳐 둔 파일을 도중에
+// 되돌린 것이 「바뀐 파일 0개」로 나왔다(PR #127 리뷰). 그 파일이 없거나 이 실행 · 시작 기록과 맞지 않으면 바뀐 파일을 모른다고
+// 적는다. 단계 끝에 잰 대상이 시작 때와 달랐으면 끝이 같아도 리뷰 범위를 읽는다 — 단계 끝에 잰 파일과 겹치는지 본다.
+let driftChanges = null
+let scopeFiles = null
+const finalMoved = started && (current.head !== started.head || current.worktree !== started.worktree)
+const checkpointMoved = started && events.some(event => ['dispatch.end', 'crossverify.end', 'synthesis.end'].includes(event?.phase)
+  && event.target && typeof event.target === 'object' && (event.target.head !== started.head || event.target.worktree !== started.worktree))
+if (finalMoved) {
+  try {
+    const recordPath = join(timing, `${run}.target.json`)
+    const record = existsSync(recordPath) ? readJsonFile(recordPath) : null
+    const startEntries = startEntriesOf(record, started)
+    if (!startEntries) process.stderr.write(`경고: 시작 때의 작업 트리 기록(${relative(dir, recordPath)})이 없거나 이 실행의 것이 아니다 — 바뀐 파일은 모른다고 적힌다\n`)
+    driftChanges = changedSince(repo, started.head, { exclude: runOutputs(dir, run), startEntries })
+  } catch (error) {
+    process.stderr.write(`경고: 검토 도중 바뀐 파일을 재지 못했다(--repo ${repo}) — 리포트에 모른다고 적힌다: ${String(error.stderr || error.message).trim()}\n`)
+  }
+}
+if (finalMoved || checkpointMoved) {
+  const scopePath = join(timing, `${run}.scope.json`)
+  try {
+    const scope = existsSync(scopePath) ? readJsonFile(scopePath) : null
+    if (scope?.runId === started.runId && Array.isArray(scope.files)) scopeFiles = scope.files
+  } catch {
+    // 범위 목록을 읽지 못하면 겹침을 적지 않는다(`inScope: null`)
+  }
 }
 
 let snapshot
@@ -229,6 +264,8 @@ try {
     ruleDocs: ruleDocDigests(rules, (catalog.modules ?? []).map(module => module.path).filter(Boolean)),
     rechecks,
     reuseContext: reuse?.context ?? null,
+    driftChanges,
+    scopeFiles,
   })
 } catch (error) {
   die(`스냅숏을 만들지 못했다: ${error.message}`)

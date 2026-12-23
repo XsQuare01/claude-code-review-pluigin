@@ -1,7 +1,7 @@
 import * as nodeFs from 'node:fs'
 
 import { writeTextAtomic } from './atomic-write.mjs'
-import { REUSE_LIMIT_TEXT, REUSE_STATUSES, lastReuseModuleStart, reuseState, reuseStateBefore } from './reuse-state.mjs'
+import { REUSE_LIMIT_KEYS, REUSE_LIMIT_TEXT, REUSE_STATUSES, lastReuseModuleStart, reuseLimitLabel, reuseState, reuseStateBefore } from './reuse-state.mjs'
 import { outsideSummary } from './review-scope.mjs'
 
 import { codeSpan, dispositionOf, escapeProse } from '../render-findings.mjs'
@@ -37,6 +37,20 @@ const MODULE_STATES = ['ok', 'failed', 'missing', 'skipped', 'unknown']
 const MISSING_REASONS = ['no-record', 'unfinished', 'status-outside-list', 'not-collected', 'halted']
 const DISPOSITIONS = ['upheld', 'rejected', 'scope-open', 'not-eligible', 'verification-disabled', 'verification-unavailable']
 const DRIFT_FIELDS = ['head', 'worktree', 'rulesDigest']
+// 검토 도중 대상이 바뀌었을 때 무엇이 · 언제 바뀌었는지(`driftDetail`). 2026-12-22 storage-mesh-sort 실행의 리포트는 「검토 도중
+// 대상이 바뀌었다 — 이 판정은 한 시점의 코드에 대한 것이 아니다」만 적었다. 실제로는 종합이 끝난 뒤에 리뷰 범위 안 파일 2개를 바꾼
+// 커밋이 들어왔고, 지적은 그 파일에 없었다. 단계 끝의 대상은 `review-timeline.mjs`가 그 단계를 남길 때 잰다.
+//
+// `reader`는 그 단계에서 작업 트리의 코드를 읽는 쪽이다. 검증자는 검증을 돌린 실행(`verify.start`가 있다)에서만 읽고, 종합은
+// 코드를 다시 읽지 않는다(full 스킬 `steps/synthesis.md`). 2.31.10은 단계마다 읽은 쪽을 고정해, 검증을 끈 실행에도 「리뷰어와
+// 검증자는 시작 때 코드를 읽었다」고 적었다(PR #127 리뷰).
+const DRIFT_CHECKPOINTS = new Map([
+  ['dispatch.end', { name: '모듈 리뷰', reader: '리뷰어' }],
+  ['crossverify.end', { name: '검증', reader: '검증자', needsVerification: true }],
+  ['synthesis.end', { name: '종합', reader: null }],
+])
+const CHECKPOINT_ORDER = [...DRIFT_CHECKPOINTS.keys()]
+const DRIFT_FILE_LIMIT = 100
 const INPUT_ROLES = ['timeline', 'routed', 'verdicts', 'result', 'evidence', 'execution', 'previous', 'rechecks', 'intent', 'reuse-context']
 const VERIFICATION_STATES = ['ran', 'disabled']
 
@@ -305,13 +319,42 @@ function reuseSummaryOf(events, { context, routedReuse, now }) {
   // 부분 완료 대상이 어느 상한에 닿았는지 — 상한마다 뜻이 다르다. 후보 · hit · 시간 상한은 후보를 덜 받았고, 원문 길이
   // 상한만 닿은 대상은 후보를 다 받고 원문만 잘렸다(2026-12-21 modified-at 실행: 부분 완료 7개 중 1개가 원문만 잘렸다).
   // 상한에 닿지 않고 검색 일부가 오류로 끝나도 부분 완료다 — 그 대상은 상한으로 세지 않고 따로 센다(PR #126 리뷰).
+  // 원문 길이 상한에만 닿았어도 검색 일부가 오류로 끝났으면(예: 파일을 읽지 못했다) 후보를 다 받은 것이 아니다 — 원문만
+  // 잘린 대상(`quoteOnly`)에서 빼고, 상한과 오류가 함께 있는 대상(`limitedWithErrors`)으로 센다(PR #127 리뷰).
   const reachedOf = target => (Array.isArray(target.limits?.reached) ? target.limits.reached : [])
+  const hasErrors = target => Array.isArray(target.errors) && target.errors.length > 0
+  const quoteOnlyOf = target => reachedOf(target).length > 0 && reachedOf(target).every(limit => limit === 'quote')
   const partialTargets = doc ? doc.targets.filter(target => target.status === 'partial') : []
   const partialBy = doc && partialTargets.length ? {
     ...Object.fromEntries(REUSE_LIMIT_TEXT.map(([limit]) => [limit, partialTargets.filter(target => reachedOf(target).includes(limit)).length])),
     limited: partialTargets.filter(target => reachedOf(target).length > 0).length,
     errorsOnly: partialTargets.filter(target => reachedOf(target).length === 0).length,
-    quoteOnly: partialTargets.filter(target => reachedOf(target).length > 0 && reachedOf(target).every(limit => limit === 'quote')).length,
+    quoteOnly: partialTargets.filter(target => quoteOnlyOf(target) && !hasErrors(target)).length,
+    limitedWithErrors: partialTargets.filter(target => reachedOf(target).length > 0 && hasErrors(target)).length,
+  } : null
+  // 상한 값과, 후보를 다 받지 못한 대상의 위치(2026-12-22 실행: 리포트가 「대상별 후보 상한 8개」라고 적어 닿은 대상 수가 상한 값처럼
+  // 읽혔고, 「그 대상들의 기존 구현은 따로 확인한다」는 어느 대상인지 말하지 않았다). 원문만 잘린 대상은 후보를 다 받았으므로 빼고,
+  // 검색하지 못한 대상 → 검색 일부가 오류로 끝난 대상 → 상한으로 후보를 덜 받은 대상(생략 수가 많은 순)으로 둔다.
+  const limits = doc && isObject(doc.limits)
+    ? Object.fromEntries(REUSE_LIMIT_KEYS.filter(key => count(doc.limits[key])).map(key => [key, doc.limits[key]]))
+    : null
+  const causeOf = target => (target.status === 'failed' ? 'failed'
+    : target.status !== 'partial' ? null
+      : reachedOf(target).length === 0 ? 'error'
+        : quoteOnlyOf(target) ? (hasErrors(target) ? 'error' : null) : 'limit')
+  const CAUSE_ORDER = ['failed', 'error', 'limit']
+  const missedAll = doc ? doc.targets
+    .map(target => ({ target, cause: causeOf(target) }))
+    .filter(({ cause }) => cause)
+    .sort((a, b) => CAUSE_ORDER.indexOf(a.cause) - CAUSE_ORDER.indexOf(b.cause) || (b.target.limits?.omittedCandidates ?? 0) - (a.target.limits?.omittedCandidates ?? 0))
+    : []
+  const located = missedAll.filter(({ target }) => nonEmpty(target.anchor?.path) && count(target.anchor?.startLine) && count(target.anchor?.endLine))
+  const missed = located.length ? {
+    count: missedAll.length,
+    targets: located.slice(0, REUSE_MISSED_LIMIT).map(({ target, cause }) => ({
+      path: target.anchor.path, startLine: target.anchor.startLine, endLine: target.anchor.endLine, cause,
+      ...(cause === 'limit' && count(target.limits?.omittedCandidates) && target.limits.omittedCandidates > 0 ? { omittedCandidates: target.limits.omittedCandidates } : {}),
+    })),
   } : null
   // 끝나지 않은 검색은 계획·시작까지 갔는지를 함께 싣는다. 계획이 없던 검색도 상한 뒤에는 timed-out으로 풀리는데,
   // 그것을 "기다렸다"로만 그리면 검색이 돌지 않았다는 사실이 숨는다.
@@ -336,6 +379,8 @@ function reuseSummaryOf(events, { context, routedReuse, now }) {
     ...(atDispatch ? { givenTo05: usable(atDispatch) && atDispatch.searchId === state.searchId } : {}),
     ...(omitted ? { omitted } : {}),
     ...(partialBy ? { partialBy } : {}),
+    ...(limits && Object.keys(limits).length ? { limits } : {}),
+    ...(missed ? { missed } : {}),
     ...(isObject(routedReuse) ? {
       verification: {
         crossFileEvidence: routedReuse.crossFileEvidence ?? 0, newlyEligible: routedReuse.newlyEligible ?? 0,
@@ -345,7 +390,46 @@ function reuseSummaryOf(events, { context, routedReuse, now }) {
   }
 }
 
-export function buildSnapshot({ name, events, catalog, routed, verdicts, verificationState, openQuestionsBySource, inputs, current, now, evidence = new Map(), ruleDocs, rechecks = new Map(), reuseContext = null }) {
+/** 단계 끝에 잰 대상(`target`)이 시작 때와 다른가. */
+const checkpointMoved = (event, start) => isObject(event?.target) && (event.target.head !== start.head || event.target.worktree !== start.worktree)
+
+/**
+ * 검토 도중 바뀐 것 — 끝의 `head`나 `worktree`가 시작 때와 다르거나, 단계 끝에 잰 대상이 시작 때와 달랐던 실행에만 만든다.
+ * 끝에 되돌아왔어도 단계 끝에 본 변경은 싣는다 — 그 사이에 코드를 읽은 쪽이 바뀐 코드를 읽었을 수 있다(PR #127 리뷰).
+ *
+ * - `files` · `fileCount`: 시작 때의 작업 트리와 내용이 달라진 파일. 끝에 잰 목록(`changedSince`, 끝이 시작 때와 다를 때)과
+ *   시작 때와 달랐던 단계 끝에 잰 목록을 합친다. 하나라도 재지 못했거나 잘렸으면 둘 다 null이다
+ * - `newCommits`: 끝의 HEAD가 시작한 커밋 뒤로 쌓은 커밋 수. 끝이 시작 때와 같거나 세지 못했으면 null
+ * - `verified`: 검증을 돌렸다(`verify.start`가 있다) — 검증자가 작업 트리의 코드를 읽었는지
+ * - `inScope`: `files` 중 리뷰 범위(preflight의 `scope.json`)에 든 파일. 범위 목록을 읽지 못했으면 null
+ * - `findings`: 바뀐 파일에 위치한 지적의 `candidateId`
+ * - `checkpoints`: 단계가 끝날 때 잰 대상이 시작 때와 같았는지
+ */
+function driftDetailOf({ start, events, changes, finalMoved, scopeFiles, findings }) {
+  const points = events.filter(event => DRIFT_CHECKPOINTS.has(event?.phase) && isObject(event.target))
+  const lists = [
+    ...(finalMoved ? [Array.isArray(changes?.files) ? changes.files : null] : []),
+    ...points.filter(event => checkpointMoved(event, start)).map(({ target }) => (Array.isArray(target.files) && target.fileCount === target.files.length ? target.files : null)),
+  ]
+  const all = lists.every(Array.isArray) ? [...new Set(lists.flat().map(String))].sort() : null
+  const changed = new Set(all ?? [])
+  const scope = Array.isArray(scopeFiles) ? new Set(scopeFiles.map(String)) : null
+  return {
+    files: all ? all.slice(0, DRIFT_FILE_LIMIT) : null,
+    fileCount: all ? all.length : null,
+    newCommits: finalMoved && count(changes?.newCommits) ? changes.newCommits : null,
+    verified: events.some(event => event?.phase === 'verify.start'),
+    inScope: all && scope ? all.filter(path => scope.has(path)) : null,
+    findings: findings.filter(finding => changed.has(finding.location?.path)).map(finding => finding.candidateId),
+    checkpoints: points.map(event => ({
+      phase: event.phase,
+      sinceStartSec: count(event.sinceStartSec) ? event.sinceStartSec : null,
+      same: !checkpointMoved(event, start),
+    })),
+  }
+}
+
+export function buildSnapshot({ name, events, catalog, routed, verdicts, verificationState, openQuestionsBySource, inputs, current, now, evidence = new Map(), ruleDocs, rechecks = new Map(), reuseContext = null, driftChanges = null, scopeFiles = null }) {
   const start = events.find(event => event?.phase === 'run.start')
   if (!start) throw new Error('타임라인에 run.start가 없다 — 실행 식별 없이 스냅숏을 만들지 않는다')
   if (!nonEmpty(start.runId)) {
@@ -436,6 +520,10 @@ export function buildSnapshot({ name, events, catalog, routed, verdicts, verific
   const drift = DRIFT_FIELDS
     .filter(field => current?.[field] !== undefined && current[field] !== recorded[field])
     .map(field => ({ field, recorded: recorded[field] ?? null, current: current[field] }))
+  const finalMoved = drift.some(entry => entry.field === 'head' || entry.field === 'worktree')
+  const driftDetail = finalMoved || events.some(event => DRIFT_CHECKPOINTS.has(event?.phase) && checkpointMoved(event, start))
+    ? driftDetailOf({ start, events, changes: driftChanges, finalMoved, scopeFiles, findings })
+    : null
 
   return {
     schemaVersion: SNAPSHOT_SCHEMA_VERSION,
@@ -472,6 +560,7 @@ export function buildSnapshot({ name, events, catalog, routed, verdicts, verific
       ...(outside ? { outside } : {}),
     },
     drift,
+    ...(driftDetail ? { driftDetail } : {}),
     status: statusOf(counts),
     scope: { modules: states, counts },
     dispatch,
@@ -549,7 +638,15 @@ export function snapshotProblems(snapshot) {
       if ((reuse.state === 'done') === ('started' in reuse) || ('started' in reuse && typeof reuse.started !== 'boolean')) problems.push('reuse.started는 끝나지 않은 검색에만 있는 참·거짓이다')
       if ('givenTo05' in reuse && typeof reuse.givenTo05 !== 'boolean') problems.push('reuse.givenTo05는 참·거짓이다')
       if ('problems' in reuse && (!Array.isArray(reuse.problems) || !reuse.problems.length || !reuse.problems.every(nonEmpty))) problems.push('reuse.problems는 빈 문자열이 아닌 문장의 배열이다')
-      for (const key of ['targets', 'omitted', 'verification']) {
+      if ('missed' in reuse) {
+        const { count: total, targets } = isObject(reuse.missed) ? reuse.missed : {}
+        const entryOk = entry => isObject(entry) && nonEmpty(entry.path) && count(entry.startLine) && count(entry.endLine) && REUSE_MISSED_CAUSES.includes(entry.cause)
+          && (!('omittedCandidates' in entry) || count(entry.omittedCandidates))
+        if (!count(total) || !Array.isArray(targets) || !targets.length || !targets.every(entryOk) || total < targets.length) {
+          problems.push('reuse.missed가 { count, targets: [{ path, startLine, endLine, cause }] }가 아니다')
+        }
+      }
+      for (const key of ['targets', 'omitted', 'verification', 'limits']) {
         if (key in reuse && (!isObject(reuse[key]) || !Object.values(reuse[key]).every(value => count(value) || (key === 'verification' && Number.isInteger(value))))) {
           problems.push(`reuse.${key}이 수의 묶음이 아니다`)
         }
@@ -562,6 +659,7 @@ export function snapshotProblems(snapshot) {
       if (!isObject(entry) || !DRIFT_FIELDS.includes(entry.field)) problems.push(`drift 항목이 ${DRIFT_FIELDS.join('/')} 중 하나가 아니다`)
     }
   }
+  if ('driftDetail' in snapshot) problems.push(...driftDetailProblems(snapshot))
 
   const scope = snapshot.scope
   if (!isObject(scope) || !Array.isArray(scope.modules) || !isObject(scope.counts)) problems.push('scope.modules·scope.counts가 없다')
@@ -731,6 +829,111 @@ const HALT_TEXT = {
 }
 const short = id => (typeof id === 'string' && OBJECT_ID.test(id) ? id.slice(0, 12) : String(id))
 
+function driftDetailProblems(snapshot) {
+  const detail = snapshot.driftDetail
+  if (!isObject(detail)) return ['driftDetail이 객체가 아니다']
+  const problems = []
+  const paths = value => Array.isArray(value) && value.every(nonEmpty)
+  const filesOk = detail.files === null
+    ? detail.fileCount === null
+    : paths(detail.files) && count(detail.fileCount) && detail.fileCount >= detail.files.length
+  if (!filesOk) problems.push('driftDetail.files · fileCount가 맞지 않는다 — 재지 못했으면 둘 다 null이다')
+  if (detail.newCommits !== null && !count(detail.newCommits)) problems.push('driftDetail.newCommits가 0 이상의 정수도 null도 아니다')
+  if (typeof detail.verified !== 'boolean') problems.push('driftDetail.verified가 참·거짓이 아니다')
+  if (detail.inScope !== null && !paths(detail.inScope)) problems.push('driftDetail.inScope가 경로 배열도 null도 아니다')
+  if (!paths(detail.findings)) problems.push('driftDetail.findings가 후보 ID 배열이 아니다')
+  const checkpointOk = point => isObject(point) && DRIFT_CHECKPOINTS.has(point.phase) && (point.sinceStartSec === null || count(point.sinceStartSec)) && typeof point.same === 'boolean'
+  if (!Array.isArray(detail.checkpoints) || !detail.checkpoints.every(checkpointOk)) problems.push('driftDetail.checkpoints가 { phase, sinceStartSec, same }의 배열이 아니다')
+  const moved = (snapshot.drift ?? []).some(entry => entry?.field === 'head' || entry?.field === 'worktree')
+    || (Array.isArray(detail.checkpoints) && detail.checkpoints.some(point => point?.same === false))
+  if (!moved) problems.push('driftDetail은 head나 worktree가 바뀌었거나 단계 끝에 잰 대상이 시작 때와 달랐던 스냅숏에만 있다')
+  return problems
+}
+
+const checkpointAt = point => `${DRIFT_CHECKPOINTS.get(point.phase).name} 끝${point.sinceStartSec === null ? '' : `(${point.sinceStartSec.toLocaleString('en-US')}초)`}`
+
+/**
+ * 무엇이 바뀌었는지 — `head \`a\` → \`b\`(커밋 1개)` 꼴. 시작한 커밋이 지금 커밋의 조상이 아니면 그렇게 적는다. 끝의 HEAD와
+ * 작업 트리가 시작 때와 같은데 단계 끝에 달랐으면 도중에 바뀌었다가 돌아왔다고 적는다.
+ */
+export function driftChangesText(snapshot) {
+  const detail = snapshot.driftDetail
+  const parts = (snapshot.drift ?? []).map(entry => {
+    const base = `${entry.field} ${codeSpan(short(entry.recorded))} → ${codeSpan(short(entry.current))}`
+    if (entry.field !== 'head' || !detail || detail.files === null) return base
+    return detail.newCommits === null ? `${base}(시작한 커밋이 지금 커밋의 조상이 아니다)` : `${base}(커밋 ${detail.newCommits}개)`
+  })
+  const finalMoved = (snapshot.drift ?? []).some(entry => entry.field === 'head' || entry.field === 'worktree')
+  if (detail && !finalMoved) parts.unshift('도중에 바뀌었다가 지금은 시작 때와 같다(HEAD · 작업 트리)')
+  return parts.join(' · ')
+}
+
+/**
+ * 시작 때 코드를 읽은 쪽(`before`)과 바뀐 코드를 읽었을 수 있는 쪽(`after`). 마지막으로 시작 때와 같았던 단계 끝까지 끝난
+ * 단계에서 코드를 읽은 쪽은 시작 때 코드를 읽었고, 그 뒤 단계에서 읽는 쪽은 바뀐 코드를 읽었을 수 있다. 검증자는 검증을
+ * 돌린 실행에서만 센다(`verified` — 그 값이 없는 예전 기록은 돌린 것으로 본다). 종합은 코드를 읽지 않는다.
+ */
+export function driftReaders(detail) {
+  const points = detail.checkpoints ?? []
+  const firstChanged = points.findIndex(point => !point.same)
+  const lastSame = firstChanged === -1 ? points.at(-1) : points[firstChanged - 1]
+  const cut = lastSame ? CHECKPOINT_ORDER.indexOf(lastSame.phase) : -1
+  const reading = CHECKPOINT_ORDER.filter(phase => {
+    const stage = DRIFT_CHECKPOINTS.get(phase)
+    return stage.reader && (!stage.needsVerification || detail.verified !== false)
+  })
+  const readersOf = phases => phases.map(phase => DRIFT_CHECKPOINTS.get(phase).reader)
+  return {
+    before: readersOf(reading.filter(phase => CHECKPOINT_ORDER.indexOf(phase) <= cut)),
+    after: readersOf(reading.filter(phase => CHECKPOINT_ORDER.indexOf(phase) > cut)),
+  }
+}
+
+/**
+ * 언제 바뀌었는지 — 단계 끝에 잰 대상으로 가른다(`driftReaders`). 단계 끝 사이에 바뀌었다가 돌아온 것은 기록으로 알 수 없다.
+ */
+export function driftTimingText(detail) {
+  const points = detail.checkpoints ?? []
+  if (!points.length) return '언제 바뀌었는지는 기록에 없다 — 단계가 끝날 때 잰 대상이 없다.'
+  const { before, after } = driftReaders(detail)
+  const who = list => list.join('와 ')
+  const firstChanged = points.findIndex(point => !point.same)
+  if (firstChanged === -1) {
+    const later = after.length ? ` ${who(after)}는 바뀐 코드를 읽었을 수 있다.` : ''
+    return `${checkpointAt(points.at(-1))}까지 대상은 시작 때와 같았다 — ${who(before)}는 시작 때 코드를 읽었다. 바뀐 것은 그 뒤다.${later}`
+  }
+  const first = points[firstChanged]
+  if (firstChanged === 0) {
+    return `${checkpointAt(first)}에 이미 바뀌어 있었다 — ${who(after)}가 시작 때 코드와 바뀐 코드 중 어느 쪽을 읽었는지 기록으로 가를 수 없다.`
+  }
+  const read = after.length
+    ? `${who(before)}는 시작 때 코드를 읽었고, ${who(after)}는 바뀐 코드를 읽었을 수 있다.`
+    : `${who(before)}는 시작 때 코드를 읽었다. 그 뒤에 코드를 읽은 단계는 없다 — 종합은 코드를 다시 읽지 않는다.`
+  return `${checkpointAt(points[firstChanged - 1])}까지는 시작 때와 같았고 ${checkpointAt(first)}에는 바뀌어 있었다 — ${read}`
+}
+
+/** 바뀐 파일에 있는 지적 — 리포트의 규칙 ID와 위치로 적는다(후보 ID는 리포트에서 찾을 수 없다). */
+export function driftFindingRefs(snapshot) {
+  const ids = new Set(snapshot.driftDetail?.findings ?? [])
+  return (snapshot.findings ?? [])
+    .filter(finding => ids.has(finding.candidateId))
+    .map(finding => `${codeSpan(finding.ruleId)} ${codeSpan(`${finding.location.path}${finding.location.line ? `:${finding.location.line}` : ''}`)}`)
+}
+
+/** 바뀐 파일 · 리뷰 범위와 겹치는 파일 · 그 파일의 지적. */
+export function driftFilesText(snapshot, { limit = 10 } = {}) {
+  const detail = snapshot.driftDetail
+  if (detail.files === null) return '바뀐 파일은 재지 못했다.'
+  if (detail.fileCount === 0) return '파일 내용은 시작 때와 같다 — 다시 리뷰할 파일은 없다.'
+  const how = '시작 때의 작업 트리(커밋하지 않은 변경 포함)와 지금 작업 트리를 견줬다'
+  const shown = detail.files.slice(0, limit)
+  const rest = detail.fileCount - shown.length
+  const scope = detail.inScope === null ? '' : ` — 리뷰 범위 안 ${detail.inScope.length}개`
+  const refs = driftFindingRefs(snapshot)
+  const findings = refs.length ? `그 파일에 있는 지적: ${refs.join(' · ')}.` : '그 파일에 있는 지적은 없다.'
+  return `바뀐 파일 ${detail.fileCount}개(${how}): ${shown.map(codeSpan).join(' · ')}${rest > 0 ? ` 외 ${rest}개` : ''}${scope}. ${findings}`
+}
+
 const PREVIOUS_STATUS_TEXT = { persisting: '미해결', resolved: '해결 확인', recheck: '재확인 필요' }
 const RECHECK_REASON_TEXT = {
   ambiguous: '같은 규칙·같은 자리에 지적이 여럿이라 어느 것과 이어지는지 모른다',
@@ -843,15 +1046,25 @@ export function renderSnapshotMarkdown(snapshot) {
     lines.push('', `base ${codeSpan(target.base)}이 merge-base 뒤로 ${target.baseAhead}커밋 앞서 있다 — 이 브랜치가 바꾼 파일은 건드리지 않았다.`)
   }
   if (snapshot.reuse) lines.push('', reuseLine(snapshot.reuse, target, snapshot.verification?.state))
-  if (snapshot.drift.length) {
-    const changes = snapshot.drift.map(entry => `${entry.field} ${codeSpan(short(entry.recorded))} → ${codeSpan(short(entry.current))}`).join(' · ')
-    lines.push('', `**검토 도중 대상이 바뀌었다** — ${changes}. 이 실행의 결과는 한 시점의 코드에 대한 것이 아니다.`)
+  if (snapshot.drift.length || snapshot.driftDetail) {
+    const detail = snapshot.driftDetail
+    const changes = driftChangesText(snapshot)
+    if (detail) {
+      lines.push('', `**검토 도중 대상이 바뀌었다** — ${changes}. ${driftTimingText(detail)}`, '', driftFilesText(snapshot))
+      if (detail.checkpoints.length) {
+        lines.push('', `단계 끝에 잰 대상: ${detail.checkpoints.map(point => `${checkpointAt(point)} ${point.same ? '같음' : '다름'}`).join(' · ')}.`)
+      }
+    } else {
+      lines.push('', `**검토 도중 대상이 바뀌었다** — ${changes}. 이 실행의 결과는 한 시점의 코드에 대한 것이 아니다.`)
+    }
   }
   lines.push('', `출처: \`review-snapshot.mjs\` · ${codeSpan(`.timing/${run.name}.snapshot.json`)}`)
   return lines.join('\n')
 }
 
 const REUSE_SNAPSHOT_STATES = ['done', 'lost', 'timed-out', 'running', 'planned', 'unplanned']
+const REUSE_MISSED_CAUSES = ['failed', 'error', 'limit']
+const REUSE_MISSED_LIMIT = 20
 const REUSE_STATUS_TEXT = [['complete', '완료'], ['partial', '부분 완료'], ['failed', '실패']]
 
 /** 기존 구현 검색 줄. 수와 문장은 기록에서 나온다 — 오케스트레이터가 다시 쓰지 않는다. */
@@ -873,8 +1086,8 @@ function reuseLine(reuse, target, verificationState) {
   ].filter(Boolean) : []
   const omitted = omittedParts.length ? ` (상한으로 ${omittedParts.join(' · ')})` : ''
   const by = reuse.partialBy
-  const reached = by ? REUSE_LIMIT_TEXT.filter(([key]) => by[key]).map(([key, text]) => `${text} ${by[key]}`).join(' · ') : ''
-  const reachedText = `${reached ? ` 부분 완료 대상이 닿은 상한: ${reached}${by.quoteOnly ? `(원문 길이만 닿은 대상 ${by.quoteOnly}개는 후보를 다 받았다)` : ''}.` : ''}${by?.errorsOnly ? ` 상한이 아니라 검색 일부가 오류로 끝나 부분 완료인 대상 ${by.errorsOnly}개.` : ''}${targets.failed ? ` 실패한 대상 ${targets.failed}개는 git 검색이 한 번도 끝나지 않았다 — 상한이 아니다.` : ''}`
+  const reached = by ? REUSE_LIMIT_TEXT.filter(([key]) => by[key]).map(([key]) => `${reuseLimitLabel(key, reuse.limits)}에 ${by[key]}개`).join(' · ') : ''
+  const reachedText = `${reached ? ` 부분 완료 대상이 닿은 상한: ${reached}${by.quoteOnly ? `(원문 길이만 닿고 오류가 없는 대상 ${by.quoteOnly}개는 후보를 다 받았다)` : ''}.` : ''}${by?.limitedWithErrors ? ` 상한에 닿고 검색 일부도 오류로 끝난 대상 ${by.limitedWithErrors}개.` : ''}${by?.errorsOnly ? ` 상한이 아니라 검색 일부가 오류로 끝나 부분 완료인 대상 ${by.errorsOnly}개.` : ''}${targets.failed ? ` 실패한 대상 ${targets.failed}개는 git 검색이 한 번도 끝나지 않았다 — 상한이 아니다.` : ''}`
   const where = `HEAD ${codeSpan(short(target.head))}${'baseHead' in target && target.baseHead !== target.mergeBase ? ` · base 끝 ${codeSpan(short(target.baseHead))}` : ''}`
   // 검증을 끈 실행은 그 지적을 검증하지 않았다 — 보냈다고 쓰지 않는다(C-6B)
   const verification = !reuse.verification?.crossFileEvidence ? ''

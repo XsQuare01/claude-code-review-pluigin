@@ -9,7 +9,9 @@
 // 입력은 모두 이 실행의 파일이다. 조립이 실행 ID와 상세 지적의 해시로 같은 실행 · 같은 렌더인지 먼저 본다.
 
 import { codeSpan, escapeProse, leftAwayText } from '../render-findings.mjs'
-import { REUSE_LIMIT_TEXT } from './reuse-state.mjs'
+import { REUSE_LIMIT_TEXT, reuseLimitLabel } from './reuse-state.mjs'
+import { driftChangesText, driftFindingRefs, driftReaders, driftTimingText } from './review-snapshot.mjs'
+import { comparisonAnswered, reviewedTarget, reviewedToolFailures, toolCallFailed, toolCallTarget } from './tool-target.mjs'
 
 const short = sha => String(sha ?? '').slice(0, 12)
 // 표 칸 안의 code span — GFM 표는 code span 안의 `|`에서도 칸을 가른다. `\|`로 막는다(표 안에서는 `|`로 보인다)
@@ -55,6 +57,49 @@ const entryLine = (entry, { withAnchor }) => {
  * 판정에 적는다. 2026-12-21 sidiz 판정은 "이 중 3건은 공통 원인 2개에서 나왔다"고 적었는데, 그 두 묶음 중 하나는 지적
  * 1건짜리였다.
  */
+/** 바뀐 파일이 리뷰 범위와 겹치는지와 그 파일에 있는 지적 — 판정에 한 문장으로 적는다. */
+function driftBrief(snapshot) {
+  const detail = snapshot.driftDetail
+  if (detail.files === null) return '바뀐 파일은 재지 못했다.'
+  if (detail.fileCount === 0) return '파일 내용은 시작 때와 같다.'
+  const n = detail.fileCount
+  const scope = detail.inScope === null ? `바뀐 파일은 ${n}개이고`
+    : detail.inScope.length === n ? `바뀐 파일 ${n}개는 모두 리뷰 범위 안이고`
+      : detail.inScope.length === 0 ? `바뀐 파일 ${n}개는 모두 리뷰 범위 밖이고`
+        : `바뀐 파일 ${n}개 중 ${detail.inScope.length}개가 리뷰 범위 안이고`
+  const refs = driftFindingRefs(snapshot)
+  const shown = refs.slice(0, 5)
+  const findings = refs.length
+    ? `그 파일에 지적 ${refs.length}건이 있다(${shown.join(' · ')}${refs.length > shown.length ? ` 외 ${refs.length - shown.length}건` : ''})`
+    : '그 파일에 있는 지적은 없다'
+  return `${scope}, ${findings}.`
+}
+
+/**
+ * 검토 도중 대상이 바뀐 실행의 후속 확인 — 다시 리뷰할 파일과, 바뀐 파일에 있는 지적. 바뀐 파일을 모르면 예전처럼 다시 리뷰하라고만 적는다.
+ */
+function driftFollowups(snapshot) {
+  const detail = snapshot.driftDetail
+  if (!detail) return ['검토 도중 대상이 바뀌었다 — 바뀐 뒤의 코드로 다시 리뷰한다.']
+  if (detail.files === null) return ['검토 도중 대상이 바뀌었는데 바뀐 파일을 재지 못했다 — 바뀐 뒤의 코드로 다시 리뷰한다.']
+  if (detail.fileCount === 0) return []
+  // 마지막으로 시작 때와 같았던 단계 끝 뒤에 코드를 읽은 쪽이 없으면 바뀐 코드를 아무도 읽지 않았다(`driftReaders` — 검증자는
+  // 검증을 돌린 실행에서만 센다). 단계 끝에 잰 대상이 없으면 모든 쪽을 모른다.
+  const { after } = driftReaders(detail)
+  const read = detail.checkpoints.length > 0 && after.length === 0
+    ? '바뀐 뒤의 코드를 리뷰하지 않았다'
+    : `${after.join('와 ')}가 바뀌기 전과 뒤 중 어느 코드를 읽었는지 가를 수 없다`
+  const shown = detail.files.slice(0, 5)
+  const rest = detail.fileCount - shown.length
+  const items = [`검토 도중 바뀐 파일 ${detail.fileCount}개는 ${read} — 그 파일만 다시 리뷰한다: ${shown.map(codeSpan).join(' · ')}${rest > 0 ? ` 외 ${rest}개(\`실행 계획\`)` : ''}.`]
+  const refs = driftFindingRefs(snapshot)
+  if (refs.length) {
+    const listed = refs.slice(0, 5)
+    items.push(`바뀐 파일에 있는 지적 ${refs.length}건(${listed.join(' · ')}${refs.length > listed.length ? ` 외 ${refs.length - listed.length}건` : ''})은 바뀐 코드에도 남아 있는지 확인한다.`)
+  }
+  return items
+}
+
 export function verdictSection({ facts, snapshot }) {
   const lines = []
   if (snapshot.status !== 'complete') {
@@ -82,7 +127,13 @@ export function verdictSection({ facts, snapshot }) {
     const movedHigh = moved.filter(entry => entry.impact === 'high').length
     lines.push(`범위 미확정으로 옮긴 지적 ${moved.length}건${movedHigh ? `(높은 영향 ${movedHigh}건)` : ''}은 이 판정에 들지 않는다 — 검증자가 더 봐야 한다고 남겼다. \`미해결 / 후속 확인\`에서 확인한다.`)
   }
-  if (snapshot.drift?.length) {
+  // 끝에 되돌아왔어도 단계 끝에 바뀌어 있었으면(`drift`는 비고 `driftDetail`만 있다) 적는다(PR #127 리뷰)
+  if (snapshot.driftDetail) {
+    // 언제 바뀌었는지와 바뀐 파일 수를 적는다(2026-12-22 storage-mesh-sort 실행). 파일 목록은 실행 계획에 있다.
+    const detail = snapshot.driftDetail
+    const listed = detail.files !== null && detail.fileCount > 0
+    lines.push(`검토 도중 대상이 바뀌었다 — ${driftChangesText(snapshot)}. ${driftTimingText(detail)} ${driftBrief(snapshot)}${listed ? ' 바뀐 파일 목록은 `실행 계획`에 있다.' : ''}`)
+  } else if (snapshot.drift?.length) {
     lines.push(`검토 도중 대상이 바뀌었다 — ${snapshot.drift.map(entry => `${entry.field} ${codeSpan(short(entry.recorded))} → ${codeSpan(short(entry.current))}`).join(' · ')}. 이 판정은 한 시점의 코드에 대한 것이 아니다.`)
   }
   if (snapshot.target?.outside?.files) {
@@ -189,6 +240,37 @@ function failurePlaces(call) {
 }
 
 const toolCalls = tools => (Array.isArray(tools?.done) ? tools.done : []).filter(call => call?.name !== 'reuse-search')
+
+const worktreeText = worktree => (worktree === 'clean' ? 'clean' : '커밋하지 않은 변경 있음')
+/** 두 대상(`head` · `worktree`)의 차이 — 다른 부분만 적는다. */
+const targetChange = (from, to) => [
+  from.head !== to.head ? `HEAD ${codeSpan(short(from.head))} → ${codeSpan(short(to.head))}` : null,
+  from.worktree !== to.worktree ? `작업 트리 ${worktreeText(from.worktree)} → ${worktreeText(to.worktree)}` : null,
+].filter(Boolean).join(' · ')
+
+/**
+ * 도구가 잰 대상이 리뷰 대상(`run.start`의 `head` · `worktree`)인가. `review-tool.mjs`가 시작할 때(`treeSha` · `worktree`)와
+ * 끝날 때(`changedDuringRun` · `remeasureFailed`) 잰 값으로 가른다. 실패 비교 판정과 같은 함수(`toolCallTarget`)다.
+ *
+ * 2026-12-22 storage-mesh-sort 실행은 test가 도는 동안 같은 worktree에 커밋이 들어갔는데, 비교 호출이 아니면 모두
+ * 「리뷰 대상」으로 적던 표가 그 결과를 리뷰 대상의 것으로 적었다. 끝난 뒤 대상을 재지 못한 호출도 「리뷰 대상」으로
+ * 적었다(PR #127 리뷰).
+ */
+function treeOf(call, reviewed) {
+  const where = toolCallTarget(call, reviewed)
+  const note = { changed: '도는 동안 바뀜', unmeasured: '끝난 뒤 재지 못함' }[where]
+  if (call.compares) return { label: `비교 — ${codeSpan(call.tree)}${note ? ` · ${note}` : ''}`, where }
+  const began = { head: call.treeSha, worktree: call.worktree ?? reviewed?.worktree }
+  if (where === 'other') return { label: '리뷰 대상 아님', where, other: targetChange(reviewed, began) }
+  if (where === 'changed') return { label: note, where, changed: targetChange(began, call.changedDuringRun) }
+  if (where === 'unmeasured') return { label: note, where }
+  return { label: '리뷰 대상', where }
+}
+/** 비교 아닌 호출 가운데 리뷰 대상의 결과로 세지 않는 것과 그 까닭. */
+const offTargetCalls = (calls, reviewed) => calls
+  .filter(call => !call.compares)
+  .map(call => ({ call, tree: treeOf(call, reviewed) }))
+  .filter(({ tree }) => tree.where !== 'same')
 /**
  * 결과를 받지 못한 호출 — 기다린 시간 안에 끝나지 않았거나(`running`) 끝을 남기지 못하고 사라졌다(`lost`). 다시 돌린
  * 호출이 대신한 것(`replacedBy`)은 빼고, 대신한 호출의 결과가 그 자리를 채운다. 이 호출들을 빼고 쓰면 돈 도구가
@@ -209,6 +291,7 @@ export function toolsSection({ tools, events, run, workflow }) {
   const unreceived = unreceivedCalls(tools)
   const skipped = events.filter(event => event?.phase === 'tool.skipped')
   const uncompared = events.filter(event => event?.phase === 'tool.uncompared')
+  const reviewed = reviewedTarget(events, calls)
   if (!calls.length && !unreceived.length && !skipped.length) {
     return workflow === 'fast'
       ? '실행하지 않음 — fast 기본값(lint · typecheck · test를 돌리지 않는다).'
@@ -218,15 +301,25 @@ export function toolsSection({ tools, events, run, workflow }) {
   if (calls.length) {
     lines.push('| 도구 | 명령 | 폴더 | 트리 | 종료 코드 | 시간 | 결과 |', '|---|---|---|---|---:|---:|---|')
     for (const call of calls) {
-      const tree = call.compares ? `비교 — ${codeSpan(call.tree)}` : '리뷰 대상'
-      lines.push(`| ${cellCode(call.name)} | ${cellCode(call.command)} | ${cellCode(call.packageRoot ?? '.')} | ${tree} | ${call.exit ?? '—'} | ${call.durationSec ?? '—'}초 | ${resultText(call)} |`)
+      lines.push(`| ${cellCode(call.name)} | ${cellCode(call.command)} | ${cellCode(call.packageRoot ?? '.')} | ${treeOf(call, reviewed).label} | ${call.exit ?? '—'} | ${call.durationSec ?? '—'}초 | ${resultText(call)} |`)
+    }
+    const offTarget = offTargetCalls(calls, reviewed)
+    if (offTarget.length) {
+      lines.push('', ...offTarget.map(({ call, tree }) => {
+        const who = `${codeSpan(call.name)}(호출 ${codeSpan(call.callId)})`
+        if (tree.where === 'changed') return `- ${who}가 도는 동안 대상이 바뀌었다(시작 → 끝: ${tree.changed}). 어느 코드에서 잰 결과인지 정할 수 없어 리뷰 대상의 결과로 세지 않는다.`
+        if (tree.where === 'unmeasured') return `- ${who}는 끝난 뒤 대상을 다시 재지 못했다 — 도는 동안 대상이 바뀌었는지 알 수 없어 리뷰 대상의 결과로 세지 않는다.`
+        return `- ${who}는 리뷰 대상과 다른 트리에서 돌았다(리뷰 대상 → 이 도구: ${tree.other}). 리뷰 대상의 결과가 아니다.`
+      }))
     }
   }
-  for (const call of calls.filter(one => !one.compares && (one.exit !== 0 || one.timedOut || one.spawnError))) {
+  for (const call of calls.filter(one => !one.compares && toolCallFailed(one))) {
     const head = `${codeSpan(call.name)} 실패(호출 ${codeSpan(call.callId)})`
     lines.push('', `- ${head}의 자리 — ${failurePlaces(call)}. 로그: ${codeSpan(`.timing/${String(call.log ?? '').split(/[\\/]/).pop()}`)}`)
     for (const comparison of calls.filter(one => one.compares === call.callId)) {
-      lines.push(`  - baseline 비교: ${codeSpan(comparison.tree)} 트리에서 종료 코드 ${comparison.exit} — ${resultText(comparison)}`)
+      const where = toolCallTarget(comparison, reviewed)
+      const unsettled = { changed: '도는 동안 비교 트리가 바뀌어 비교로 세지 않는다', unmeasured: '끝난 뒤 비교 트리를 재지 못해 비교로 세지 않는다' }[where]
+      lines.push(`  - baseline 비교: ${codeSpan(comparison.tree)} 트리에서 종료 코드 ${comparison.exit} — ${unsettled ?? resultText(comparison)}`)
     }
     for (const reason of uncompared.filter(event => event.callId === call.callId)) {
       const source = reason.source ? ` (지침 파일 ${codeSpan(reason.source)})` : ''
@@ -262,30 +355,51 @@ function reuseFollowup(reuse) {
   const total = Object.values(targets).reduce((sum, value) => sum + value, 0)
   const parts = []
   const effects = []
+  // 상한마다 닿은 대상 수 — 상한 값은 이름 옆 괄호에 둔다. 「대상별 후보 상한 8개」라고 쓰던 때에는 닿은 대상 수가 상한 값처럼
+  // 읽혔다(2026-12-22 실행 — 상한은 대상마다 5개였다).
+  let limitDetail = ''
   if (targets.partial && by && typeof by.limited === 'number') {
-    const detail = REUSE_LIMIT_TEXT.filter(([key]) => by[key]).map(([key, text]) => `${text} ${by[key]}개`).join(' · ')
+    const reachedKeys = REUSE_LIMIT_TEXT.filter(([key]) => by[key]).map(([key]) => key)
+    if (by.limited && reachedKeys.length) {
+      limitDetail = ` 상한마다 닿은 대상: ${reachedKeys.map(key => `${reuseLimitLabel(key, reuse.limits)}에 ${by[key]}개`).join(' · ')}${reachedKeys.length > 1 ? ' — 한 대상이 여러 상한에 닿을 수 있다' : ''}.`
+    }
     if (by.limited) {
-      parts.push(`${by.limited}개가 상한에 닿았다${detail ? `(${detail} — 한 대상이 여러 상한에 닿을 수 있다)` : ''}`)
-      // 원문 길이만 잘린 대상은 후보를 다 받았다 — 그 대상까지 "후보를 보지 못했다"고 하면 틀린다
+      parts.push(`${by.limited}개가 상한에 닿았다${by.limitedWithErrors ? `(그중 ${by.limitedWithErrors}개는 검색 일부도 오류로 끝났다)` : ''}`)
+      // 원문 길이만 잘린 대상은 상한으로 생략한 후보가 없다 — 그 대상까지 "후보를 보지 못했다"고 하면 틀린다. 후보를 덜 받게 하는
+      // 상한(원문 길이 밖)에 닿은 대상이 없으면 상한으로 생략한 후보는 없다. 오류로 놓친 후보는 아래에서 따로 적는다(PR #127 리뷰)
+      const omitting = REUSE_LIMIT_TEXT.some(([key]) => key !== 'quote' && by[key])
       effects.push(by.quoteOnly === by.limited
         ? '상한에 닿은 대상은 후보를 다 받았고 일부 원문만 잘렸다'
-        : `상한으로 생략된 후보는 보지 못했다${by.quoteOnly ? `(원문만 잘린 대상 ${by.quoteOnly}개는 후보를 다 받았다)` : ''}`)
+        : !omitting ? '상한으로 생략한 후보는 없고 일부 원문만 잘렸다'
+          : `상한으로 생략된 후보는 보지 못했다${by.quoteOnly ? `(원문만 잘린 대상 ${by.quoteOnly}개는 후보를 다 받았다)` : ''}`)
     }
-    if (by.errorsOnly) {
-      parts.push(`${by.errorsOnly}개는 상한이 아니라 검색 일부가 오류로 끝났다`)
-      effects.push('오류로 끝난 검색이 찾았을 후보는 보지 못했다')
-    }
+    if (by.errorsOnly) parts.push(`${by.errorsOnly}개는 상한이 아니라 검색 일부가 오류로 끝났다`)
+    if (by.errorsOnly || by.limitedWithErrors) effects.push('오류로 끝난 검색이 찾았을 후보는 보지 못했다')
   } else if (targets.partial) {
     // 대상별 내역(`partialBy.limited`)이 없는 스냅숏(2.31.9 이전) — 상한에 닿은 대상과 오류로 끝난 대상을 가를 근거가 없다
-    const detail = by ? REUSE_LIMIT_TEXT.filter(([key]) => by[key]).map(([key, text]) => `${text} ${by[key]}개`).join(' · ') : ''
-    parts.push(`${targets.partial}개는 일부만 검색했다(${detail ? `${detail}에 닿은 대상이 있다 — ` : ''}상한과 오류를 가른 내역이 없는 예전 기록이다)`)
+    const detail = by ? REUSE_LIMIT_TEXT.filter(([key]) => by[key]).map(([key, text]) => `${text}에 닿은 대상이 ${by[key]}개 있다`).join(' · ') : ''
+    parts.push(`${targets.partial}개는 일부만 검색했다(${detail ? `${detail} — ` : ''}상한과 오류를 가른 내역이 없는 예전 기록이다)`)
     effects.push('일부만 검색한 대상의 후보는 다 보지 못했을 수 있다')
   }
   if (targets.failed) {
     parts.push(`${targets.failed}개는 검색하지 못했다(git 검색이 한 번도 끝나지 않았다 — 상한이 아니다)`)
     effects.push('검색하지 못한 대상은 후보 없이 리뷰했다')
   }
-  return `기존 구현 검색이 부분 완료다 — 대상 ${total}개 중 ${parts.join(', ')}. ${consequence}: ${effects.join(' · ')}. 그 대상들의 기존 구현은 따로 확인한다.`
+  return `기존 구현 검색이 부분 완료다 — 대상 ${total}개 중 ${parts.join(', ')}.${limitDetail} ${consequence}: ${effects.join(' · ')}. ${missedTargetsText(reuse.missed)}`
+}
+
+const MISSED_CAUSE_TEXT = { failed: '검색하지 못했다', error: '검색 일부가 오류로 끝났다' }
+
+/** 후보를 다 받지 못한 대상의 위치 — 스냅숏이 싣지 않은 예전 기록이면 예전 문장을 쓴다. */
+function missedTargetsText(missed) {
+  if (!missed?.targets?.length) return '그 대상들의 기존 구현은 따로 확인한다.'
+  const shown = missed.targets.slice(0, 5).map(target => {
+    const lines = target.startLine === target.endLine ? `${target.startLine}` : `${target.startLine}-${target.endLine}`
+    const why = target.cause === 'limit' ? (target.omittedCandidates ? `생략한 후보 ${target.omittedCandidates.toLocaleString('en-US')}개` : '상한에 닿았다') : MISSED_CAUSE_TEXT[target.cause]
+    return `${codeSpan(`${target.path}:${lines}`)}(${why})`
+  })
+  const rest = missed.count - shown.length
+  return `후보를 다 받지 못한 대상 ${missed.count}개: ${shown.join(' · ')}${rest > 0 ? ` 외 ${rest}개` : ''} — 이 자리의 기존 구현은 따로 확인한다.`
 }
 
 /**
@@ -334,28 +448,42 @@ export function followupsSection({ facts, snapshot, tools, events }) {
   if (target.baseAhead > 0 && target.baseOverlapCount > 0) {
     items.push(`base ${codeSpan(target.base)}이 merge-base 뒤로 ${target.baseAhead}커밋 앞서 있고 이 브랜치와 같은 파일 ${target.baseOverlapCount}개를 바꿨다 — base를 따라잡은(rebase) 뒤 겹친 파일을 다시 리뷰하고 도구를 다시 돌린다.`)
   }
-  if (snapshot.drift?.length) items.push('검토 도중 대상이 바뀌었다 — 바뀐 뒤의 코드로 다시 리뷰한다.')
+  if (snapshot.drift?.length || snapshot.driftDetail) items.push(...driftFollowups(snapshot))
   if (target.outside?.files) {
     items.push(`검토하지 않은 변경 파일 ${target.outside.files}개(React 규칙이 다루지 않는 언어) — 이 리뷰의 판정에 들지 않았다. 그 변경은 해당 언어의 리뷰로 따로 확인한다.`)
   }
   const calls = toolCalls(tools)
+  const reviewed = reviewedTarget(events, calls)
+  for (const { call, tree } of offTargetCalls(calls, reviewed)) {
+    const why = {
+      changed: '도는 동안 대상이 바뀌어 어느 코드의 결과인지 정할 수 없다',
+      unmeasured: '끝난 뒤 대상을 다시 재지 못해 어느 코드의 결과인지 정할 수 없다',
+      other: '리뷰 대상과 다른 트리에서 돌았다',
+    }[tree.where]
+    items.push(`${codeSpan(call.name)}(호출 ${codeSpan(call.callId)})는 ${why} — 같은 명령${call.command ? `(${codeSpan(call.command)})` : ''}을 지금 코드에서 다시 돌려 확인한다.`)
+  }
   for (const call of unreceivedCalls(tools)) {
     items.push(`${codeSpan(call.name)}(호출 ${codeSpan(call.callId)})의 결과를 받지 못했다(${escapeProse(call.why)}) — 같은 명령${call.command ? `(${codeSpan(call.command)})` : ''}을 \`--detach\` 없이 다시 돌려 결과를 확인한다.`)
   }
   const uncompared = events.filter(event => event?.phase === 'tool.uncompared')
-  // 실패마다 다시 잴 방법을 C-6의 비교 규칙대로 고른다(`flow-steps.mjs`의 `failedToolsNotCompared`와 같은 규칙).
+  // 실패마다 다시 잴 방법을 C-6의 비교 규칙대로 고른다. 어느 실패를 남기고 어느 비교를 세는지는 `flow-steps.mjs`의
+  // `failedToolsNotCompared`와 같은 함수(`reviewedToolFailures`)가 정한다 — 같은 명령을 리뷰 대상에서 다시 돌려 통과한
+  // 실패는 남기지 않고, 도는 동안 대상이 바뀐 재실행 · 비교는 세지 않는다(PR #127 리뷰).
   // merge-base나 base 끝에서 쟀으면 풀렸다. 합친 트리에서 통과했으면 rebase 뒤 다시 잰다. 합친 트리에서도 실패했으면
   // baseline은 merge-base가 아니라 base 끝이다. 비교하지 않았으면 이유마다 다르다 — 추적하지 않는 파일만의 실패와 다시
   // 돌려 통과한 시간 초과는 실패로 세지 않으므로 다시 잴 것이 없다. 이유를 가리지 않고 모두 "merge-base에서 다시
   // 돌린다"고 적던 때에는 이 두 경우와 합친 트리의 실패에서 계약과 다른 일을 시켰다(PR #126 리뷰).
-  for (const call of calls.filter(one => !one.compares && (one.exit !== 0 || one.timedOut || one.spawnError))) {
+  for (const failure of reviewedToolFailures(calls, reviewed)) {
+    const call = failure.call
     const codes = new Set(uncompared.filter(event => event.callId === call.callId).map(event => event.reasonCode))
-    const comparisons = calls.filter(one => one.compares === call.callId && typeof one.exit === 'number')
-    const on = tree => comparisons.filter(one => one.tree === tree)
+    const on = tree => failure.comparisons.filter(one => one.tree === tree)
     const folder = codeSpan(call.packageRoot ?? '.')
+    const shaky = failure.unsettledComparisons.map(one => codeSpan(one.callId)).join(' · ')
+    const unreadable = failure.unreadable.map(one => codeSpan(one.callId)).join(' · ')
+    const again = `merge-base ${codeSpan(short(snapshot.target?.mergeBase))}를 꺼낸 트리의 같은 폴더(${folder})에서 같은 명령(${codeSpan(call.command)})을 다시 돌려 이 변경이 만든 실패인지 가린다.`
     if (on('merged').some(one => one.exit === 0)) {
       items.push(`${codeSpan(call.name)} 실패가 base에 합친 트리에서는 사라졌다 — rebase 뒤 다시 잰다.`)
-    } else if (on('merge-base').length || on('base-tip').length) {
+    } else if (comparisonAnswered(failure.comparisons)) {
       // 비교로 답이 나왔다 — 도구 실행 결과의 비교 줄이 그 답이다
     } else if (on('merged').length) {
       items.push(`${codeSpan(call.name)} 실패가 base에 합친 트리에서도 남았다 — 이 변경이 만든 실패인지는 base 끝${snapshot.target?.baseHead ? `(${codeSpan(short(snapshot.target.baseHead))})` : ''}을 꺼낸 트리의 같은 폴더(${folder})에서 같은 명령(${codeSpan(call.command)})을 돌려 가린다. 이때의 baseline은 merge-base가 아니라 base 끝이다.`)
@@ -363,6 +491,10 @@ export function followupsSection({ facts, snapshot, tools, events }) {
       // 실패로 세지 않는다(`steps/tool-results.md`) — 다시 잴 것이 없다. 도구 실행 결과가 그 이유를 적는다
     } else if (codes.has('prep-stage')) {
       items.push(`${codeSpan(call.name)}가 준비 단계에서 멈췄다 — \`도구 실행 결과\`의 복구 안내대로 고친 뒤 같은 명령(${codeSpan(call.command)}, 폴더 ${folder})을 다시 돌린다.`)
+    } else if (shaky) {
+      items.push(`${codeSpan(call.name)} 실패의 비교(호출 ${shaky})는 도는 동안 비교 트리가 바뀌었거나 끝난 뒤 재지 못해 비교로 세지 않았다 — ${again}`)
+    } else if (unreadable) {
+      items.push(`${codeSpan(call.name)} 실패의 비교(호출 ${unreadable})는 어느 트리에서 어떤 코드로 끝났는지 결과에 없어 비교로 세지 않았다 — ${again}`)
     } else {
       items.push(`${codeSpan(call.name)} 실패를 baseline과 비교하지 않았다 — merge-base ${codeSpan(short(snapshot.target?.mergeBase))}를 꺼낸 트리의 같은 폴더(${folder})에서 같은 명령(${codeSpan(call.command)})을 돌려 이 변경이 만든 실패인지 가린다.`)
     }

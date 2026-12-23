@@ -41,7 +41,7 @@ const candidate = extra => ({
  * 대상 저장소와 리포트 디렉터리를 만들고 preflight로 실행을 시작한다.
  * 모듈은 전부 `ok`로 끝나고 결과 파일이 있다. `04-state`에 열린 질문이 하나 있다.
  */
-const startedRun = (t, { candidates = [candidate()], verdicts = [{ candidateId: '04-3#1', disposition: 'upheld', reason: 'r' }] } = {}) => {
+const startedRun = (t, { candidates = [candidate()], verdicts = [{ candidateId: '04-3#1', disposition: 'upheld', reason: 'r' }], before } = {}) => {
   const repo = mkdtempSync(join(tmpdir(), 'snapshot-repo-'))
   const dir = mkdtempSync(join(tmpdir(), 'snapshot-dir-'))
   t.after(() => {
@@ -56,6 +56,7 @@ const startedRun = (t, { candidates = [candidate()], verdicts = [{ candidateId: 
   writeFileSync(join(repo, 'a.txt'), 'a\n')
   git('add', '-A')
   git('commit', '-qm', 'base')
+  before?.(repo)
   const started = spawnSync(process.execPath, [
     PREFLIGHT, '--dir', dir, '--run', RUN, '--rules', RULES, '--workflow', 'full',
     '--repo', repo, '--base', 'HEAD', '--host', 'test',
@@ -114,6 +115,50 @@ test('preflight 뒤에 작업 트리가 바뀌면 스냅숏이 그 사실을 남
   assert.equal(saved.target.worktree, 'clean', '대상은 시작할 때 기록한 값이다')
   assert.deepEqual(saved.drift.map(entry => entry.field), ['worktree'])
   assert.match(out.stdout, /검토 도중 대상이 바뀌었다/)
+})
+
+// 2026-12-22 storage-mesh-sort 실행: 리포트가 무엇이 바뀌었는지 말하지 않았다. 스크립트가 시작한 커밋 뒤로 바뀐 파일과 리뷰 범위를 읽어 싣는다.
+test('preflight 뒤에 커밋이 들어오면 바뀐 파일 · 커밋 수 · 그 파일의 지적을 스냅숏에 싣는다', t => {
+  const { repo, dir, timing } = startedRun(t)
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, stdio: 'ignore' })
+  writeFileSync(join(repo, 'a.txt'), 'committed during review\n')
+  git('commit', '-qam', 'during review')
+  writeFileSync(join(repo, 'c.txt'), 'new\n')
+  const out = snapshot(dir, repo, ['--verification-state', 'ran'])
+  assert.equal(out.status, 0, out.stderr)
+  const saved = savedSnapshot(timing).value
+  assert.deepEqual(saved.drift.map(entry => entry.field), ['head', 'worktree'])
+  assert.deepEqual(
+    [saved.driftDetail.files, saved.driftDetail.newCommits, saved.driftDetail.findings, saved.driftDetail.inScope, saved.driftDetail.verified],
+    [['a.txt', 'c.txt'], 1, ['04-3#1'], [], false],
+  )
+  assert.match(out.stdout, /바뀐 파일 2개\(시작 때의 작업 트리\(커밋하지 않은 변경 포함\)와 지금 작업 트리를 견줬다\): `a\.txt` · `c\.txt` — 리뷰 범위 안 0개\. 그 파일에 있는 지적: `04-3` `a\.txt:1`\./)
+})
+
+// PR #127 리뷰 2: 시작한 커밋과 지금을 견주면, 시작 때 고쳐 둔 파일을 도중에 되돌린 것이 「바뀐 파일 0개 — 다시 리뷰할 파일은
+// 없다」로 나왔다. 스냅숏은 preflight가 남긴 시작 때의 작업 트리(`target.json`)와 지금을 견준다.
+test('시작 때 고쳐 둔 파일을 도중에 되돌리면 그 파일을 바뀐 파일로 싣는다 — 시작 때 상태를 모르면 모른다고 적는다', t => {
+  const { repo, dir, timing } = startedRun(t, { before: repo => writeFileSync(join(repo, 'a.txt'), 'dirty at start\n') })
+  writeFileSync(join(repo, 'a.txt'), 'a\n')
+  const out = snapshot(dir, repo, ['--verification-state', 'ran'])
+  assert.equal(out.status, 0, out.stderr)
+  const saved = savedSnapshot(timing).value
+  assert.deepEqual(saved.drift.map(entry => entry.field), ['worktree'])
+  assert.deepEqual([saved.driftDetail.files, saved.driftDetail.findings], [['a.txt'], ['04-3#1']])
+  assert.doesNotMatch(out.stdout, /다시 리뷰할 파일은 없다/)
+  // 시작 때 상태 파일이 없으면(예전 실행) 바뀐 파일을 모른다고 적는다 — 시작한 커밋과 견준 0개를 싣지 않는다
+  rmSync(join(timing, `${RUN}.target.json`))
+  assert.equal(snapshot(dir, repo, ['--verification-state', 'ran']).status, 0)
+  assert.equal(savedSnapshot(timing).value.driftDetail.files, null)
+})
+
+// PR #127 리뷰 5: `--repo`를 주지 않으면 부른 폴더를 쟀다. 리뷰를 시작한 저장소 폴더(`run.start`의 `repoPath`)를 잰다.
+test('--repo를 주지 않으면 리뷰를 시작한 저장소 폴더를 잰다', t => {
+  const { repo, dir, timing } = startedRun(t)
+  writeFileSync(join(repo, 'a.txt'), 'edited after preflight\n')
+  const out = spawnSync(process.execPath, [SCRIPT, '--dir', dir, '--run', RUN, '--rules', RULES, '--verification-state', 'ran'], { cwd: dir, encoding: 'utf8' })
+  assert.equal(out.status, 0, out.stderr)
+  assert.deepEqual(savedSnapshot(timing).value.drift.map(entry => entry.field), ['worktree'])
 })
 
 test('검증 대상이 있는데 판정 파일이 없으면 멈춘다 — 검증 실패로 조용히 채우지 않는다', t => {

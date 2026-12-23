@@ -321,9 +321,14 @@ const identity = (() => {
   try {
     // 리포트 디렉터리는 뺀다. 기본 저장 위치는 대상 저장소 안이고, 이 실행이 거기 쓰는
     // 기록이 대상을 바꾼 것으로 보이면 안 된다.
-    const target = currentTarget(repo, { exclude: runOutputs(dir, run) })
+    // 자리별 상태(`entries`)도 받는다 — 스냅숏이 검토 도중 바뀐 파일을 시작 때의 작업 트리와 견준다(`target.json`)
+    const target = currentTarget(repo, { exclude: runOutputs(dir, run), withEntries: true })
     const { remote, root } = repoIdentity(repo)
-    return { runId: newRunId(), ...target, remote, root, rulesDigest: rulesDigest(rules) }
+    // 리뷰를 시작한 저장소 폴더. 같은 저장소의 다른 worktree는 root commit이 같아 `repoRoot`로 가를 수 없다 — 단계 끝의
+    // 대상은 이 폴더에서 잰다(PR #127 리뷰: 비교할 트리에서 부른 `dispatch.end`가 그쪽 HEAD를 남겼다)
+    const top = git(['rev-parse', '--show-toplevel'])
+    if (typeof top !== 'string') throw new Error(top.error)
+    return { runId: newRunId(), ...target, remote, root, repoPath: resolve(top), rulesDigest: rulesDigest(rules) }
   } catch (error) {
     die(`리뷰 대상을 식별하지 못했다: ${String(error.stderr || error.message).trim()}`)
   }
@@ -377,6 +382,7 @@ const logged = (() => {
     // 원격이 없으면 필드를 비워 둔다. 없는 값을 지어 넣지 않는다.
     ...(identity.remote ? { repo: identity.remote } : {}),
     repoRoot: identity.root,
+    repoPath: identity.repoPath,
     rulesDigest: identity.rulesDigest,
     // 선택 패스가 있는 워크플로우만 남긴다. 없는 워크플로우에 `off`를 적으면 "끌 수 있었는데
     // 껐다"로 읽힌다.
@@ -398,6 +404,12 @@ const logged = (() => {
   }
   // 범위도 여기서 남긴다(C-5·C-9). 목록은 producer 프롬프트에 그대로 쓰도록 파일로 둔다.
   try {
+    // 시작 때 작업 트리가 시작한 커밋과 달랐던 자리와 그 내용 id. 스냅숏과 단계 끝의 측정이 검토 도중 바뀐 파일을 이것과
+    // 견준다 — 시작한 커밋과 견주면 시작 때 고쳐 둔 파일을 도중에 되돌린 것을 놓친다(PR #127 리뷰). 지문(`worktree`)은
+    // 이 목록으로 다시 계산되므로, 읽는 쪽이 `run.start`와 같은 상태인지 확인한다.
+    writeTextAtomic(join(dir, '.timing', `${run}.target.json`), `${JSON.stringify({
+      schemaVersion: 1, runId: identity.runId, head: identity.head, worktree: identity.worktree, entries: identity.entries,
+    })}\n`)
     writeTextAtomic(join(dir, '.timing', `${run}.scope.json`), `${JSON.stringify({
       schemaVersion: 1, runId: identity.runId, mergeBase, head: identity.head, files: scope.files, excluded: scope.excluded,
       outside: scope.outside, otherApps: scope.otherApps,
