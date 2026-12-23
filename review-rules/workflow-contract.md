@@ -1557,7 +1557,7 @@ UTF-16 파일도 읽는다 — PowerShell 5.1의 `Set-Content -Encoding UTF8`은
 
 | `--phase` | 시점 | `--set`/`--data`에 담는 것 |
 |---|---|---|
-| `run.start` | 가장 먼저 | `host`, (오케스트레이터가 자기 모델 ID를 알면) `model`, `rules`(해석된 RULES_DIR), `version`, `branch`, `changedFiles` · 무엇을 리뷰하는지(C-10): `runId`, `base`, `head`, `worktree`, `dirtyFiles`, `repo`, `repoRoot`, `rulesDigest` · 선택 패스를 켰는지: `correctness`(`on`/`off`, 선택 패스가 있는 워크플로우만) · 한도(C-12): `maxTasks`, `maxDurationSec`(준 것만), `staleAfterSec` · (새 실행으로 이어 받았으면) `continues` · (이전 리뷰와 비교하면, C-13) `previousSnapshot`, `previousRunId`, `previousSha256` · base 앞섬(C-6): `baseAhead`(merge-base 뒤 base의 커밋 수), (같은 파일을 바꿨으면) `baseOverlapCount`, `baseOverlap`(20개까지) · (의존성 매니페스트를 바꿨으면) `dependencyFiles` · `baseHead`(base 끝 SHA — 시작할 때 한 번 해석한다. 없으면 "base 끝 SHA 미기록") · (full이면, C-6C) `reuseSearch`(`planned`) · (full이면, C-6) `toolRun`(`required`) · (full이면) `verify`(교차검증 모드 `selective`/`exhaustive`/`off` — 검증 준비가 플래그 없이 이 값을 쓰고, 흐름이 이 값으로 검증 단계를 건너뛸지 정한다) · (사용자가 다른 언어를 정했으면) `language` — preflight가 쓴다 |
+| `run.start` | 가장 먼저 | `host`, (오케스트레이터가 자기 모델 ID를 알면) `model`, `rules`(해석된 RULES_DIR), `version`, `branch`, `changedFiles` · 무엇을 리뷰하는지(C-10): `runId`, `base`, `head`, `worktree`, `dirtyFiles`, `repo`, `repoRoot`, `repoPath`(리뷰를 시작한 저장소 폴더 — 단계 끝의 대상과 스냅숏이 이 폴더를 잰다), `rulesDigest` · 선택 패스를 켰는지: `correctness`(`on`/`off`, 선택 패스가 있는 워크플로우만) · 한도(C-12): `maxTasks`, `maxDurationSec`(준 것만), `staleAfterSec` · (새 실행으로 이어 받았으면) `continues` · (이전 리뷰와 비교하면, C-13) `previousSnapshot`, `previousRunId`, `previousSha256` · base 앞섬(C-6): `baseAhead`(merge-base 뒤 base의 커밋 수), (같은 파일을 바꿨으면) `baseOverlapCount`, `baseOverlap`(20개까지) · (의존성 매니페스트를 바꿨으면) `dependencyFiles` · `baseHead`(base 끝 SHA — 시작할 때 한 번 해석한다. 없으면 "base 끝 SHA 미기록") · (full이면, C-6C) `reuseSearch`(`planned`) · (full이면, C-6) `toolRun`(`required`) · (full이면) `verify`(교차검증 모드 `selective`/`exhaustive`/`off` — 검증 준비가 플래그 없이 이 값을 쓰고, 흐름이 이 값으로 검증 단계를 건너뛸지 정한다) · (사용자가 다른 언어를 정했으면) `language` — preflight가 쓴다 |
 | `run.resume` | 멈춘 실행을 이어 갈 때 (`review-tasks.mjs resume`이 쓴다) | 새 구간의 `maxTasks`·`maxDurationSec`·`staleAfterSec`, 다시 잰 `head`·`worktree` |
 | `scope.done` | 범위 확정(C-4) — `/code-review-full`은 **preflight가 남긴다**(C-5의 이름 규칙으로 센 수) | `files`, `excluded` · React 규칙이 다루지 않는 언어(C-5): `outside`(0이어도 남긴다 — 없으면 가르지 않은 예전 실행), (다른 언어 앱이 있으면) `otherApps`(`{ root, manifest, files }`) |
 | `modules.planned` | 적용 모듈 확정(C-3) | `candidates`, `applied`(적용한 **번호 모듈** 수 — Props·수학·예외·정확성 패스는 세지 않는다. `fast`는 리뷰어 하나(`fast`)라 둘 다 1이다. 후보 수를 넘으면 스크립트가 거부한다. 스냅숏의 `적용 N개`는 패스 전부를 센 수라 다르다) · `skipped`, `unknown`(중첩, `--data-file`) |
@@ -2007,10 +2007,20 @@ preflight가 `run.start`에 다음을 함께 남긴다(`scripts/lib/run-identity
   코드(대상 뒤에 들어온 수정)를 반박 근거로 쓰지 않는다**를 적는다. 판정에 필요한 줄이 다르면 `needs-context`다
 - 스냅숏이 다시 잰 값으로 `drift`를 남기고, 리포트 `판정`에 그 줄을 옮긴다(아래)
 - **무엇이 · 언제 바뀌었는지도 남긴다.** `dispatch.end` · `crossverify.end` · `synthesis.end`를 남길 때 `review-timeline.mjs`가
-  그때의 `head` · `worktree`를 재서 `target`으로 붙인다(부른 폴더가 `run.start`의 `repoRoot`와 같은 저장소일 때만, 넘긴 값은
-  버린다). 스냅숏은 `head`나 `worktree`가 바뀌었으면 `driftDetail`에 시작한 커밋 뒤로 바뀐 파일, 리뷰 범위와 겹치는 파일,
-  그 파일에 있는 지적, 단계 끝마다 대상이 시작 때와 같았는지를 싣는다. 리포트는 `판정`에 마지막으로 같았던 단계와 처음
-  달라진 단계를, `실행 계획`에 파일 목록을, `미해결 / 후속 확인`에 다시 리뷰할 파일과 바뀐 파일에 있는 지적을 적는다.
+  리뷰를 시작한 저장소 폴더(`run.start`의 `repoPath`)의 `head` · `worktree`를 재서 `target`으로 붙인다. 이 줄을 부른 폴더가
+  아니다 — 같은 저장소의 다른 worktree(비교할 트리)는 root commit이 같아 `repoRoot`로 가를 수 없다. 그 폴더가 같은 저장소일
+  때만 재고, `repoPath`가 없는 예전 기록은 재지 않으며, 넘긴 값은 버린다. 시작 때와 다르면 그때 바뀐 파일(`files` 최대
+  1,000개 · `fileCount`, 재지 못했으면 둘 다 `null`)도 붙인다
+- **바뀐 파일은 시작 때의 작업 트리와 견준다.** preflight가 시작 때 작업 트리가 시작한 커밋과 달랐던 자리와 그 내용 id를
+  `.timing/<리포트 basename>.target.json`(`runId` · `head` · `worktree` · `entries`)에 남긴다. 읽는 쪽은 `runId` · `head` ·
+  `worktree`가 `run.start`와 같고 `entries`로 다시 계산한 지문이 `worktree`와 같을 때만 쓰고, 아니면 바뀐 파일을 모른다고
+  적는다. 시작한 커밋과 견주면 시작 때 고쳐 둔 파일을 도중에 되돌린 것이 「다시 리뷰할 파일은 없다」로 나왔다(PR #127 리뷰)
+- 스냅숏은 끝의 `head`나 `worktree`가 시작 때와 다르거나 **단계 끝에 잰 대상이 시작 때와 달랐으면** `driftDetail`에 바뀐
+  파일(끝에 잰 목록과 단계 끝에 잰 목록을 합친다), 리뷰 범위와 겹치는 파일, 그 파일에 있는 지적, 단계 끝마다 대상이 시작 때와
+  같았는지, 검증을 돌렸는지를 싣는다. 끝에 되돌아왔어도 단계 끝에 본 변경은 싣는다 — 그 사이에 코드를 읽은 쪽이 바뀐 코드를
+  읽었을 수 있다. 리포트는 `판정`에 마지막으로 같았던 단계와 처음 달라진 단계를, `실행 계획`에 파일 목록을, `미해결 / 후속
+  확인`에 다시 리뷰할 파일과 바뀐 파일에 있는 지적을 적는다. 시작 때 코드를 읽었다고 적는 쪽은 기록으로 정한다 — 리뷰어는
+  모듈 리뷰에서, 검증자는 검증을 돌린 실행(`verify.start`가 있다)의 검증에서 읽고, 종합은 코드를 다시 읽지 않는다.
   2026-12-22 storage-mesh-sort 실행은 종합이 끝난 뒤 리뷰 범위 안 파일 2개를 바꾼 커밋이 들어왔는데, 리포트는 「이 판정은 한
   시점의 코드에 대한 것이 아니다 — 바뀐 뒤의 코드로 다시 리뷰한다」만 적었다
 
@@ -2031,7 +2041,7 @@ node <RULES_DIR>/../scripts/review-snapshot.mjs --dir <리포트 디렉터리> -
 | `run` | `runId`, 리포트 basename, 워크플로우, 플러그인 버전, 규칙 경로·digest, 규칙 문서별 digest(`ruleDocs` — C-13), host, 시작 시각, (이어 받았으면) `continues` |
 | `target` | `run.start`가 기록한 대상 |
 | `drift` | 스냅숏을 쓸 때 다시 잰 HEAD·작업 트리·규칙 digest 중 기록과 다른 것 |
-| `driftDetail` | HEAD나 작업 트리가 바뀐 실행에만 — 시작한 커밋과 지금 작업 트리 사이에 다른 파일(`files` 최대 100개 · `fileCount`, 재지 못했으면 둘 다 `null`), 쌓인 커밋 수(`newCommits` — 시작한 커밋이 조상이 아니면 `null`), 시작 때 작업 트리가 깨끗하지 않았는지(`startDirty`), 리뷰 범위와 겹치는 파일(`inScope`), 바뀐 파일에 있는 지적(`findings` — `candidateId`), 단계 끝마다 대상이 시작 때와 같았는지(`checkpoints`) |
+| `driftDetail` | 끝의 HEAD나 작업 트리가 바뀌었거나 단계 끝에 잰 대상이 시작 때와 달랐던 실행에만 — 시작 때의 작업 트리와 내용이 달라진 파일(`files` 최대 100개 · `fileCount`, 끝에 잰 목록과 단계 끝에 잰 목록을 합친다. 하나라도 재지 못했으면 둘 다 `null`), 쌓인 커밋 수(`newCommits` — 끝이 시작 때와 같거나 시작한 커밋이 조상이 아니면 `null`), 검증을 돌렸는지(`verified`), 리뷰 범위와 겹치는 파일(`inScope`), 바뀐 파일에 있는 지적(`findings` — `candidateId`), 단계 끝마다 대상이 시작 때와 같았는지(`checkpoints`) |
 | `status` | `complete` · `partial` · `failed` |
 | `scope` | 모듈마다 `ok` · `failed` · `missing` · `skipped` · `unknown`과 사유, 그리고 그 수 |
 | `dispatch` | 시작된 시도 수, 한도(`maxTasks`·`maxDurationSec`, 없으면 `null`), 이어 간 구간 수(`resumed`), 마지막 구간의 멈춤(`halted` — `reason`·`at`, 없으면 `null`) (C-12) |

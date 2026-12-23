@@ -776,9 +776,10 @@ test('리뷰 에이전트가 없어 멈춘 실행은 검토하지 않았다고 �
 // 무엇이 바뀌었는지(파일 · 리뷰 범위 · 그 파일의 지적)와 언제 바뀌었는지(단계 끝에 잰 대상)를 스냅숏이 싣는다.
 const AFTER = '9'.repeat(40)
 const checkpoint = (phase, sinceStartSec, head = HEAD, worktree = 'clean') => ({ phase, sinceStartSec, target: { head, worktree } })
-const driftRun = (checkpoints, extra = {}) => fixture({
+// 검증을 돌린 실행이 기본이다(`verify.start`가 있다) — 검증자가 코드를 읽었는지는 이 줄로 가른다
+const driftRun = (checkpoints, { verified = true, ...extra } = {}) => fixture({
   events: [runStart({ worktree: 'clean', dirtyFiles: 0 }), planned([{ module: 'math', reasonCode: 'no-linear-algebra', reason: '행렬 연산이 없다' }]),
-    ...ALL.filter(name => name !== 'math').map(name => done(name)), ...checkpoints],
+    ...ALL.filter(name => name !== 'math').map(name => done(name)), ...(verified ? [{ phase: 'verify.start', task: 'v-1', attempt: 1 }] : []), ...checkpoints],
   current: { head: AFTER, worktree: 'clean', dirtyFiles: 0, rulesDigest: DIGEST },
   driftChanges: { files: ['src/z.ts', 'src/a.ts', 'docs/x.md'], newCommits: 1 },
   scopeFiles: ['src/a.ts', 'src/b.ts', 'src/z.ts'],
@@ -788,7 +789,7 @@ const driftRun = (checkpoints, extra = {}) => fixture({
 test('검토 도중 대상이 바뀌면 바뀐 파일 · 리뷰 범위와 겹치는 파일 · 그 파일의 지적 · 단계 끝에 잰 대상을 싣는다', () => {
   const snapshot = buildSnapshot(driftRun([checkpoint('dispatch.end', 833), checkpoint('crossverify.end', 967), checkpoint('synthesis.end', 1065)]))
   assert.deepEqual(snapshot.driftDetail, {
-    files: ['docs/x.md', 'src/a.ts', 'src/z.ts'], fileCount: 3, newCommits: 1, startDirty: false,
+    files: ['docs/x.md', 'src/a.ts', 'src/z.ts'], fileCount: 3, newCommits: 1, verified: true,
     inScope: ['src/a.ts', 'src/z.ts'], findings: ['04-3#1'],
     checkpoints: [
       { phase: 'dispatch.end', sinceStartSec: 833, same: true },
@@ -799,7 +800,7 @@ test('검토 도중 대상이 바뀌면 바뀐 파일 · 리뷰 범위와 겹치
   assert.deepEqual(snapshotProblems(snapshot), [])
   const md = renderSnapshotMarkdown(snapshot)
   assert.match(md, /\*\*검토 도중 대상이 바뀌었다\*\* — head `aaaaaaaaaaaa` → `999999999999`\(커밋 1개\)\. 종합 끝\(1,065초\)까지 대상은 시작 때와 같았다 — 리뷰어와 검증자는 시작 때 코드를 읽었다\. 바뀐 것은 그 뒤다\./)
-  assert.match(md, /바뀐 파일 3개\(시작한 커밋과 지금 작업 트리를 견줬다\): `docs\/x\.md` · `src\/a\.ts` · `src\/z\.ts` — 리뷰 범위 안 2개\. 그 파일에 있는 지적: `04-3` `src\/a\.ts:3`\./)
+  assert.match(md, /바뀐 파일 3개\(시작 때의 작업 트리\(커밋하지 않은 변경 포함\)와 지금 작업 트리를 견줬다\): `docs\/x\.md` · `src\/a\.ts` · `src\/z\.ts` — 리뷰 범위 안 2개\. 그 파일에 있는 지적: `04-3` `src\/a\.ts:3`\./)
   assert.match(md, /단계 끝에 잰 대상: 모듈 리뷰 끝\(833초\) 같음 · 검증 끝\(967초\) 같음 · 종합 끝\(1,065초\) 같음\./)
   assert.doesNotMatch(md, /한 시점의 코드에 대한 것이 아니다/)
 })
@@ -809,20 +810,61 @@ test('처음 달라진 단계를 적는다 — 그 앞 단계는 시작 때 코�
   assert.match(md, /모듈 리뷰 끝\(833초\)까지는 시작 때와 같았고 검증 끝\(967초\)에는 바뀌어 있었다 — 리뷰어는 시작 때 코드를 읽었고, 검증자는 바뀐 코드를 읽었을 수 있다\./)
   assert.match(md, /단계 끝에 잰 대상: 모듈 리뷰 끝\(833초\) 같음 · 검증 끝\(967초\) 다름 · 종합 끝\(1,065초\) 다름\./)
   const early = renderSnapshotMarkdown(buildSnapshot(driftRun([checkpoint('dispatch.end', 833, AFTER)])))
-  assert.match(early, /모듈 리뷰 끝\(833초\)에 이미 바뀌어 있었다 — 리뷰어가 시작 때 코드와 바뀐 코드 중 어느 쪽을 읽었는지 기록으로 가를 수 없다\./)
+  // 모듈 리뷰 끝에 이미 바뀌어 있었으면 그 뒤에 코드를 읽은 검증자도 어느 쪽을 읽었는지 모른다
+  assert.match(early, /모듈 리뷰 끝\(833초\)에 이미 바뀌어 있었다 — 리뷰어와 검증자가 시작 때 코드와 바뀐 코드 중 어느 쪽을 읽었는지 기록으로 가를 수 없다\./)
 })
 
-test('단계 끝에 잰 대상이 없거나 바뀐 파일을 재지 못했으면 모른다고 적는다 — 시작 때 작업 트리가 깨끗하지 않았으면 그것도 적는다', () => {
+// PR #127 리뷰 8: 검증을 끈 실행(`--verification-state disabled`)에도 「리뷰어와 검증자는 시작 때 코드를 읽었다」가 나왔다. 코드를
+// 읽은 쪽은 기록(`verify.start`)으로 정하고, 종합은 코드를 다시 읽지 않는다(`steps/synthesis.md`).
+test('검증을 돌리지 않은 실행은 검증자가 코드를 읽었다고 적지 않는다 — 종합은 코드를 다시 읽지 않는다', () => {
+  const unverified = buildSnapshot(driftRun([checkpoint('dispatch.end', 833), checkpoint('synthesis.end', 1065)], { verified: false }))
+  assert.equal(unverified.driftDetail.verified, false)
+  const md = renderSnapshotMarkdown(unverified)
+  assert.match(md, /종합 끝\(1,065초\)까지 대상은 시작 때와 같았다 — 리뷰어는 시작 때 코드를 읽었다\. 바뀐 것은 그 뒤다\./)
+  assert.doesNotMatch(md, /검증자/)
+  // 종합 끝에서야 달라졌으면 바뀐 코드를 읽은 단계는 없다
+  const late = renderSnapshotMarkdown(buildSnapshot(driftRun([checkpoint('dispatch.end', 833), checkpoint('synthesis.end', 1065, AFTER)], { verified: false })))
+  assert.match(late, /모듈 리뷰 끝\(833초\)까지는 시작 때와 같았고 종합 끝\(1,065초\)에는 바뀌어 있었다 — 리뷰어는 시작 때 코드를 읽었다\. 그 뒤에 코드를 읽은 단계는 없다 — 종합은 코드를 다시 읽지 않는다\./)
+  // 검증을 돌렸으면 그 사이의 검증자가 바뀐 코드를 읽었을 수 있다
+  const verified = renderSnapshotMarkdown(buildSnapshot(driftRun([checkpoint('dispatch.end', 833), checkpoint('synthesis.end', 1065, AFTER)])))
+  assert.match(verified, /— 리뷰어는 시작 때 코드를 읽었고, 검증자는 바뀐 코드를 읽었을 수 있다\./)
+})
+
+// PR #127 리뷰 3: 시작 때 깨끗했던 대상이 모듈 리뷰 끝에 바뀌어 있다가 스냅숏 전에 되돌아오면 drift가 비고 driftDetail도 없었다.
+// 단계 끝에 이미 본 변경은 끝에 되돌아왔어도 싣는다 — 바뀐 파일은 그 단계 끝에 잰 목록이다.
+test('단계 끝에 바뀌어 있다가 끝에 되돌아왔어도 검토 도중 바뀐 것을 싣는다', () => {
+  const moved = (phase, sinceStartSec, files) => ({ phase, sinceStartSec, target: { head: AFTER, worktree: 'clean', files, fileCount: files?.length ?? null } })
+  const back = { current: { head: HEAD, worktree: 'clean', dirtyFiles: 0, rulesDigest: DIGEST }, driftChanges: null }
+  const snapshot = buildSnapshot(driftRun([moved('dispatch.end', 833, ['src/a.ts']), moved('crossverify.end', 967, ['src/a.ts', 'docs/x.md']), checkpoint('synthesis.end', 1065)], back))
+  assert.deepEqual(snapshot.drift, [])
+  assert.deepEqual([snapshot.driftDetail.files, snapshot.driftDetail.fileCount, snapshot.driftDetail.newCommits, snapshot.driftDetail.inScope, snapshot.driftDetail.findings],
+    [['docs/x.md', 'src/a.ts'], 2, null, ['src/a.ts'], ['04-3#1']])
+  assert.deepEqual(snapshotProblems(snapshot), [])
+  const md = renderSnapshotMarkdown(snapshot)
+  assert.match(md, /\*\*검토 도중 대상이 바뀌었다\*\* — 도중에 바뀌었다가 지금은 시작 때와 같다\(HEAD · 작업 트리\)\. 모듈 리뷰 끝\(833초\)에 이미 바뀌어 있었다/)
+  assert.match(md, /단계 끝에 잰 대상: 모듈 리뷰 끝\(833초\) 다름 · 검증 끝\(967초\) 다름 · 종합 끝\(1,065초\) 같음\./)
+  // 한 단계라도 바뀐 파일을 재지 못했거나 목록이 잘렸으면 합친 목록을 믿을 수 없다 — 모른다고 적는다
+  assert.equal(buildSnapshot(driftRun([moved('dispatch.end', 833, null), checkpoint('synthesis.end', 1065)], back)).driftDetail.files, null)
+  const cut = { phase: 'dispatch.end', sinceStartSec: 833, target: { head: AFTER, worktree: 'clean', files: ['src/a.ts'], fileCount: 1001 } }
+  assert.equal(buildSnapshot(driftRun([cut], back)).driftDetail.fileCount, null)
+  // 끝까지 바뀌어 있었으면 끝의 목록과 단계 끝의 목록을 합친다
+  const both = buildSnapshot(driftRun([moved('dispatch.end', 833, ['src/b.ts'])]))
+  assert.deepEqual(both.driftDetail.files, ['docs/x.md', 'src/a.ts', 'src/b.ts', 'src/z.ts'])
+  // 단계 끝이 모두 같고 끝도 같으면 싣지 않는다
+  assert.equal(buildSnapshot(driftRun([checkpoint('dispatch.end', 833)], back)).driftDetail, undefined)
+})
+
+test('단계 끝에 잰 대상이 없거나 바뀐 파일을 재지 못했으면 모른다고 적는다', () => {
   const unknown = buildSnapshot(driftRun([], { driftChanges: null }))
   assert.deepEqual([unknown.driftDetail.files, unknown.driftDetail.fileCount, unknown.driftDetail.findings, unknown.driftDetail.checkpoints], [null, null, [], []])
   assert.deepEqual(snapshotProblems(unknown), [])
   const md = renderSnapshotMarkdown(unknown)
   assert.match(md, /언제 바뀌었는지는 기록에 없다 — 단계가 끝날 때 잰 대상이 없다\./)
   assert.match(md, /바뀐 파일은 재지 못했다\./)
+  // 시작 때 커밋하지 않은 변경이 있었어도 바뀐 파일은 시작 때와 견준 것이다 — 그때 바뀌어 있던 파일이 섞였다고 적지 않는다
   const dirty = buildSnapshot(driftRun([], { events: [runStart(), ...ALL.map(name => done(name))], scopeFiles: null }))
-  assert.equal(dirty.driftDetail.startDirty, true)
   assert.equal(dirty.driftDetail.inScope, null)
-  assert.match(renderSnapshotMarkdown(dirty), /바뀐 파일 3개\(시작한 커밋과 지금 작업 트리를 견줬다 — 시작할 때 이미 커밋하지 않은 변경이 있어, 그때 바뀌어 있던 파일도 섞여 있다\)/)
+  assert.match(renderSnapshotMarkdown(dirty), /바뀐 파일 3개\(시작 때의 작업 트리\(커밋하지 않은 변경 포함\)와 지금 작업 트리를 견줬다\)/)
   // 규칙 문서만 바뀌었으면 대상 파일을 견줄 일이 없다
   assert.equal(buildSnapshot(fixture({ current: { head: HEAD, worktree: WORKTREE, dirtyFiles: 2, rulesDigest: `sha256:${'d'.repeat(64)}` } })).driftDetail, undefined)
   // 손으로 고친 값은 계약 검사가 잡는다

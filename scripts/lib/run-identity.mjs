@@ -161,20 +161,36 @@ const excludedPaths = (top, exclude) => exclude
   .map(rel => rel.split('\\').join('/').replace(/\/+$/, ''))
 
 /**
- * 시작한 커밋(`from`) 뒤로 바뀐 파일과 그 뒤에 쌓인 커밋 수 — 검토 도중 대상이 바뀌었을 때 무엇이 바뀌었는지를 리포트에 적으려고 잰다.
- * 2026-12-22 storage-mesh-sort 실행의 리포트는 「검토 도중 대상이 바뀌었다」만 적었다.
+ * 검토 도중 바뀐 파일과 시작한 커밋(`from`) 뒤에 쌓인 커밋 수 — 검토 도중 대상이 바뀌었을 때 무엇이 바뀌었는지를 리포트에
+ * 적으려고 잰다. 2026-12-22 storage-mesh-sort 실행의 리포트는 「검토 도중 대상이 바뀌었다」만 적었다.
  *
- * - 파일은 `from`의 트리와 **지금 작업 트리**를 견준다 — 그 뒤에 커밋했든 안 했든 내용이 다르면 든다. 추적하지 않는 파일도 든다.
- *   `currentTarget`처럼 `exclude`(이 실행이 쓰는 기록)는 뺀다
+ * - 파일은 **시작 때의 작업 트리**(`startEntries` — preflight가 잰, 시작한 커밋과 달랐던 자리)와 **지금 작업 트리**를
+ *   견준다. 그 뒤에 커밋했든 안 했든 내용이 다르면 든다. 추적하지 않는 파일도 든다. `currentTarget`처럼 `exclude`(이
+ *   실행이 쓰는 기록)는 뺀다. 처음에는 시작한 커밋과 지금을 견줘, 시작 때 고쳐 둔 파일을 도중에 되돌리면 바뀐 파일
+ *   0개로 「다시 리뷰할 파일은 없다」고 했다(PR #127 리뷰)
+ * - `startEntries`가 배열이 아니면(시작 때 상태를 모른다) 파일을 재지 않는다 — `files: null`. 시작 때 깨끗했으면 `[]`다
  * - 커밋 수는 `from`이 지금 HEAD의 조상일 때만 센다. 아니면(rebase · amend · reset) `null`이다
  */
-export function changedSince(repo, from, { exclude = [] } = {}) {
+export function changedSince(repo, from, { exclude = [], startEntries } = {}) {
   const top = git(repo, ['rev-parse', '--show-toplevel']).trim()
-  const skip = excludedPaths(top, exclude)
-  const keep = path => !skip.some(rel => path === rel || path.startsWith(`${rel}/`))
-  const tracked = git(top, ['diff', from, '--name-only', '-z', '--no-renames', '--ignore-submodules=none']).split('\0').filter(Boolean)
-  const untracked = git(top, ['ls-files', '--others', '--exclude-standard', '-z', '--full-name']).split('\0').filter(Boolean)
-  const files = [...new Set([...tracked, ...untracked])].filter(keep).sort()
+  const keep = keepOutside(top, exclude)
+  let files = null
+  if (Array.isArray(startEntries)) {
+    const atStart = new Map(startEntries.map(([path, mode, id]) => [path, { mode, id }]))
+    // 시작한 커밋과 지금이 다른 자리와 시작 때 시작한 커밋과 달랐던 자리 — 둘 다 아닌 자리는 시작 때도 지금도 시작한 커밋과 같다
+    const tracked = git(top, ['diff', from, '--name-only', '-z', '--no-renames', '--ignore-submodules=none']).split('\0').filter(Boolean)
+    const untracked = git(top, ['ls-files', '--others', '--exclude-standard', '-z', '--full-name']).split('\0').filter(Boolean)
+    const candidates = [...new Set([...tracked, ...untracked, ...atStart.keys()])].filter(keep)
+    const now = worktreeEntries(top, keep)
+    const head = git(top, ['rev-parse', 'HEAD']).trim()
+    const startTree = treeEntries(top, from, candidates.filter(path => !atStart.has(path)))
+    const nowTree = treeEntries(top, head, candidates.filter(path => !now.has(path)))
+    // 지운 파일과 없는 파일은 같은 상태다
+    const state = entry => (!entry || entry.id === 'deleted' ? 'absent' : `${entry.mode} ${entry.id}`)
+    files = candidates
+      .filter(path => state(atStart.get(path) ?? startTree.get(path)) !== state(now.get(path) ?? nowTree.get(path)))
+      .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
+  }
   let newCommits = null
   try {
     git(top, ['merge-base', '--is-ancestor', from, 'HEAD'])
@@ -183,6 +199,34 @@ export function changedSince(repo, from, { exclude = [] } = {}) {
     newCommits = null
   }
   return { files, newCommits }
+}
+
+/** `rev`의 트리에서 `paths`의 mode와 id — 없는 경로는 싣지 않는다. 경로를 글자 그대로 찾는다(`*` 같은 글자를 패턴으로 읽지 않는다). */
+function treeEntries(top, rev, paths) {
+  const entries = new Map()
+  for (let at = 0; at < paths.length; at += 100) {
+    const out = git(top, ['--literal-pathspecs', 'ls-tree', '-r', '-z', '--full-tree', rev, '--', ...paths.slice(at, at + 100)])
+    for (const line of out.split('\0').filter(Boolean)) {
+      const tab = line.indexOf('\t')
+      const [mode, , id] = line.slice(0, tab).split(' ')
+      entries.set(line.slice(tab + 1), { mode, id })
+    }
+  }
+  return entries
+}
+
+/**
+ * 시작 때 파일별 상태 — preflight가 남긴 `.timing/<run>.target.json`(`record`)을 `run.start`(`start`)와 맞춰 본다.
+ * 이 실행 · 같은 커밋의 기록이고 entries로 다시 계산한 지문이 `run.start`의 `worktree`와 같을 때만 쓴다. 시작 때 깨끗했으면
+ * 기록 없이도 `[]`다. 그 밖에는 `null`이다 — 모르는 상태로 바뀐 파일을 재면 「다시 리뷰할 파일은 없다」가 거짓일 수 있다.
+ */
+export function startEntriesOf(record, start) {
+  if (start?.worktree === 'clean') return []
+  if (!record || record.runId !== start?.runId || record.head !== start?.head || record.worktree !== start?.worktree) return null
+  const entries = record.entries
+  const valid = Array.isArray(entries) && entries.every(entry => Array.isArray(entry) && entry.length === 3 && entry.every(part => typeof part === 'string'))
+  if (!valid || worktreeFingerprint(entries) !== start.worktree) return null
+  return entries
 }
 
 /**
@@ -217,12 +261,22 @@ export const runOutputs = (dir, run) => [dir, join(dir, '.timing'), ...(run ? [j
  *
  * 변경이 없으면 `clean`, 있으면 `sha256:<hex>`다.
  */
-export function currentTarget(repo, { exclude = [] } = {}) {
+export function currentTarget(repo, { exclude = [], withEntries = false } = {}) {
   const top = git(repo, ['rev-parse', '--show-toplevel']).trim()
   const head = git(top, ['rev-parse', 'HEAD']).trim()
-  const skip = excludedPaths(top, exclude)
-  const keep = path => !skip.some(rel => path === rel || path.startsWith(`${rel}/`))
+  const entries = worktreeEntries(top, keepOutside(top, exclude))
+  const list = entryList(entries)
+  return { head, worktree: worktreeFingerprint(list), dirtyFiles: entries.size, ...(withEntries ? { entries: list } : {}) }
+}
 
+/** `exclude` 밖의 경로인지. */
+function keepOutside(top, exclude) {
+  const skip = excludedPaths(top, exclude)
+  return path => !skip.some(rel => path === rel || path.startsWith(`${rel}/`))
+}
+
+/** 작업 트리가 HEAD와 다른 자리 — 경로 → `{ mode, id }`. 지운 파일은 `{ mode: '-', id: 'deleted' }`다(`currentTarget`의 규칙). */
+function worktreeEntries(top, keep) {
   const entries = new Map()
   const toHash = []
 
@@ -269,10 +323,16 @@ export function currentTarget(repo, { exclude = [] } = {}) {
   for (const path of toHash.filter(path => path.includes('\n'))) {
     entries.get(path).id = git(top, ['hash-object', '--', path]).trim()
   }
+  return entries
+}
 
-  if (!entries.size) return { head, worktree: 'clean', dirtyFiles: 0 }
-  // 코드 포인트 순 정렬 — 지역 설정에 따라 순서가 바뀌면 같은 트리가 다른 값이 된다.
-  const lines = [...entries.keys()].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
-    .map(path => `${entries.get(path).mode}\t${entries.get(path).id}\t${path}\n`)
-  return { head, worktree: `sha256:${sha256(lines.join(''))}`, dirtyFiles: entries.size }
+/** 경로 순(코드 포인트 순)으로 늘어놓은 `[path, mode, id]`. 지역 설정에 따라 순서가 바뀌면 같은 트리가 다른 값이 된다. */
+const entryList = entries => [...entries.keys()].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
+  .map(path => [path, entries.get(path).mode, entries.get(path).id])
+
+/** 작업 트리 지문 — 바뀐 자리가 없으면 `clean`, 있으면 `sha256:<hex>`. preflight가 남긴 entries로 다시 계산할 수 있다. */
+export function worktreeFingerprint(list) {
+  if (!list.length) return 'clean'
+  const sorted = [...list].sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+  return `sha256:${sha256(sorted.map(([path, mode, id]) => `${mode}\t${id}\t${path}\n`).join(''))}`
 }

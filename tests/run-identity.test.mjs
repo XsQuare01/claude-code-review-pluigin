@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import {
-  changedSince, currentTarget, normalizeRemote, repoIdentity, rulesDigest, newRunId, runOutputs,
+  changedSince, currentTarget, normalizeRemote, repoIdentity, rulesDigest, newRunId, runOutputs, startEntriesOf, worktreeFingerprint,
 } from '../scripts/lib/run-identity.mjs'
 
 // 실행이 **무엇을** 리뷰했는지를 기록에서 가려내는 계산을 고정한다(#88 PR 0).
@@ -242,7 +242,7 @@ test('시작한 커밋 뒤로 바뀐 파일은 커밋했든 안 했든 지금 �
   const repo = freshRepo(t)
   const start = git(repo, 'rev-parse', 'HEAD')
   const run = 'code-review-full-feat-x-2026-12-22'
-  assert.deepEqual(changedSince(repo, start, { exclude: runOutputs(repo, run) }), { files: [], newCommits: 0 })
+  assert.deepEqual(changedSince(repo, start, { exclude: runOutputs(repo, run), startEntries: [] }), { files: [], newCommits: 0 })
   writeFileSync(join(repo, 'a.txt'), 'committed\n')
   git(repo, 'commit', '-qam', 'during review')
   writeFileSync(join(repo, 'b.txt'), 'not committed\n')
@@ -250,10 +250,56 @@ test('시작한 커밋 뒤로 바뀐 파일은 커밋했든 안 했든 지금 �
   mkdirSync(join(repo, '.timing'), { recursive: true })
   writeFileSync(join(repo, '.timing', `${run}.jsonl`), '{}\n')
   writeFileSync(join(repo, `${run}.md`), '# 리포트\n')
-  assert.deepEqual(changedSince(repo, start, { exclude: runOutputs(repo, run) }), { files: ['a.txt', 'b.txt', 'c.txt'], newCommits: 1 })
+  assert.deepEqual(changedSince(repo, start, { exclude: runOutputs(repo, run), startEntries: [] }), { files: ['a.txt', 'b.txt', 'c.txt'], newCommits: 1 })
   // 시작한 커밋이 지금 커밋의 조상이 아니면(rebase · amend · reset) 커밋 수를 세지 않는다
   git(repo, 'commit', '-q', '--allow-empty', '-m', 'other line')
   const amendedStart = git(repo, 'rev-parse', 'HEAD')
   git(repo, 'commit', '-q', '--amend', '--allow-empty', '-m', 'other line, amended')
-  assert.equal(changedSince(repo, amendedStart, { exclude: runOutputs(repo, run) }).newCommits, null)
+  assert.equal(changedSince(repo, amendedStart, { exclude: runOutputs(repo, run), startEntries: [] }).newCommits, null)
+})
+
+// PR #127 리뷰 2: 시작한 커밋과 지금 작업 트리를 견주던 때에는, 시작 때 커밋하지 않은 변경이 있던 파일을 도중에 되돌리면 바뀐
+// 파일 0개로 「다시 리뷰할 파일은 없다」고 했다. 시작 때 파일별 상태(preflight가 남긴 entries)와 지금을 견준다.
+test('바뀐 파일은 시작 때의 작업 트리(커밋하지 않은 변경 포함)와 지금을 견준다 — 시작 때 고쳐 둔 파일을 되돌린 것도 바뀐 것이다', t => {
+  const repo = freshRepo(t)
+  const run = 'code-review-full-feat-x-2026-12-23'
+  const exclude = runOutputs(repo, run)
+  writeFileSync(join(repo, 'a.txt'), 'dirty at start\n')
+  writeFileSync(join(repo, 'new.txt'), 'untracked at start\n')
+  const start = currentTarget(repo, { exclude, withEntries: true })
+  assert.deepEqual(start.entries.map(([path]) => path), ['a.txt', 'new.txt'])
+  // 지문은 entries만으로 다시 계산된다 — entries가 시작 때의 것인지 이것으로 확인한다
+  assert.equal(start.worktree, currentTarget(repo, { exclude }).worktree)
+  assert.equal(worktreeFingerprint(start.entries), start.worktree)
+  const since = () => changedSince(repo, start.head, { exclude, startEntries: start.entries })
+  // 시작 때부터 고쳐 둔 파일은 바뀐 것이 아니다
+  assert.deepEqual(since(), { files: [], newCommits: 0 })
+  // 시작 때 고쳐 둔 a.txt를 되돌렸다 — 시작한 커밋과는 같지만 시작 때와는 다르다
+  git(repo, 'checkout', '--', 'a.txt')
+  assert.deepEqual(since().files, ['a.txt'])
+  rmSync(join(repo, 'new.txt'))
+  assert.deepEqual(since().files, ['a.txt', 'new.txt'])
+  // 시작 때의 내용으로 돌려놓으면 바뀐 것이 아니다. 그 내용을 커밋해도 내용은 같다 — 커밋 수만 는다
+  writeFileSync(join(repo, 'a.txt'), 'dirty at start\n')
+  writeFileSync(join(repo, 'new.txt'), 'untracked at start\n')
+  assert.deepEqual(since().files, [])
+  git(repo, 'add', '-A')
+  git(repo, 'commit', '-qm', 'during review')
+  assert.deepEqual(since(), { files: [], newCommits: 1 })
+  // 시작 때 상태를 모르면 바뀐 파일을 재지 않는다 — 시작한 커밋과 견줘 「다시 리뷰할 파일은 없다」고 하지 않는다
+  assert.equal(changedSince(repo, start.head, { exclude, startEntries: null }).files, null)
+})
+
+test('시작 때 파일별 상태는 이 실행 · 시작 기록과 맞고 지문이 맞을 때만 쓴다', () => {
+  const entries = [['a.txt', '100644', 'f'.repeat(40)]]
+  const start = { runId: 'r1', head: 'a'.repeat(40), worktree: worktreeFingerprint(entries) }
+  const record = { schemaVersion: 1, runId: 'r1', head: start.head, worktree: start.worktree, entries }
+  assert.deepEqual(startEntriesOf(record, start), entries)
+  // 시작 때 깨끗했으면 기록 파일 없이도 안다
+  assert.deepEqual(startEntriesOf(null, { ...start, worktree: 'clean' }), [])
+  assert.equal(startEntriesOf(null, start), null)
+  assert.equal(startEntriesOf({ ...record, runId: 'r2' }, start), null)
+  assert.equal(startEntriesOf({ ...record, head: 'b'.repeat(40) }, start), null)
+  assert.equal(startEntriesOf({ ...record, entries: [['a.txt', '100644', 'e'.repeat(40)]] }, start), null)
+  assert.equal(startEntriesOf({ ...record, entries: 'x' }, start), null)
 })

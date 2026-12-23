@@ -39,7 +39,7 @@ import { moduleOutcomes } from './lib/run-record.mjs'
 import { recomputedVerdict } from './lib/report-parts.mjs'
 import { CANCEL_REASONS, HALT_REASONS, STAGES, endState, haltOf, resultBindingProblems } from './lib/task-ledger.mjs'
 import { runNameProblem } from './lib/run-name.mjs'
-import { currentTarget, repoIdentity, runOutputs } from './lib/run-identity.mjs'
+import { changedSince, currentTarget, repoIdentity, runOutputs, startEntriesOf } from './lib/run-identity.mjs'
 
 const die = message => {
   process.stderr.write(`${message}\n`)
@@ -154,7 +154,7 @@ const PHASES = new Map([
   ['run.start', {
     required: ['host', 'rules', 'version', 'branch', 'changedFiles'],
     structured: ['baseOverlap', 'dependencyFiles'],
-    allowed: ['candidates', 'workflow', 'mergeBase', 'os', 'runId', 'base', 'baseSource', 'prNumber', 'prBase', 'head', 'worktree', 'dirtyFiles', 'repo', 'repoRoot', 'rulesDigest', 'correctness',
+    allowed: ['candidates', 'workflow', 'mergeBase', 'os', 'runId', 'base', 'baseSource', 'prNumber', 'prBase', 'head', 'worktree', 'dirtyFiles', 'repo', 'repoRoot', 'repoPath', 'rulesDigest', 'correctness',
       'maxTasks', 'maxDurationSec', 'staleAfterSec', 'continues', 'verify', 'previousSnapshot', 'previousRunId', 'previousSha256', 'baseAhead', 'baseOverlapCount',
       // `baseHead`: 기준 ref의 끝 commit(정한 순간). `reuseSearch`: full이 기존 구현 검색을 예정했는지(C-6C).
       // `language`: 사용자가 정한 리뷰 언어(정하지 않으면 없다 — 한국어)
@@ -1754,24 +1754,42 @@ if (dispatchRecord && dispatchRecord.counts.attemptsTotal > 0) {
 
 // 모듈 리뷰 · 검증 · 종합이 끝날 때의 대상(`head` · `worktree`)을 여기서 잰다. 스냅숏은 시작과 끝만 견줘 「검토 도중 대상이
 // 바뀌었다」고만 말할 수 있었다 — 2026-12-22 storage-mesh-sort 실행은 종합이 끝난 뒤에 커밋이 들어왔는데, 리포트는 지적이
-// 시작 때 코드에서 나왔는지 가르지 못했다. 이 줄을 부른 폴더가 리뷰 대상 저장소(root commit이 `run.start`의 `repoRoot`와
-// 같다)일 때만 잰다 — 다른 저장소의 값을 대상의 것으로 남기지 않는다. 재지 못하면 남기지 않는다. 넘긴 값은 버린다 — 잰 값과
-// 주장한 값을 같은 자리에 두지 않는다(아래 MEASURED와 같은 이유).
+// 시작 때 코드에서 나왔는지 가르지 못했다. 리뷰를 시작한 저장소 폴더(`run.start`의 `repoPath`)를 잰다 — 이 줄을 부른 폴더가
+// 아니다. 같은 저장소의 다른 worktree(비교할 트리)는 root commit이 같아, 부른 폴더를 재면 그쪽 HEAD가 남았다(PR #127 리뷰).
+// 그 폴더가 지금도 같은 저장소(root commit이 `repoRoot`와 같다)일 때만 잰다. 폴더를 남기지 않은 예전 기록과 재지 못한
+// 때에는 남기지 않는다. 넘긴 값은 버린다 — 잰 값과 주장한 값을 같은 자리에 두지 않는다(아래 MEASURED와 같은 이유).
+//
+// 시작 때와 다르면 그때 바뀐 파일(시작 때의 작업 트리와 견준다, `changedSince`)도 남긴다. 스냅숏은 끝의 대상만 견주므로, 단계
+// 끝에 바뀌어 있다가 스냅숏 전에 되돌아오면 무엇이 바뀌었는지 남지 않았다(PR #127 리뷰).
 const TARGET_CHECKPOINTS = new Set(['dispatch.end', 'crossverify.end', 'synthesis.end'])
+const CHECKPOINT_FILE_LIMIT = 1000
 if (TARGET_CHECKPOINTS.has(phase)) {
   if ('target' in data) {
     process.stderr.write(`참고: \`${phase}\`에 넘긴 target은 버린다 — 이 스크립트가 지금 대상을 잰다\n`)
     delete data.target
   }
   const start = events.find(event => event?.phase === 'run.start')
-  if (typeof start?.repoRoot === 'string') {
+  if (typeof start?.repoPath === 'string' && typeof start.repoRoot === 'string') {
     try {
-      if (repoIdentity(process.cwd()).root === start.repoRoot) {
-        const { head, worktree } = currentTarget(process.cwd(), { exclude: runOutputs(dir, run) })
+      if (repoIdentity(start.repoPath).root === start.repoRoot) {
+        const exclude = runOutputs(dir, run)
+        const { head, worktree } = currentTarget(start.repoPath, { exclude })
         data.target = { head, worktree }
+        if (head !== start.head || worktree !== start.worktree) {
+          let files = null
+          try {
+            const recordPath = join(dir, '.timing', `${run}.target.json`)
+            const record = existsSync(recordPath) ? readJsonFile(recordPath) : null
+            files = changedSince(start.repoPath, start.head, { exclude, startEntries: startEntriesOf(record, start) }).files
+          } catch {
+            // 바뀐 파일을 재지 못했다 — 모른다고 남긴다
+          }
+          // 목록이 상한을 넘으면 잘라 두고 수를 함께 남긴다 — 스냅숏은 잘린 목록을 합치지 않는다
+          Object.assign(data.target, files === null ? { files: null, fileCount: null } : { files: files.slice(0, CHECKPOINT_FILE_LIMIT), fileCount: files.length })
+        }
       }
     } catch {
-      // git 저장소가 아닌 폴더에서 불렀다 — 대상을 모르면 남기지 않는다
+      // 그 폴더가 없거나 git 저장소가 아니다 — 대상을 모르면 남기지 않는다
     }
   }
 }

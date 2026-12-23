@@ -40,11 +40,16 @@ const DRIFT_FIELDS = ['head', 'worktree', 'rulesDigest']
 // 검토 도중 대상이 바뀌었을 때 무엇이 · 언제 바뀌었는지(`driftDetail`). 2026-12-22 storage-mesh-sort 실행의 리포트는 「검토 도중
 // 대상이 바뀌었다 — 이 판정은 한 시점의 코드에 대한 것이 아니다」만 적었다. 실제로는 종합이 끝난 뒤에 리뷰 범위 안 파일 2개를 바꾼
 // 커밋이 들어왔고, 지적은 그 파일에 없었다. 단계 끝의 대상은 `review-timeline.mjs`가 그 단계를 남길 때 잰다.
+//
+// `reader`는 그 단계에서 작업 트리의 코드를 읽는 쪽이다. 검증자는 검증을 돌린 실행(`verify.start`가 있다)에서만 읽고, 종합은
+// 코드를 다시 읽지 않는다(full 스킬 `steps/synthesis.md`). 2.31.10은 단계마다 읽은 쪽을 고정해, 검증을 끈 실행에도 「리뷰어와
+// 검증자는 시작 때 코드를 읽었다」고 적었다(PR #127 리뷰).
 const DRIFT_CHECKPOINTS = new Map([
-  ['dispatch.end', { name: '모듈 리뷰', readers: '리뷰어', actor: '리뷰어' }],
-  ['crossverify.end', { name: '검증', readers: '리뷰어와 검증자', actor: '검증자' }],
-  ['synthesis.end', { name: '종합', readers: '리뷰어와 검증자', actor: '종합' }],
+  ['dispatch.end', { name: '모듈 리뷰', reader: '리뷰어' }],
+  ['crossverify.end', { name: '검증', reader: '검증자', needsVerification: true }],
+  ['synthesis.end', { name: '종합', reader: null }],
 ])
+const CHECKPOINT_ORDER = [...DRIFT_CHECKPOINTS.keys()]
 const DRIFT_FILE_LIMIT = 100
 const INPUT_ROLES = ['timeline', 'routed', 'verdicts', 'result', 'evidence', 'execution', 'previous', 'rechecks', 'intent', 'reuse-context']
 const VERIFICATION_STATES = ['ran', 'disabled']
@@ -385,33 +390,42 @@ function reuseSummaryOf(events, { context, routedReuse, now }) {
   }
 }
 
+/** 단계 끝에 잰 대상(`target`)이 시작 때와 다른가. */
+const checkpointMoved = (event, start) => isObject(event?.target) && (event.target.head !== start.head || event.target.worktree !== start.worktree)
+
 /**
- * 검토 도중 바뀐 것 — `head`나 `worktree`가 바뀐 실행에만 만든다.
+ * 검토 도중 바뀐 것 — 끝의 `head`나 `worktree`가 시작 때와 다르거나, 단계 끝에 잰 대상이 시작 때와 달랐던 실행에만 만든다.
+ * 끝에 되돌아왔어도 단계 끝에 본 변경은 싣는다 — 그 사이에 코드를 읽은 쪽이 바뀐 코드를 읽었을 수 있다(PR #127 리뷰).
  *
- * - `files` · `fileCount`: 시작한 커밋과 스냅숏을 쓸 때의 작업 트리 사이에 내용이 다른 파일(`changedSince`). 재지 못했으면 둘 다 null
- * - `startDirty`: 시작할 때 이미 커밋하지 않은 변경이 있었다 — 그때 바뀌어 있던 파일도 `files`에 섞인다
+ * - `files` · `fileCount`: 시작 때의 작업 트리와 내용이 달라진 파일. 끝에 잰 목록(`changedSince`, 끝이 시작 때와 다를 때)과
+ *   시작 때와 달랐던 단계 끝에 잰 목록을 합친다. 하나라도 재지 못했거나 잘렸으면 둘 다 null이다
+ * - `newCommits`: 끝의 HEAD가 시작한 커밋 뒤로 쌓은 커밋 수. 끝이 시작 때와 같거나 세지 못했으면 null
+ * - `verified`: 검증을 돌렸다(`verify.start`가 있다) — 검증자가 작업 트리의 코드를 읽었는지
  * - `inScope`: `files` 중 리뷰 범위(preflight의 `scope.json`)에 든 파일. 범위 목록을 읽지 못했으면 null
  * - `findings`: 바뀐 파일에 위치한 지적의 `candidateId`
  * - `checkpoints`: 단계가 끝날 때 잰 대상이 시작 때와 같았는지
  */
-function driftDetailOf({ start, events, changes, scopeFiles, findings }) {
-  const all = Array.isArray(changes?.files) ? [...new Set(changes.files.map(String))].sort() : null
+function driftDetailOf({ start, events, changes, finalMoved, scopeFiles, findings }) {
+  const points = events.filter(event => DRIFT_CHECKPOINTS.has(event?.phase) && isObject(event.target))
+  const lists = [
+    ...(finalMoved ? [Array.isArray(changes?.files) ? changes.files : null] : []),
+    ...points.filter(event => checkpointMoved(event, start)).map(({ target }) => (Array.isArray(target.files) && target.fileCount === target.files.length ? target.files : null)),
+  ]
+  const all = lists.every(Array.isArray) ? [...new Set(lists.flat().map(String))].sort() : null
   const changed = new Set(all ?? [])
   const scope = Array.isArray(scopeFiles) ? new Set(scopeFiles.map(String)) : null
   return {
     files: all ? all.slice(0, DRIFT_FILE_LIMIT) : null,
     fileCount: all ? all.length : null,
-    newCommits: count(changes?.newCommits) ? changes.newCommits : null,
-    startDirty: start.worktree !== 'clean',
+    newCommits: finalMoved && count(changes?.newCommits) ? changes.newCommits : null,
+    verified: events.some(event => event?.phase === 'verify.start'),
     inScope: all && scope ? all.filter(path => scope.has(path)) : null,
     findings: findings.filter(finding => changed.has(finding.location?.path)).map(finding => finding.candidateId),
-    checkpoints: events
-      .filter(event => DRIFT_CHECKPOINTS.has(event?.phase) && isObject(event.target))
-      .map(event => ({
-        phase: event.phase,
-        sinceStartSec: count(event.sinceStartSec) ? event.sinceStartSec : null,
-        same: event.target.head === start.head && event.target.worktree === start.worktree,
-      })),
+    checkpoints: points.map(event => ({
+      phase: event.phase,
+      sinceStartSec: count(event.sinceStartSec) ? event.sinceStartSec : null,
+      same: !checkpointMoved(event, start),
+    })),
   }
 }
 
@@ -506,8 +520,9 @@ export function buildSnapshot({ name, events, catalog, routed, verdicts, verific
   const drift = DRIFT_FIELDS
     .filter(field => current?.[field] !== undefined && current[field] !== recorded[field])
     .map(field => ({ field, recorded: recorded[field] ?? null, current: current[field] }))
-  const driftDetail = drift.some(entry => entry.field === 'head' || entry.field === 'worktree')
-    ? driftDetailOf({ start, events, changes: driftChanges, scopeFiles, findings })
+  const finalMoved = drift.some(entry => entry.field === 'head' || entry.field === 'worktree')
+  const driftDetail = finalMoved || events.some(event => DRIFT_CHECKPOINTS.has(event?.phase) && checkpointMoved(event, start))
+    ? driftDetailOf({ start, events, changes: driftChanges, finalMoved, scopeFiles, findings })
     : null
 
   return {
@@ -824,45 +839,77 @@ function driftDetailProblems(snapshot) {
     : paths(detail.files) && count(detail.fileCount) && detail.fileCount >= detail.files.length
   if (!filesOk) problems.push('driftDetail.files · fileCount가 맞지 않는다 — 재지 못했으면 둘 다 null이다')
   if (detail.newCommits !== null && !count(detail.newCommits)) problems.push('driftDetail.newCommits가 0 이상의 정수도 null도 아니다')
-  if (typeof detail.startDirty !== 'boolean') problems.push('driftDetail.startDirty가 참·거짓이 아니다')
+  if (typeof detail.verified !== 'boolean') problems.push('driftDetail.verified가 참·거짓이 아니다')
   if (detail.inScope !== null && !paths(detail.inScope)) problems.push('driftDetail.inScope가 경로 배열도 null도 아니다')
   if (!paths(detail.findings)) problems.push('driftDetail.findings가 후보 ID 배열이 아니다')
   const checkpointOk = point => isObject(point) && DRIFT_CHECKPOINTS.has(point.phase) && (point.sinceStartSec === null || count(point.sinceStartSec)) && typeof point.same === 'boolean'
   if (!Array.isArray(detail.checkpoints) || !detail.checkpoints.every(checkpointOk)) problems.push('driftDetail.checkpoints가 { phase, sinceStartSec, same }의 배열이 아니다')
-  if (!(snapshot.drift ?? []).some(entry => entry?.field === 'head' || entry?.field === 'worktree')) problems.push('driftDetail은 head나 worktree가 바뀐 스냅숏에만 있다')
+  const moved = (snapshot.drift ?? []).some(entry => entry?.field === 'head' || entry?.field === 'worktree')
+    || (Array.isArray(detail.checkpoints) && detail.checkpoints.some(point => point?.same === false))
+  if (!moved) problems.push('driftDetail은 head나 worktree가 바뀌었거나 단계 끝에 잰 대상이 시작 때와 달랐던 스냅숏에만 있다')
   return problems
 }
 
 const checkpointAt = point => `${DRIFT_CHECKPOINTS.get(point.phase).name} 끝${point.sinceStartSec === null ? '' : `(${point.sinceStartSec.toLocaleString('en-US')}초)`}`
 
-/** 무엇이 바뀌었는지 — `head \`a\` → \`b\`(커밋 1개)` 꼴. 시작한 커밋이 지금 커밋의 조상이 아니면 그렇게 적는다. */
+/**
+ * 무엇이 바뀌었는지 — `head \`a\` → \`b\`(커밋 1개)` 꼴. 시작한 커밋이 지금 커밋의 조상이 아니면 그렇게 적는다. 끝의 HEAD와
+ * 작업 트리가 시작 때와 같은데 단계 끝에 달랐으면 도중에 바뀌었다가 돌아왔다고 적는다.
+ */
 export function driftChangesText(snapshot) {
   const detail = snapshot.driftDetail
-  return (snapshot.drift ?? []).map(entry => {
+  const parts = (snapshot.drift ?? []).map(entry => {
     const base = `${entry.field} ${codeSpan(short(entry.recorded))} → ${codeSpan(short(entry.current))}`
     if (entry.field !== 'head' || !detail || detail.files === null) return base
     return detail.newCommits === null ? `${base}(시작한 커밋이 지금 커밋의 조상이 아니다)` : `${base}(커밋 ${detail.newCommits}개)`
-  }).join(' · ')
+  })
+  const finalMoved = (snapshot.drift ?? []).some(entry => entry.field === 'head' || entry.field === 'worktree')
+  if (detail && !finalMoved) parts.unshift('도중에 바뀌었다가 지금은 시작 때와 같다(HEAD · 작업 트리)')
+  return parts.join(' · ')
 }
 
 /**
- * 언제 바뀌었는지 — 단계 끝에 잰 대상으로 가른다. 마지막으로 같았던 단계까지 읽은 쪽은 시작 때 코드를 읽었다. 처음 달라진 단계는
- * 바뀐 코드를 읽었을 수 있다. 단계 끝 사이에 바뀌었다가 돌아온 것은 기록으로 알 수 없다.
+ * 시작 때 코드를 읽은 쪽(`before`)과 바뀐 코드를 읽었을 수 있는 쪽(`after`). 마지막으로 시작 때와 같았던 단계 끝까지 끝난
+ * 단계에서 코드를 읽은 쪽은 시작 때 코드를 읽었고, 그 뒤 단계에서 읽는 쪽은 바뀐 코드를 읽었을 수 있다. 검증자는 검증을
+ * 돌린 실행에서만 센다(`verified` — 그 값이 없는 예전 기록은 돌린 것으로 본다). 종합은 코드를 읽지 않는다.
+ */
+export function driftReaders(detail) {
+  const points = detail.checkpoints ?? []
+  const firstChanged = points.findIndex(point => !point.same)
+  const lastSame = firstChanged === -1 ? points.at(-1) : points[firstChanged - 1]
+  const cut = lastSame ? CHECKPOINT_ORDER.indexOf(lastSame.phase) : -1
+  const reading = CHECKPOINT_ORDER.filter(phase => {
+    const stage = DRIFT_CHECKPOINTS.get(phase)
+    return stage.reader && (!stage.needsVerification || detail.verified !== false)
+  })
+  const readersOf = phases => phases.map(phase => DRIFT_CHECKPOINTS.get(phase).reader)
+  return {
+    before: readersOf(reading.filter(phase => CHECKPOINT_ORDER.indexOf(phase) <= cut)),
+    after: readersOf(reading.filter(phase => CHECKPOINT_ORDER.indexOf(phase) > cut)),
+  }
+}
+
+/**
+ * 언제 바뀌었는지 — 단계 끝에 잰 대상으로 가른다(`driftReaders`). 단계 끝 사이에 바뀌었다가 돌아온 것은 기록으로 알 수 없다.
  */
 export function driftTimingText(detail) {
   const points = detail.checkpoints ?? []
   if (!points.length) return '언제 바뀌었는지는 기록에 없다 — 단계가 끝날 때 잰 대상이 없다.'
+  const { before, after } = driftReaders(detail)
+  const who = list => list.join('와 ')
   const firstChanged = points.findIndex(point => !point.same)
   if (firstChanged === -1) {
-    const last = points.at(-1)
-    return `${checkpointAt(last)}까지 대상은 시작 때와 같았다 — ${DRIFT_CHECKPOINTS.get(last.phase).readers}는 시작 때 코드를 읽었다. 바뀐 것은 그 뒤다.`
+    const later = after.length ? ` ${who(after)}는 바뀐 코드를 읽었을 수 있다.` : ''
+    return `${checkpointAt(points.at(-1))}까지 대상은 시작 때와 같았다 — ${who(before)}는 시작 때 코드를 읽었다. 바뀐 것은 그 뒤다.${later}`
   }
   const first = points[firstChanged]
   if (firstChanged === 0) {
-    return `${checkpointAt(first)}에 이미 바뀌어 있었다 — ${DRIFT_CHECKPOINTS.get(first.phase).readers}가 시작 때 코드와 바뀐 코드 중 어느 쪽을 읽었는지 기록으로 가를 수 없다.`
+    return `${checkpointAt(first)}에 이미 바뀌어 있었다 — ${who(after)}가 시작 때 코드와 바뀐 코드 중 어느 쪽을 읽었는지 기록으로 가를 수 없다.`
   }
-  const previous = points[firstChanged - 1]
-  return `${checkpointAt(previous)}까지는 시작 때와 같았고 ${checkpointAt(first)}에는 바뀌어 있었다 — ${DRIFT_CHECKPOINTS.get(previous.phase).readers}는 시작 때 코드를 읽었고, ${DRIFT_CHECKPOINTS.get(first.phase).actor}는 바뀐 코드를 읽었을 수 있다.`
+  const read = after.length
+    ? `${who(before)}는 시작 때 코드를 읽었고, ${who(after)}는 바뀐 코드를 읽었을 수 있다.`
+    : `${who(before)}는 시작 때 코드를 읽었다. 그 뒤에 코드를 읽은 단계는 없다 — 종합은 코드를 다시 읽지 않는다.`
+  return `${checkpointAt(points[firstChanged - 1])}까지는 시작 때와 같았고 ${checkpointAt(first)}에는 바뀌어 있었다 — ${read}`
 }
 
 /** 바뀐 파일에 있는 지적 — 리포트의 규칙 ID와 위치로 적는다(후보 ID는 리포트에서 찾을 수 없다). */
@@ -877,8 +924,8 @@ export function driftFindingRefs(snapshot) {
 export function driftFilesText(snapshot, { limit = 10 } = {}) {
   const detail = snapshot.driftDetail
   if (detail.files === null) return '바뀐 파일은 재지 못했다.'
-  if (detail.fileCount === 0) return '파일 내용은 시작한 커밋과 같다 — 다시 리뷰할 파일은 없다.'
-  const how = `시작한 커밋과 지금 작업 트리를 견줬다${detail.startDirty ? ' — 시작할 때 이미 커밋하지 않은 변경이 있어, 그때 바뀌어 있던 파일도 섞여 있다' : ''}`
+  if (detail.fileCount === 0) return '파일 내용은 시작 때와 같다 — 다시 리뷰할 파일은 없다.'
+  const how = '시작 때의 작업 트리(커밋하지 않은 변경 포함)와 지금 작업 트리를 견줬다'
   const shown = detail.files.slice(0, limit)
   const rest = detail.fileCount - shown.length
   const scope = detail.inScope === null ? '' : ` — 리뷰 범위 안 ${detail.inScope.length}개`
@@ -999,7 +1046,7 @@ export function renderSnapshotMarkdown(snapshot) {
     lines.push('', `base ${codeSpan(target.base)}이 merge-base 뒤로 ${target.baseAhead}커밋 앞서 있다 — 이 브랜치가 바꾼 파일은 건드리지 않았다.`)
   }
   if (snapshot.reuse) lines.push('', reuseLine(snapshot.reuse, target, snapshot.verification?.state))
-  if (snapshot.drift.length) {
+  if (snapshot.drift.length || snapshot.driftDetail) {
     const detail = snapshot.driftDetail
     const changes = driftChangesText(snapshot)
     if (detail) {

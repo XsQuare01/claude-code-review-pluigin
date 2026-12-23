@@ -10,7 +10,7 @@
 
 import { codeSpan, escapeProse, leftAwayText } from '../render-findings.mjs'
 import { REUSE_LIMIT_TEXT, reuseLimitLabel } from './reuse-state.mjs'
-import { driftChangesText, driftFindingRefs, driftTimingText } from './review-snapshot.mjs'
+import { driftChangesText, driftFindingRefs, driftReaders, driftTimingText } from './review-snapshot.mjs'
 import { comparisonAnswered, reviewedTarget, reviewedToolFailures, toolCallFailed, toolCallTarget } from './tool-target.mjs'
 
 const short = sha => String(sha ?? '').slice(0, 12)
@@ -61,7 +61,7 @@ const entryLine = (entry, { withAnchor }) => {
 function driftBrief(snapshot) {
   const detail = snapshot.driftDetail
   if (detail.files === null) return '바뀐 파일은 재지 못했다.'
-  if (detail.fileCount === 0) return '파일 내용은 시작한 커밋과 같다.'
+  if (detail.fileCount === 0) return '파일 내용은 시작 때와 같다.'
   const n = detail.fileCount
   const scope = detail.inScope === null ? `바뀐 파일은 ${n}개이고`
     : detail.inScope.length === n ? `바뀐 파일 ${n}개는 모두 리뷰 범위 안이고`
@@ -83,9 +83,12 @@ function driftFollowups(snapshot) {
   if (!detail) return ['검토 도중 대상이 바뀌었다 — 바뀐 뒤의 코드로 다시 리뷰한다.']
   if (detail.files === null) return ['검토 도중 대상이 바뀌었는데 바뀐 파일을 재지 못했다 — 바뀐 뒤의 코드로 다시 리뷰한다.']
   if (detail.fileCount === 0) return []
-  // 단계 끝마다 잰 대상이 모두 시작 때와 같았으면 바뀐 것은 마지막 단계 뒤다 — 리뷰어는 바뀐 코드를 읽지 않았다
-  const before = detail.checkpoints.length > 0 && detail.checkpoints.every(point => point.same)
-  const read = before ? '바뀐 뒤의 코드를 리뷰하지 않았다' : '리뷰어가 바뀌기 전과 뒤 중 어느 코드를 읽었는지 가를 수 없다'
+  // 마지막으로 시작 때와 같았던 단계 끝 뒤에 코드를 읽은 쪽이 없으면 바뀐 코드를 아무도 읽지 않았다(`driftReaders` — 검증자는
+  // 검증을 돌린 실행에서만 센다). 단계 끝에 잰 대상이 없으면 모든 쪽을 모른다.
+  const { after } = driftReaders(detail)
+  const read = detail.checkpoints.length > 0 && after.length === 0
+    ? '바뀐 뒤의 코드를 리뷰하지 않았다'
+    : `${after.join('와 ')}가 바뀌기 전과 뒤 중 어느 코드를 읽었는지 가를 수 없다`
   const shown = detail.files.slice(0, 5)
   const rest = detail.fileCount - shown.length
   const items = [`검토 도중 바뀐 파일 ${detail.fileCount}개는 ${read} — 그 파일만 다시 리뷰한다: ${shown.map(codeSpan).join(' · ')}${rest > 0 ? ` 외 ${rest}개(\`실행 계획\`)` : ''}.`]
@@ -124,7 +127,8 @@ export function verdictSection({ facts, snapshot }) {
     const movedHigh = moved.filter(entry => entry.impact === 'high').length
     lines.push(`범위 미확정으로 옮긴 지적 ${moved.length}건${movedHigh ? `(높은 영향 ${movedHigh}건)` : ''}은 이 판정에 들지 않는다 — 검증자가 더 봐야 한다고 남겼다. \`미해결 / 후속 확인\`에서 확인한다.`)
   }
-  if (snapshot.drift?.length && snapshot.driftDetail) {
+  // 끝에 되돌아왔어도 단계 끝에 바뀌어 있었으면(`drift`는 비고 `driftDetail`만 있다) 적는다(PR #127 리뷰)
+  if (snapshot.driftDetail) {
     // 언제 바뀌었는지와 바뀐 파일 수를 적는다(2026-12-22 storage-mesh-sort 실행). 파일 목록은 실행 계획에 있다.
     const detail = snapshot.driftDetail
     const listed = detail.files !== null && detail.fileCount > 0
@@ -444,7 +448,7 @@ export function followupsSection({ facts, snapshot, tools, events }) {
   if (target.baseAhead > 0 && target.baseOverlapCount > 0) {
     items.push(`base ${codeSpan(target.base)}이 merge-base 뒤로 ${target.baseAhead}커밋 앞서 있고 이 브랜치와 같은 파일 ${target.baseOverlapCount}개를 바꿨다 — base를 따라잡은(rebase) 뒤 겹친 파일을 다시 리뷰하고 도구를 다시 돌린다.`)
   }
-  if (snapshot.drift?.length) items.push(...driftFollowups(snapshot))
+  if (snapshot.drift?.length || snapshot.driftDetail) items.push(...driftFollowups(snapshot))
   if (target.outside?.files) {
     items.push(`검토하지 않은 변경 파일 ${target.outside.files}개(React 규칙이 다루지 않는 언어) — 이 리뷰의 판정에 들지 않았다. 그 변경은 해당 언어의 리뷰로 따로 확인한다.`)
   }
