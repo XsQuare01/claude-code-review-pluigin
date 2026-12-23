@@ -191,7 +191,8 @@ test('범위 미확정으로 옮긴 지적의 본문 · 근거 · 출처 패스�
 // 않는다)와 합친 트리에서도 남은 실패(baseline은 base 끝)에서 계약과 다른 일을 시켰다(PR #126 리뷰).
 test('도구 실패의 후속 확인은 비교 트리와 비교하지 않은 이유대로 고른다', () => {
   const failed = (callId, extra = {}) => ({ name: 'test', callId, command: `npm run test -- ${callId}`, packageRoot: 'apps/frontend', exit: 1, durationSec: 10, summary: null, ...extra })
-  const compare = (callId, compares, tree, exit) => ({ name: 'test', callId, command: 'npm run test', packageRoot: 'apps/frontend', exit, durationSec: 5, summary: null, compares, tree })
+  // 비교 호출은 돈 트리의 커밋(`treeSha`)을 남긴다 — 없으면 결과를 읽지 못한 비교다(흐름과 같은 규칙)
+  const compare = (callId, compares, tree, exit) => ({ name: 'test', callId, command: 'npm run test', packageRoot: 'apps/frontend', exit, durationSec: 5, summary: null, compares, tree, treeSha: 'c'.repeat(40) })
   const tools = { done: [
     failed('u1'), failed('r1'), failed('p1'), failed('n1'), failed('q1'),
     failed('m1'), compare('m1c', 'm1', 'merged', 1),
@@ -221,6 +222,9 @@ test('도구 실패의 후속 확인은 비교 트리와 비교하지 않은 이
   // base 끝이나 merge-base에서 쟀으면 답이 나왔다 — 후속 확인이 없다
   assert.deepEqual(about('m3'), [])
   assert.deepEqual(about('b1'), [])
+  // 결과(트리 · 코드)를 읽지 못한 비교는 답이 아니다 — 비교하지 않았다고도 적지 않는다
+  const lostResult = sections({ s, tools: { done: [failed('x1'), { ...compare('x1c', 'x1', 'merge-base', 0), treeSha: undefined }] } })
+  assert.match(lostResult.followups, /`test` 실패의 비교\(호출 `x1c`\)는 어느 트리에서 어떤 코드로 끝났는지 결과에 없어 비교로 세지 않았다 — merge-base `1d8fdff5c465`를 꺼낸 트리/)
 })
 
 // 실패 대상만 있는 부분 완료 검색을 "0개가 상한에 닿았다"로 적던 때가 있었다 — 실패 · 오류 · 상한을 따로 적는다(PR #126 리뷰)
@@ -264,6 +268,32 @@ test('도는 동안 대상이 바뀐 도구와 리뷰 대상과 다른 트리에
   const dirty = sections({ tools: { done: [call('test', 't2', { changedDuringRun: { head, worktree: `sha256:${'a'.repeat(64)}` } })] }, events })
   assert.match(dirty.tools, /도는 동안 대상이 바뀌었다\(시작 → 끝: 작업 트리 clean → 커밋하지 않은 변경 있음\)/)
   assert.deepEqual(lintOrchestratorText(allLines(out)), [])
+})
+
+// PR #127 리뷰 1 · 4: 도구 표 · 후속 확인과 실패 비교 판정(`failedToolsNotCompared`)은 같은 기준으로 결과를 센다(`tool-target.mjs`).
+// 2.31.10은 비교 트리가 도는 동안 바뀐 비교를 baseline의 답으로 셌고, 끝난 뒤 대상을 재지 못한 호출을 「리뷰 대상 | 통과」로 적었다.
+test('끝난 뒤 대상을 재지 못한 호출과 비교 트리가 도는 동안 바뀐 비교는 리뷰 대상의 결과 · baseline의 답으로 세지 않는다', () => {
+  const head = '8197d390571986f42b5cd856edf023cef183b1a5'
+  const mb = 'c'.repeat(40)
+  const events = [{ phase: 'run.start', head, worktree: 'clean' }]
+  const call = (name, callId, extra) => ({ name, callId, command: `npm run ${name}`, packageRoot: 'apps/frontend', exit: 0, durationSec: 10, treeSha: head, worktree: 'clean', ...extra })
+  const lost = sections({ tools: { done: [call('lint', 'l1', { remeasureFailed: true })] }, events })
+  assert.match(lost.tools, /\| `lint` \| `npm run lint` \| `apps\/frontend` \| 끝난 뒤 재지 못함 \|/)
+  assert.match(lost.tools, /- `lint`\(호출 `l1`\)는 끝난 뒤 대상을 다시 재지 못했다 — 도는 동안 대상이 바뀌었는지 알 수 없어 리뷰 대상의 결과로 세지 않는다\./)
+  assert.match(lost.followups, /`lint`\(호출 `l1`\)는 끝난 뒤 대상을 다시 재지 못해 어느 코드의 결과인지 정할 수 없다 — 같은 명령\(`npm run lint`\)을 지금 코드에서 다시 돌려 확인한다\./)
+  // 비교 트리가 도는 동안 바뀐 비교 — 비교로 세지 않고 baseline을 다시 재게 한다
+  const moved = { head: mb, worktree: `sha256:${'b'.repeat(64)}` }
+  const shaky = sections({ tools: { done: [call('test', 't1', { exit: 1 }), call('test', 'c1', { treeSha: mb, compares: 't1', tree: 'merge-base', changedDuringRun: moved })] }, events })
+  assert.match(shaky.tools, /\| `test` \| `npm run test` \| `apps\/frontend` \| 비교 — `merge-base` · 도는 동안 바뀜 \|/)
+  assert.match(shaky.tools, / {2}- baseline 비교: `merge-base` 트리에서 종료 코드 0 — 도는 동안 비교 트리가 바뀌어 비교로 세지 않는다/)
+  assert.match(shaky.followups, /`test` 실패의 비교\(호출 `c1`\)는 도는 동안 비교 트리가 바뀌었거나 끝난 뒤 재지 못해 비교로 세지 않았다 — merge-base `[0-9a-f]{12}`를 꺼낸 트리의 같은 폴더\(`apps\/frontend`\)에서 같은 명령\(`npm run test`\)을 다시 돌려 이 변경이 만든 실패인지 가린다\./)
+  // 같은 명령을 리뷰 대상에서 다시 돌려 통과했으면 그 범위의 결과는 통과다 — 흐름처럼 비교를 요구하지 않는다
+  const passedAgain = sections({ tools: { done: [call('test', 't1', { exit: 1 }), call('test', 't2')] }, events })
+  assert.doesNotMatch(passedAgain.followups, /baseline과 비교하지 않았다/)
+  // 다시 돌린 호출이 도는 동안 바뀌었으면 앞선 실패가 그대로 남는다
+  const movedAgain = sections({ tools: { done: [call('test', 't1', { exit: 1 }), call('test', 't2', { changedDuringRun: { head, worktree: moved.worktree } })] }, events })
+  assert.match(movedAgain.followups, /`test` 실패를 baseline과 비교하지 않았다/)
+  assert.deepEqual(lintOrchestratorText(allLines(shaky)), [])
 })
 
 // 2026-12-22 storage-mesh-sort 실행: 판정은 「검토 도중 대상이 바뀌었다 — 이 판정은 한 시점의 코드에 대한 것이 아니다」, 미해결은

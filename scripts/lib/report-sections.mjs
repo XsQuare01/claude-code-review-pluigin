@@ -11,6 +11,7 @@
 import { codeSpan, escapeProse, leftAwayText } from '../render-findings.mjs'
 import { REUSE_LIMIT_TEXT, reuseLimitLabel } from './reuse-state.mjs'
 import { driftChangesText, driftFindingRefs, driftTimingText } from './review-snapshot.mjs'
+import { comparisonAnswered, reviewedTarget, reviewedToolFailures, toolCallFailed, toolCallTarget } from './tool-target.mjs'
 
 const short = sha => String(sha ?? '').slice(0, 12)
 // 표 칸 안의 code span — GFM 표는 code span 안의 `|`에서도 칸을 가른다. `\|`로 막는다(표 안에서는 `|`로 보인다)
@@ -245,20 +246,27 @@ const targetChange = (from, to) => [
 
 /**
  * 도구가 잰 대상이 리뷰 대상(`run.start`의 `head` · `worktree`)인가. `review-tool.mjs`가 시작할 때(`treeSha` · `worktree`)와
- * 끝날 때(`changedDuringRun`) 잰 값으로 가른다. 작업 트리를 남기지 않은 예전 호출은 커밋만 견준다.
+ * 끝날 때(`changedDuringRun` · `remeasureFailed`) 잰 값으로 가른다. 실패 비교 판정과 같은 함수(`toolCallTarget`)다.
  *
  * 2026-12-22 storage-mesh-sort 실행은 test가 도는 동안 같은 worktree에 커밋이 들어갔는데, 비교 호출이 아니면 모두
- * 「리뷰 대상」으로 적던 표가 그 결과를 리뷰 대상의 것으로 적었다.
+ * 「리뷰 대상」으로 적던 표가 그 결과를 리뷰 대상의 것으로 적었다. 끝난 뒤 대상을 재지 못한 호출도 「리뷰 대상」으로
+ * 적었다(PR #127 리뷰).
  */
-function treeOf(call, start) {
-  if (call.compares) return { label: `비교 — ${codeSpan(call.tree)}` }
-  if (typeof call.treeSha !== 'string' || typeof start?.head !== 'string') return { label: '리뷰 대상' }
-  const reviewed = { head: start.head, worktree: start.worktree }
-  const began = { head: call.treeSha, worktree: call.worktree ?? start.worktree }
-  if (began.head !== reviewed.head || began.worktree !== reviewed.worktree) return { label: '리뷰 대상 아님', other: targetChange(reviewed, began) }
-  if (call.changedDuringRun) return { label: '도는 동안 바뀜', changed: targetChange(began, call.changedDuringRun) }
-  return { label: '리뷰 대상' }
+function treeOf(call, reviewed) {
+  const where = toolCallTarget(call, reviewed)
+  const note = { changed: '도는 동안 바뀜', unmeasured: '끝난 뒤 재지 못함' }[where]
+  if (call.compares) return { label: `비교 — ${codeSpan(call.tree)}${note ? ` · ${note}` : ''}`, where }
+  const began = { head: call.treeSha, worktree: call.worktree ?? reviewed?.worktree }
+  if (where === 'other') return { label: '리뷰 대상 아님', where, other: targetChange(reviewed, began) }
+  if (where === 'changed') return { label: note, where, changed: targetChange(began, call.changedDuringRun) }
+  if (where === 'unmeasured') return { label: note, where }
+  return { label: '리뷰 대상', where }
 }
+/** 비교 아닌 호출 가운데 리뷰 대상의 결과로 세지 않는 것과 그 까닭. */
+const offTargetCalls = (calls, reviewed) => calls
+  .filter(call => !call.compares)
+  .map(call => ({ call, tree: treeOf(call, reviewed) }))
+  .filter(({ tree }) => tree.where !== 'same')
 /**
  * 결과를 받지 못한 호출 — 기다린 시간 안에 끝나지 않았거나(`running`) 끝을 남기지 못하고 사라졌다(`lost`). 다시 돌린
  * 호출이 대신한 것(`replacedBy`)은 빼고, 대신한 호출의 결과가 그 자리를 채운다. 이 호출들을 빼고 쓰면 돈 도구가
@@ -279,7 +287,7 @@ export function toolsSection({ tools, events, run, workflow }) {
   const unreceived = unreceivedCalls(tools)
   const skipped = events.filter(event => event?.phase === 'tool.skipped')
   const uncompared = events.filter(event => event?.phase === 'tool.uncompared')
-  const start = events.find(event => event?.phase === 'run.start')
+  const reviewed = reviewedTarget(events, calls)
   if (!calls.length && !unreceived.length && !skipped.length) {
     return workflow === 'fast'
       ? '실행하지 않음 — fast 기본값(lint · typecheck · test를 돌리지 않는다).'
@@ -289,20 +297,25 @@ export function toolsSection({ tools, events, run, workflow }) {
   if (calls.length) {
     lines.push('| 도구 | 명령 | 폴더 | 트리 | 종료 코드 | 시간 | 결과 |', '|---|---|---|---|---:|---:|---|')
     for (const call of calls) {
-      lines.push(`| ${cellCode(call.name)} | ${cellCode(call.command)} | ${cellCode(call.packageRoot ?? '.')} | ${treeOf(call, start).label} | ${call.exit ?? '—'} | ${call.durationSec ?? '—'}초 | ${resultText(call)} |`)
+      lines.push(`| ${cellCode(call.name)} | ${cellCode(call.command)} | ${cellCode(call.packageRoot ?? '.')} | ${treeOf(call, reviewed).label} | ${call.exit ?? '—'} | ${call.durationSec ?? '—'}초 | ${resultText(call)} |`)
     }
-    const offTarget = calls.map(call => ({ call, tree: treeOf(call, start) })).filter(({ tree }) => tree.other || tree.changed)
+    const offTarget = offTargetCalls(calls, reviewed)
     if (offTarget.length) {
-      lines.push('', ...offTarget.map(({ call, tree }) => tree.changed
-        ? `- ${codeSpan(call.name)}(호출 ${codeSpan(call.callId)})가 도는 동안 대상이 바뀌었다(시작 → 끝: ${tree.changed}). 어느 코드에서 잰 결과인지 정할 수 없어 리뷰 대상의 결과로 세지 않는다.`
-        : `- ${codeSpan(call.name)}(호출 ${codeSpan(call.callId)})는 리뷰 대상과 다른 트리에서 돌았다(리뷰 대상 → 이 도구: ${tree.other}). 리뷰 대상의 결과가 아니다.`))
+      lines.push('', ...offTarget.map(({ call, tree }) => {
+        const who = `${codeSpan(call.name)}(호출 ${codeSpan(call.callId)})`
+        if (tree.where === 'changed') return `- ${who}가 도는 동안 대상이 바뀌었다(시작 → 끝: ${tree.changed}). 어느 코드에서 잰 결과인지 정할 수 없어 리뷰 대상의 결과로 세지 않는다.`
+        if (tree.where === 'unmeasured') return `- ${who}는 끝난 뒤 대상을 다시 재지 못했다 — 도는 동안 대상이 바뀌었는지 알 수 없어 리뷰 대상의 결과로 세지 않는다.`
+        return `- ${who}는 리뷰 대상과 다른 트리에서 돌았다(리뷰 대상 → 이 도구: ${tree.other}). 리뷰 대상의 결과가 아니다.`
+      }))
     }
   }
-  for (const call of calls.filter(one => !one.compares && (one.exit !== 0 || one.timedOut || one.spawnError))) {
+  for (const call of calls.filter(one => !one.compares && toolCallFailed(one))) {
     const head = `${codeSpan(call.name)} 실패(호출 ${codeSpan(call.callId)})`
     lines.push('', `- ${head}의 자리 — ${failurePlaces(call)}. 로그: ${codeSpan(`.timing/${String(call.log ?? '').split(/[\\/]/).pop()}`)}`)
     for (const comparison of calls.filter(one => one.compares === call.callId)) {
-      lines.push(`  - baseline 비교: ${codeSpan(comparison.tree)} 트리에서 종료 코드 ${comparison.exit} — ${resultText(comparison)}`)
+      const where = toolCallTarget(comparison, reviewed)
+      const unsettled = { changed: '도는 동안 비교 트리가 바뀌어 비교로 세지 않는다', unmeasured: '끝난 뒤 비교 트리를 재지 못해 비교로 세지 않는다' }[where]
+      lines.push(`  - baseline 비교: ${codeSpan(comparison.tree)} 트리에서 종료 코드 ${comparison.exit} — ${unsettled ?? resultText(comparison)}`)
     }
     for (const reason of uncompared.filter(event => event.callId === call.callId)) {
       const source = reason.source ? ` (지침 파일 ${codeSpan(reason.source)})` : ''
@@ -435,30 +448,37 @@ export function followupsSection({ facts, snapshot, tools, events }) {
     items.push(`검토하지 않은 변경 파일 ${target.outside.files}개(React 규칙이 다루지 않는 언어) — 이 리뷰의 판정에 들지 않았다. 그 변경은 해당 언어의 리뷰로 따로 확인한다.`)
   }
   const calls = toolCalls(tools)
-  const start = events.find(event => event?.phase === 'run.start')
-  for (const call of calls) {
-    const tree = treeOf(call, start)
-    if (!tree.other && !tree.changed) continue
-    const why = tree.changed ? '도는 동안 대상이 바뀌어 어느 코드의 결과인지 정할 수 없다' : '리뷰 대상과 다른 트리에서 돌았다'
+  const reviewed = reviewedTarget(events, calls)
+  for (const { call, tree } of offTargetCalls(calls, reviewed)) {
+    const why = {
+      changed: '도는 동안 대상이 바뀌어 어느 코드의 결과인지 정할 수 없다',
+      unmeasured: '끝난 뒤 대상을 다시 재지 못해 어느 코드의 결과인지 정할 수 없다',
+      other: '리뷰 대상과 다른 트리에서 돌았다',
+    }[tree.where]
     items.push(`${codeSpan(call.name)}(호출 ${codeSpan(call.callId)})는 ${why} — 같은 명령${call.command ? `(${codeSpan(call.command)})` : ''}을 지금 코드에서 다시 돌려 확인한다.`)
   }
   for (const call of unreceivedCalls(tools)) {
     items.push(`${codeSpan(call.name)}(호출 ${codeSpan(call.callId)})의 결과를 받지 못했다(${escapeProse(call.why)}) — 같은 명령${call.command ? `(${codeSpan(call.command)})` : ''}을 \`--detach\` 없이 다시 돌려 결과를 확인한다.`)
   }
   const uncompared = events.filter(event => event?.phase === 'tool.uncompared')
-  // 실패마다 다시 잴 방법을 C-6의 비교 규칙대로 고른다(`flow-steps.mjs`의 `failedToolsNotCompared`와 같은 규칙).
+  // 실패마다 다시 잴 방법을 C-6의 비교 규칙대로 고른다. 어느 실패를 남기고 어느 비교를 세는지는 `flow-steps.mjs`의
+  // `failedToolsNotCompared`와 같은 함수(`reviewedToolFailures`)가 정한다 — 같은 명령을 리뷰 대상에서 다시 돌려 통과한
+  // 실패는 남기지 않고, 도는 동안 대상이 바뀐 재실행 · 비교는 세지 않는다(PR #127 리뷰).
   // merge-base나 base 끝에서 쟀으면 풀렸다. 합친 트리에서 통과했으면 rebase 뒤 다시 잰다. 합친 트리에서도 실패했으면
   // baseline은 merge-base가 아니라 base 끝이다. 비교하지 않았으면 이유마다 다르다 — 추적하지 않는 파일만의 실패와 다시
   // 돌려 통과한 시간 초과는 실패로 세지 않으므로 다시 잴 것이 없다. 이유를 가리지 않고 모두 "merge-base에서 다시
   // 돌린다"고 적던 때에는 이 두 경우와 합친 트리의 실패에서 계약과 다른 일을 시켰다(PR #126 리뷰).
-  for (const call of calls.filter(one => !one.compares && (one.exit !== 0 || one.timedOut || one.spawnError))) {
+  for (const failure of reviewedToolFailures(calls, reviewed)) {
+    const call = failure.call
     const codes = new Set(uncompared.filter(event => event.callId === call.callId).map(event => event.reasonCode))
-    const comparisons = calls.filter(one => one.compares === call.callId && typeof one.exit === 'number')
-    const on = tree => comparisons.filter(one => one.tree === tree)
+    const on = tree => failure.comparisons.filter(one => one.tree === tree)
     const folder = codeSpan(call.packageRoot ?? '.')
+    const shaky = failure.unsettledComparisons.map(one => codeSpan(one.callId)).join(' · ')
+    const unreadable = failure.unreadable.map(one => codeSpan(one.callId)).join(' · ')
+    const again = `merge-base ${codeSpan(short(snapshot.target?.mergeBase))}를 꺼낸 트리의 같은 폴더(${folder})에서 같은 명령(${codeSpan(call.command)})을 다시 돌려 이 변경이 만든 실패인지 가린다.`
     if (on('merged').some(one => one.exit === 0)) {
       items.push(`${codeSpan(call.name)} 실패가 base에 합친 트리에서는 사라졌다 — rebase 뒤 다시 잰다.`)
-    } else if (on('merge-base').length || on('base-tip').length) {
+    } else if (comparisonAnswered(failure.comparisons)) {
       // 비교로 답이 나왔다 — 도구 실행 결과의 비교 줄이 그 답이다
     } else if (on('merged').length) {
       items.push(`${codeSpan(call.name)} 실패가 base에 합친 트리에서도 남았다 — 이 변경이 만든 실패인지는 base 끝${snapshot.target?.baseHead ? `(${codeSpan(short(snapshot.target.baseHead))})` : ''}을 꺼낸 트리의 같은 폴더(${folder})에서 같은 명령(${codeSpan(call.command)})을 돌려 가린다. 이때의 baseline은 merge-base가 아니라 base 끝이다.`)
@@ -466,6 +486,10 @@ export function followupsSection({ facts, snapshot, tools, events }) {
       // 실패로 세지 않는다(`steps/tool-results.md`) — 다시 잴 것이 없다. 도구 실행 결과가 그 이유를 적는다
     } else if (codes.has('prep-stage')) {
       items.push(`${codeSpan(call.name)}가 준비 단계에서 멈췄다 — \`도구 실행 결과\`의 복구 안내대로 고친 뒤 같은 명령(${codeSpan(call.command)}, 폴더 ${folder})을 다시 돌린다.`)
+    } else if (shaky) {
+      items.push(`${codeSpan(call.name)} 실패의 비교(호출 ${shaky})는 도는 동안 비교 트리가 바뀌었거나 끝난 뒤 재지 못해 비교로 세지 않았다 — ${again}`)
+    } else if (unreadable) {
+      items.push(`${codeSpan(call.name)} 실패의 비교(호출 ${unreadable})는 어느 트리에서 어떤 코드로 끝났는지 결과에 없어 비교로 세지 않았다 — ${again}`)
     } else {
       items.push(`${codeSpan(call.name)} 실패를 baseline과 비교하지 않았다 — merge-base ${codeSpan(short(snapshot.target?.mergeBase))}를 꺼낸 트리의 같은 폴더(${folder})에서 같은 명령(${codeSpan(call.command)})을 돌려 이 변경이 만든 실패인지 가린다.`)
     }
