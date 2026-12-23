@@ -64,7 +64,7 @@ test('sidiz 실행의 기록 — 높은 영향 3건, 그중 둘을 담은 묶음
   assert.match(out.tools, /baseline 미측정 — 지침 파일이 비교할 트리를 만드는 일을 막았다 \(지침 파일 `C:\/Users\/u\/\.claude\/CLAUDE\.md`\)/)
   assert.doesNotMatch(out.tools, /저장소 지침/)
   // 미해결: 검색의 영향은 05의 중복 구현 판단, 다시 잴 트리 · 폴더 · 명령
-  assert.match(out.followups, /기존 구현 검색이 부분 완료다 — 대상 12개 중 7개가 상한에 닿았다\(대상별 후보 상한 4개 · 원문 길이 상한 3개 — 한 대상이 여러 상한에 닿을 수 있다\)\. 검색 결과는 `05` 리뷰어만 받는다 — `05`의 중복 구현 판단이 영향을 받는다/)
+  assert.match(out.followups, /기존 구현 검색이 부분 완료다 — 대상 12개 중 7개가 상한에 닿았다\. 상한마다 닿은 대상: 대상별 후보 상한에 4개 · 원문 길이 상한에 3개 — 한 대상이 여러 상한에 닿을 수 있다\. 검색 결과는 `05` 리뷰어만 받는다 — `05`의 중복 구현 판단이 영향을 받는다/)
   assert.match(out.followups, /`test` 실패를 baseline과 비교하지 않았다 — merge-base `1d8fdff5c465`를 꺼낸 트리의 같은 폴더\(`apps\/frontend`\)에서 같은 명령\(`npm run test`\)을 돌려/)
   assert.match(out.followups, /검토 도중 대상이 바뀌었다 — 바뀐 뒤의 코드로 다시 리뷰한다/)
   assert.deepEqual(lintOrchestratorText(allLines(out)), [])
@@ -230,10 +230,10 @@ test('기존 구현 검색의 후속 확인은 실패한 대상 · 오류로 끝
   assert.match(onlyFailed, /기존 구현 검색이 부분 완료다 — 대상 5개 중 2개는 검색하지 못했다\(git 검색이 한 번도 끝나지 않았다 — 상한이 아니다\)\. 검색 결과는 `05` 리뷰어만 받는다 — `05`의 중복 구현 판단이 영향을 받는다: 검색하지 못한 대상은 후보 없이 리뷰했다\./)
   assert.doesNotMatch(onlyFailed, /상한에 닿았다/)
   const mixed = followups({ targets: { partial: 3, failed: 1 }, partialBy: { time: 0, hits: 0, candidates: 0, 'candidates-total': 2, quote: 0, limited: 2, errorsOnly: 1, quoteOnly: 0 } })
-  assert.match(mixed, /대상 4개 중 2개가 상한에 닿았다\(전체 후보 상한 2개 — 한 대상이 여러 상한에 닿을 수 있다\), 1개는 상한이 아니라 검색 일부가 오류로 끝났다, 1개는 검색하지 못했다/)
+  assert.match(mixed, /대상 4개 중 2개가 상한에 닿았다, 1개는 상한이 아니라 검색 일부가 오류로 끝났다, 1개는 검색하지 못했다\(git 검색이 한 번도 끝나지 않았다 — 상한이 아니다\)\. 상한마다 닿은 대상: 전체 후보 상한에 2개\. /)
   assert.match(mixed, /상한으로 생략된 후보는 보지 못했다 · 오류로 끝난 검색이 찾았을 후보는 보지 못했다 · 검색하지 못한 대상은 후보 없이 리뷰했다/)
   // 2.31.9 이전 스냅숏은 상한과 오류를 가른 내역이 없다 — 상한에 닿았다고 단정하지 않는다
-  assert.match(followups({ targets: { partial: 2 }, partialBy: { candidates: 1, hits: 0, quote: 0, quoteOnly: 0 } }), /대상 2개 중 2개는 일부만 검색했다\(대상별 후보 상한 1개에 닿은 대상이 있다 — 상한과 오류를 가른 내역이 없는 예전 기록이다\)/)
+  assert.match(followups({ targets: { partial: 2 }, partialBy: { candidates: 1, hits: 0, quote: 0, quoteOnly: 0 } }), /대상 2개 중 2개는 일부만 검색했다\(대상별 후보 상한에 닿은 대상이 1개 있다 — 상한과 오류를 가른 내역이 없는 예전 기록이다\)/)
 })
 
 // 2026-12-22 storage-mesh-sort 실행: test가 도는 동안 같은 worktree에 커밋이 들어갔는데 도구 표가 「리뷰 대상」이라고 적었다.
@@ -295,4 +295,31 @@ test('storage-mesh-sort 실행의 기록 — 판정에 언제 바뀌었는지와
   assert.match(unmeasured.verdict, /언제 바뀌었는지는 기록에 없다 — 단계가 끝날 때 잰 대상이 없다\. 바뀐 파일은 재지 못했다\./)
   assert.doesNotMatch(unmeasured.verdict, /목록은 `실행 계획`에 있다/)
   assert.match(unmeasured.followups, /검토 도중 대상이 바뀌었는데 바뀐 파일을 재지 못했다 — 바뀐 뒤의 코드로 다시 리뷰한다\./)
+})
+
+// 2026-12-22 storage-mesh-sort 실행: 「8개가 상한에 닿았다(대상별 후보 상한 8개 · 원문 길이 상한 5개 …)」의 8과 5가 상한 값처럼
+// 읽혔고, 「그 대상들의 기존 구현은 따로 확인한다」는 어느 대상인지 말하지 않았다.
+test('기존 구현 검색의 후속 확인은 상한 값을 이름 옆에 적고, 후보를 다 받지 못한 대상의 위치를 적는다', () => {
+  const missed = [
+    { path: 'src/widgets/MeshFileList.tsx', startLine: 40, endLine: 80, cause: 'limit', omittedCandidates: 112 },
+    { path: 'src/widgets/MeshColumnHeaders.tsx', startLine: 10, endLine: 30, cause: 'limit', omittedCandidates: 54 },
+    { path: 'src/lib/mesh-list-sort.ts', startLine: 1, endLine: 20, cause: 'limit', omittedCandidates: 9 },
+    { path: 'src/lib/visible-mesh-rows.ts', startLine: 3, endLine: 15, cause: 'limit', omittedCandidates: 4 },
+    { path: 'src/lib/mesh-column-class.ts', startLine: 1, endLine: 12, cause: 'limit', omittedCandidates: 2 },
+    { path: 'src/pages/MeshLibraryLayout.tsx', startLine: 5, endLine: 9, cause: 'limit', omittedCandidates: 1 },
+  ]
+  const reuse = {
+    state: 'done', status: 'partial', givenTo05: true, targets: { complete: 1, partial: 8 },
+    limits: { candidatesPerTarget: 5, candidatesTotal: 40, hitsPerQuery: 200, quoteLines: 40, quoteBytes: 4096, timeLimitSec: 300 },
+    partialBy: { time: 0, hits: 0, candidates: 8, 'candidates-total': 0, quote: 5, limited: 8, errorsOnly: 0, quoteOnly: 0 },
+    missed: { count: 8, targets: missed },
+  }
+  const out = sections({ s: snapshot({ reuse }) })
+  assert.match(out.followups, /기존 구현 검색이 부분 완료다 — 대상 9개 중 8개가 상한에 닿았다\. 상한마다 닿은 대상: 대상별 후보 상한\(대상마다 5개\)에 8개 · 원문 길이 상한\(원문마다 40줄 · 4,096바이트\)에 5개 — 한 대상이 여러 상한에 닿을 수 있다\. 검색 결과는 `05` 리뷰어만 받는다 — `05`의 중복 구현 판단이 영향을 받는다: 상한으로 생략된 후보는 보지 못했다\. 후보를 다 받지 못한 대상 8개: `src\/widgets\/MeshFileList\.tsx:40-80`\(생략한 후보 112개\) · `src\/widgets\/MeshColumnHeaders\.tsx:10-30`\(생략한 후보 54개\) · `src\/lib\/mesh-list-sort\.ts:1-20`\(생략한 후보 9개\) · `src\/lib\/visible-mesh-rows\.ts:3-15`\(생략한 후보 4개\) · `src\/lib\/mesh-column-class\.ts:1-12`\(생략한 후보 2개\) 외 3개 — 이 자리의 기존 구현은 따로 확인한다\./)
+  assert.doesNotMatch(out.followups, /그 대상들의 기존 구현은 따로 확인한다/)
+  // 검색하지 못한 대상 · 오류로 끝난 대상은 그 까닭을 적는다
+  const other = sections({ s: snapshot({ reuse: { ...reuse, targets: { complete: 1, partial: 1, failed: 1 }, partialBy: { time: 0, hits: 0, candidates: 0, 'candidates-total': 0, quote: 0, limited: 0, errorsOnly: 1, quoteOnly: 0 },
+    missed: { count: 2, targets: [{ path: 'src/e.ts', startLine: 7, endLine: 7, cause: 'failed' }, { path: 'src/f.ts', startLine: 3, endLine: 3, cause: 'error' }] } } }) })
+  assert.match(other.followups, /후보를 다 받지 못한 대상 2개: `src\/e\.ts:7`\(검색하지 못했다\) · `src\/f\.ts:3`\(검색 일부가 오류로 끝났다\) — 이 자리의 기존 구현은 따로 확인한다\./)
+  assert.deepEqual(lintOrchestratorText(allLines(out)), [])
 })

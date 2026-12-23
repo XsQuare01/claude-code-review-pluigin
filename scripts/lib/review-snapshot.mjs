@@ -1,7 +1,7 @@
 import * as nodeFs from 'node:fs'
 
 import { writeTextAtomic } from './atomic-write.mjs'
-import { REUSE_LIMIT_TEXT, REUSE_STATUSES, lastReuseModuleStart, reuseState, reuseStateBefore } from './reuse-state.mjs'
+import { REUSE_LIMIT_KEYS, REUSE_LIMIT_TEXT, REUSE_STATUSES, lastReuseModuleStart, reuseLimitLabel, reuseState, reuseStateBefore } from './reuse-state.mjs'
 import { outsideSummary } from './review-scope.mjs'
 
 import { codeSpan, dispositionOf, escapeProse } from '../render-findings.mjs'
@@ -322,6 +322,30 @@ function reuseSummaryOf(events, { context, routedReuse, now }) {
     errorsOnly: partialTargets.filter(target => reachedOf(target).length === 0).length,
     quoteOnly: partialTargets.filter(target => reachedOf(target).length > 0 && reachedOf(target).every(limit => limit === 'quote')).length,
   } : null
+  // 상한 값과, 후보를 다 받지 못한 대상의 위치(2026-12-22 실행: 리포트가 「대상별 후보 상한 8개」라고 적어 닿은 대상 수가 상한 값처럼
+  // 읽혔고, 「그 대상들의 기존 구현은 따로 확인한다」는 어느 대상인지 말하지 않았다). 원문만 잘린 대상은 후보를 다 받았으므로 빼고,
+  // 검색하지 못한 대상 → 검색 일부가 오류로 끝난 대상 → 상한으로 후보를 덜 받은 대상(생략 수가 많은 순)으로 둔다.
+  const limits = doc && isObject(doc.limits)
+    ? Object.fromEntries(REUSE_LIMIT_KEYS.filter(key => count(doc.limits[key])).map(key => [key, doc.limits[key]]))
+    : null
+  const causeOf = target => (target.status === 'failed' ? 'failed'
+    : target.status !== 'partial' ? null
+      : reachedOf(target).length === 0 ? 'error'
+        : reachedOf(target).every(limit => limit === 'quote') ? null : 'limit')
+  const CAUSE_ORDER = ['failed', 'error', 'limit']
+  const missedAll = doc ? doc.targets
+    .map(target => ({ target, cause: causeOf(target) }))
+    .filter(({ cause }) => cause)
+    .sort((a, b) => CAUSE_ORDER.indexOf(a.cause) - CAUSE_ORDER.indexOf(b.cause) || (b.target.limits?.omittedCandidates ?? 0) - (a.target.limits?.omittedCandidates ?? 0))
+    : []
+  const located = missedAll.filter(({ target }) => nonEmpty(target.anchor?.path) && count(target.anchor?.startLine) && count(target.anchor?.endLine))
+  const missed = located.length ? {
+    count: missedAll.length,
+    targets: located.slice(0, REUSE_MISSED_LIMIT).map(({ target, cause }) => ({
+      path: target.anchor.path, startLine: target.anchor.startLine, endLine: target.anchor.endLine, cause,
+      ...(cause === 'limit' && count(target.limits?.omittedCandidates) && target.limits.omittedCandidates > 0 ? { omittedCandidates: target.limits.omittedCandidates } : {}),
+    })),
+  } : null
   // 끝나지 않은 검색은 계획·시작까지 갔는지를 함께 싣는다. 계획이 없던 검색도 상한 뒤에는 timed-out으로 풀리는데,
   // 그것을 "기다렸다"로만 그리면 검색이 돌지 않았다는 사실이 숨는다.
   const notStarted = !state.planned ? '검색 계획(`reuse.planned`)이 없다' : !state.started ? '계획했지만 시작하지 않았다(`reuse.start` 없음)' : null
@@ -345,6 +369,8 @@ function reuseSummaryOf(events, { context, routedReuse, now }) {
     ...(atDispatch ? { givenTo05: usable(atDispatch) && atDispatch.searchId === state.searchId } : {}),
     ...(omitted ? { omitted } : {}),
     ...(partialBy ? { partialBy } : {}),
+    ...(limits && Object.keys(limits).length ? { limits } : {}),
+    ...(missed ? { missed } : {}),
     ...(isObject(routedReuse) ? {
       verification: {
         crossFileEvidence: routedReuse.crossFileEvidence ?? 0, newlyEligible: routedReuse.newlyEligible ?? 0,
@@ -592,7 +618,15 @@ export function snapshotProblems(snapshot) {
       if ((reuse.state === 'done') === ('started' in reuse) || ('started' in reuse && typeof reuse.started !== 'boolean')) problems.push('reuse.started는 끝나지 않은 검색에만 있는 참·거짓이다')
       if ('givenTo05' in reuse && typeof reuse.givenTo05 !== 'boolean') problems.push('reuse.givenTo05는 참·거짓이다')
       if ('problems' in reuse && (!Array.isArray(reuse.problems) || !reuse.problems.length || !reuse.problems.every(nonEmpty))) problems.push('reuse.problems는 빈 문자열이 아닌 문장의 배열이다')
-      for (const key of ['targets', 'omitted', 'verification']) {
+      if ('missed' in reuse) {
+        const { count: total, targets } = isObject(reuse.missed) ? reuse.missed : {}
+        const entryOk = entry => isObject(entry) && nonEmpty(entry.path) && count(entry.startLine) && count(entry.endLine) && REUSE_MISSED_CAUSES.includes(entry.cause)
+          && (!('omittedCandidates' in entry) || count(entry.omittedCandidates))
+        if (!count(total) || !Array.isArray(targets) || !targets.length || !targets.every(entryOk) || total < targets.length) {
+          problems.push('reuse.missed가 { count, targets: [{ path, startLine, endLine, cause }] }가 아니다')
+        }
+      }
+      for (const key of ['targets', 'omitted', 'verification', 'limits']) {
         if (key in reuse && (!isObject(reuse[key]) || !Object.values(reuse[key]).every(value => count(value) || (key === 'verification' && Number.isInteger(value))))) {
           problems.push(`reuse.${key}이 수의 묶음이 아니다`)
         }
@@ -977,6 +1011,8 @@ export function renderSnapshotMarkdown(snapshot) {
 }
 
 const REUSE_SNAPSHOT_STATES = ['done', 'lost', 'timed-out', 'running', 'planned', 'unplanned']
+const REUSE_MISSED_CAUSES = ['failed', 'error', 'limit']
+const REUSE_MISSED_LIMIT = 20
 const REUSE_STATUS_TEXT = [['complete', '완료'], ['partial', '부분 완료'], ['failed', '실패']]
 
 /** 기존 구현 검색 줄. 수와 문장은 기록에서 나온다 — 오케스트레이터가 다시 쓰지 않는다. */
@@ -998,7 +1034,7 @@ function reuseLine(reuse, target, verificationState) {
   ].filter(Boolean) : []
   const omitted = omittedParts.length ? ` (상한으로 ${omittedParts.join(' · ')})` : ''
   const by = reuse.partialBy
-  const reached = by ? REUSE_LIMIT_TEXT.filter(([key]) => by[key]).map(([key, text]) => `${text} ${by[key]}`).join(' · ') : ''
+  const reached = by ? REUSE_LIMIT_TEXT.filter(([key]) => by[key]).map(([key]) => `${reuseLimitLabel(key, reuse.limits)}에 ${by[key]}개`).join(' · ') : ''
   const reachedText = `${reached ? ` 부분 완료 대상이 닿은 상한: ${reached}${by.quoteOnly ? `(원문 길이만 닿은 대상 ${by.quoteOnly}개는 후보를 다 받았다)` : ''}.` : ''}${by?.errorsOnly ? ` 상한이 아니라 검색 일부가 오류로 끝나 부분 완료인 대상 ${by.errorsOnly}개.` : ''}${targets.failed ? ` 실패한 대상 ${targets.failed}개는 git 검색이 한 번도 끝나지 않았다 — 상한이 아니다.` : ''}`
   const where = `HEAD ${codeSpan(short(target.head))}${'baseHead' in target && target.baseHead !== target.mergeBase ? ` · base 끝 ${codeSpan(short(target.baseHead))}` : ''}`
   // 검증을 끈 실행은 그 지적을 검증하지 않았다 — 보냈다고 쓰지 않는다(C-6B)

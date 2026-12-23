@@ -9,7 +9,7 @@
 // 입력은 모두 이 실행의 파일이다. 조립이 실행 ID와 상세 지적의 해시로 같은 실행 · 같은 렌더인지 먼저 본다.
 
 import { codeSpan, escapeProse, leftAwayText } from '../render-findings.mjs'
-import { REUSE_LIMIT_TEXT } from './reuse-state.mjs'
+import { REUSE_LIMIT_TEXT, reuseLimitLabel } from './reuse-state.mjs'
 import { driftChangesText, driftFindingRefs, driftTimingText } from './review-snapshot.mjs'
 
 const short = sha => String(sha ?? '').slice(0, 12)
@@ -338,10 +338,16 @@ function reuseFollowup(reuse) {
   const total = Object.values(targets).reduce((sum, value) => sum + value, 0)
   const parts = []
   const effects = []
+  // 상한마다 닿은 대상 수 — 상한 값은 이름 옆 괄호에 둔다. 「대상별 후보 상한 8개」라고 쓰던 때에는 닿은 대상 수가 상한 값처럼
+  // 읽혔다(2026-12-22 실행 — 상한은 대상마다 5개였다).
+  let limitDetail = ''
   if (targets.partial && by && typeof by.limited === 'number') {
-    const detail = REUSE_LIMIT_TEXT.filter(([key]) => by[key]).map(([key, text]) => `${text} ${by[key]}개`).join(' · ')
+    const reachedKeys = REUSE_LIMIT_TEXT.filter(([key]) => by[key]).map(([key]) => key)
+    if (by.limited && reachedKeys.length) {
+      limitDetail = ` 상한마다 닿은 대상: ${reachedKeys.map(key => `${reuseLimitLabel(key, reuse.limits)}에 ${by[key]}개`).join(' · ')}${reachedKeys.length > 1 ? ' — 한 대상이 여러 상한에 닿을 수 있다' : ''}.`
+    }
     if (by.limited) {
-      parts.push(`${by.limited}개가 상한에 닿았다${detail ? `(${detail} — 한 대상이 여러 상한에 닿을 수 있다)` : ''}`)
+      parts.push(`${by.limited}개가 상한에 닿았다`)
       // 원문 길이만 잘린 대상은 후보를 다 받았다 — 그 대상까지 "후보를 보지 못했다"고 하면 틀린다
       effects.push(by.quoteOnly === by.limited
         ? '상한에 닿은 대상은 후보를 다 받았고 일부 원문만 잘렸다'
@@ -353,15 +359,29 @@ function reuseFollowup(reuse) {
     }
   } else if (targets.partial) {
     // 대상별 내역(`partialBy.limited`)이 없는 스냅숏(2.31.9 이전) — 상한에 닿은 대상과 오류로 끝난 대상을 가를 근거가 없다
-    const detail = by ? REUSE_LIMIT_TEXT.filter(([key]) => by[key]).map(([key, text]) => `${text} ${by[key]}개`).join(' · ') : ''
-    parts.push(`${targets.partial}개는 일부만 검색했다(${detail ? `${detail}에 닿은 대상이 있다 — ` : ''}상한과 오류를 가른 내역이 없는 예전 기록이다)`)
+    const detail = by ? REUSE_LIMIT_TEXT.filter(([key]) => by[key]).map(([key, text]) => `${text}에 닿은 대상이 ${by[key]}개 있다`).join(' · ') : ''
+    parts.push(`${targets.partial}개는 일부만 검색했다(${detail ? `${detail} — ` : ''}상한과 오류를 가른 내역이 없는 예전 기록이다)`)
     effects.push('일부만 검색한 대상의 후보는 다 보지 못했을 수 있다')
   }
   if (targets.failed) {
     parts.push(`${targets.failed}개는 검색하지 못했다(git 검색이 한 번도 끝나지 않았다 — 상한이 아니다)`)
     effects.push('검색하지 못한 대상은 후보 없이 리뷰했다')
   }
-  return `기존 구현 검색이 부분 완료다 — 대상 ${total}개 중 ${parts.join(', ')}. ${consequence}: ${effects.join(' · ')}. 그 대상들의 기존 구현은 따로 확인한다.`
+  return `기존 구현 검색이 부분 완료다 — 대상 ${total}개 중 ${parts.join(', ')}.${limitDetail} ${consequence}: ${effects.join(' · ')}. ${missedTargetsText(reuse.missed)}`
+}
+
+const MISSED_CAUSE_TEXT = { failed: '검색하지 못했다', error: '검색 일부가 오류로 끝났다' }
+
+/** 후보를 다 받지 못한 대상의 위치 — 스냅숏이 싣지 않은 예전 기록이면 예전 문장을 쓴다. */
+function missedTargetsText(missed) {
+  if (!missed?.targets?.length) return '그 대상들의 기존 구현은 따로 확인한다.'
+  const shown = missed.targets.slice(0, 5).map(target => {
+    const lines = target.startLine === target.endLine ? `${target.startLine}` : `${target.startLine}-${target.endLine}`
+    const why = target.cause === 'limit' ? (target.omittedCandidates ? `생략한 후보 ${target.omittedCandidates.toLocaleString('en-US')}개` : '상한에 닿았다') : MISSED_CAUSE_TEXT[target.cause]
+    return `${codeSpan(`${target.path}:${lines}`)}(${why})`
+  })
+  const rest = missed.count - shown.length
+  return `후보를 다 받지 못한 대상 ${missed.count}개: ${shown.join(' · ')}${rest > 0 ? ` 외 ${rest}개` : ''} — 이 자리의 기존 구현은 따로 확인한다.`
 }
 
 /**
