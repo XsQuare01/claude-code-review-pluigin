@@ -634,6 +634,14 @@ Review fixes in 2.31.9 (PR #126 review):
 
 Checked with the test suite only; no review was run with these changes. This is PATCH.
 
+## Issue cleanup: JavaScript-only projects, partial location checks, restated rules (2.31.12)
+
+- **`02-type.md` ran on projects without TypeScript (#73).** It now requires the new `typescript` profile: a `typescript` dependency, a `tsconfig*.json`, or a `.tsx` file in the reviewed package. Otherwise the module is `SKIPPED` with the reason. `07-5` (type and interface naming) has the same condition, and "type check failure" counts as high impact only where the project runs a type check.
+- **`/code-review` could report a partial location check as a finished one (#44).** Malformed location rows were dropped with exit code 0, and identical rows were merged without saying so. The script now reports `input = total + merged + invalid`, names the rows it could not check, and writes the report line itself (`check.line`). A missing `--merge-base` falls back to the one in `run.start`, never to `HEAD`; one that names a different commit than `run.start` stops the script.
+- **The `restatements` check passed on any occurrence of a phrase (#48).** A phrase in a code sample, or inside a sentence that negated it, counted. It must now be a whole list item inside an `OWNER_RESTATEMENTS` block, outside code fences.
+
+Checked with the test suite only; no review was run with these changes. This is PATCH.
+
 ## What changed during the review, and which search targets were cut short (2.31.10)
 
 Fixes from two OpenCode full runs on 2.31.9: 2026-12-22 (storage-mesh-sort) and 2026-12-23 (select-option-order). Both reports were read against their `.timing` records and the OpenCode session database. In the second run the orchestrator followed every step, and all 17 reviewers read the 63,849-byte diff to its last line in pages. The 94 seconds between `reuse.planned` and the search start were the orchestrator writing the search plan, which that step asks for.
@@ -798,7 +806,7 @@ This is PATCH. No review was run with these changes.
 
 ## Applicability metadata
 
-`review-rules/catalog.json` records **when** a module applies — required profile (FSD, Tailwind, RSC, Electron, TanStack Query, server code, contract provider), minimum React version, which workflows load it, and which individual rules carry a narrower gate than their module. The Markdown modules stay canonical for **what** a rule says; the catalog never generates documentation and never restates rule text.
+`review-rules/catalog.json` records **when** a module applies — required profile (TypeScript, FSD, Tailwind, RSC, Electron, TanStack Query, server code, contract provider), minimum React version, which workflows load it, and which individual rules carry a narrower gate than their module. The Markdown modules stay canonical for **what** a rule says; the catalog never generates documentation and never restates rule text.
 
 A module whose profile does not hold is reported as `SKIPPED` with a reason. It is never silently dropped and never counted as passing — a rule that was not run and a rule that found nothing are different outcomes.
 
@@ -919,7 +927,7 @@ It checks the properties this repo promises but cannot hold by hand:
 | `verdict-fixtures` | a cross-verification verdict fixture whose expected error codes drifted from the validator |
 | `verdict-contract` | a verdict contract that no skill injects, or an owner naming a disposition or rebuttal kind the manifest does not define |
 | `clause-refs` | a skill pointing at a `C-` contract clause that `workflow-contract.md` does not define |
-| `restatements` | a C-6B rule the owner skill never restates, so an orchestrator reading only the skill cannot follow it — this is how a shadow-rejected blocker got dropped from a verdict |
+| `restatements` | a C-6B rule the owner skill never restates as a whole list item in an `OWNER_RESTATEMENTS` block, so an orchestrator reading only the skill cannot follow it — this is how a shadow-rejected blocker got dropped from a verdict |
 | `render-tokens` | a report rendering a cross-verification status the contract never declared, which is how producer enums leak into public output |
 | `catalog` | a module scheduled out of the normal fan-out in `catalog.json` without the matching declaration in C-2, or without the workflow's own skill excluding it — either gap makes the module run twice or count as missing |
 | `fixtures` | two workflow-contract scenarios sharing an id, which makes a regression impossible to attribute |
