@@ -538,8 +538,8 @@ These scenarios pin the behaviour that `review-rules/workflow-contract.md` promi
       "clauses": [
         "C-7"
       ],
-      "scenario": "The script returns fewer rows than the REVIEW_LOCATIONS block sent",
-      "expected": "The whole check degrades to 대조 미실행 rather than reporting a partial result as complete"
+      "scenario": "Some REVIEW_LOCATIONS rows are malformed, so the script checks fewer rows than were sent",
+      "expected": "The script reports location-check-incomplete with counts where input = total + merged + invalid; the report carries its 대조 불완전 line in 실행 계획 and 미해결 and keeps every finding. Identical rows merged into one do not make the check incomplete"
     },
     {
       "id": 71,

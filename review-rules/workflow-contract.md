@@ -1352,6 +1352,20 @@ finding 헤딩 **바로 다음 줄**에 영향도와 확신도를 적는다. `00
 
 `location.kind = "unverified"` 인 finding은 같은 자리에서 위치 줄 대신 `위치 미확인 사유: …`를 렌더링한다. `openQuestions`는 `미해결 / 후속 확인` 섹션에서 `추가 확인 이유: …` label을 쓴다. 둘 다 `reason` field를 사용하지만 slot 의미는 다르다.
 
+### 기본 리뷰의 위치 대조 상태
+
+`/code-review`는 교차검증 없이 위치만 대조한다(`prepare-verification.mjs --locations-only`). 대조를 끝냈는지는 세 상태로 남기고, 어느 상태든 지적은 전부 보존한다.
+
+| 상태 | 언제 | `실행 계획`의 줄 |
+|---|---|---|
+| `location-check-complete` | 보낸 행을 모두 대조했다(같은 행은 하나로 합친다) | 스크립트가 낸 `check.line` — `위치 대조: N건 — …` |
+| `location-check-incomplete` | 형식이 맞지 않아 대조하지 못한 행이 있다 | 스크립트가 낸 `check.line` — `위치 대조: 대조 불완전 — …` |
+| `location-check-unavailable` | 스크립트를 부르지 않았거나, 0이 아닌 코드로 끝났거나, 출력을 JSON으로 읽지 못했다 | `위치 대조: 대조 미실행 (<사유>)` |
+
+- `counts`는 `input = total + merged + invalid`다. 말없이 빠진 행이 있으면 이 합이 맞지 않는다
+- 뒤의 두 상태는 정상 완료가 아니다. 같은 줄을 `미해결 / 후속 확인`에도 적고, 위치를 모두 확인한 것처럼 쓰지 않는다
+- 2.31.11까지는 형식이 어긋난 행을 말없이 빼고 종료 코드 0으로 끝났다(#44)
+
 ### 확인에 실패한 위치
 
 **`location.kind`와 `locationCheck`는 다른 사실이다.** 앞의 것은 producer가 **주장한** 위치의 종류이고, 뒤의 것은 그 주장을 실제 트리에 맞춰 본 결과다(`prepare-verification.mjs`). 주장만 보고 그리면 확인되지 않은 위치가 확인된 위치와 같은 모양으로 찍힌다.
