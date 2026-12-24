@@ -12,7 +12,7 @@ import { lastReuseModuleStart, reuseState, reuseStateBefore } from './lib/reuse-
 import { CURRENT_STATUSES, countBy, enclosingSymbol, identityPending, linkFindings, pathChanges, recheckable } from './lib/review-compare.mjs'
 import { parseSnapshot } from './lib/review-snapshot.mjs'
 import { currentTarget, ruleDocDigests, rulesDigest, runOutputs } from './lib/run-identity.mjs'
-import { logPhase, moduleOutcomes, readEvents, requireStartedTimeline } from './lib/run-record.mjs'
+import { lastPhase, logPhase, moduleOutcomes, readEvents, requireStartedTimeline } from './lib/run-record.mjs'
 import { acceptedResultProblem } from './lib/task-ledger.mjs'
 import {
   buildIdentityPrompt, buildRecheckPrompt, buildTaskPrompt, claimOf, docPathForRule, extractClause, instructionsWithManifest, planVerifierTasks,
@@ -503,7 +503,10 @@ export function prepareVerification(candidates, blobs, options = {}) {
 //            "verifierTasks": [ … ], "promotions": { … }, "collected": { … } (--collect) }
 //
 // --locations-only : location checks and their counts, with no eligibility, route or
-//                    bundle. For workflows that have no rebuttal pass.
+//                    bundle. For workflows that have no rebuttal pass. With the
+//                    `locations` payload the output adds `check` (status, the rows that
+//                    could not be checked, the report line) and `counts` satisfies
+//                    input = total + merged + invalid.
 //
 // Blobs are read here rather than passed in, so the caller does not have to
 // serialize file contents and cannot accidentally supply the wrong revision.
@@ -742,6 +745,33 @@ export function namespaceProblems(results, namespaces, absorbed = new Map()) {
 }
 
 /**
+ * 쓸 merge-base. 준 값도 기록(`run.start`)도 없으면 멈춘다 — 전에는 말없이 `HEAD`를 써서, 삭제된 줄을 지워진 뒤의
+ * 파일에서 찾고 "경로 확인 불가"로 냈다(#44). 둘 다 있는데 다른 커밋이면 리뷰한 범위와 다른 대조이므로 역시 멈춘다.
+ * 기록의 값을 이 저장소에서 찾을 수 없으면 견주지 않는다 — 준 값이 이 저장소의 것인지는 `reviewedRepoProblem`이 본다.
+ */
+function chooseMergeBase({ given, recorded }) {
+  const stop = message => {
+    process.stderr.write(`${message}\n`)
+    process.exit(2)
+  }
+  if (given === undefined || given?.startsWith('--')) stop('--merge-base에 커밋을 준다')
+  const known = typeof recorded === 'string' && recorded ? recorded : null
+  if (given === null) return known ?? stop('--merge-base가 없고 run.start에도 mergeBase가 없다 — review-base.mjs(또는 preflight)가 낸 merge-base를 준다')
+  if (known && known !== given) {
+    const commit = ref => {
+      try {
+        return execFileSync('git', ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+      } catch {
+        return null
+      }
+    }
+    const [mine, theirs] = [commit(given), commit(known)]
+    if (mine && theirs && mine !== theirs) stop(`--merge-base ${given}(${mine.slice(0, 12)})가 run.start의 merge-base(${theirs.slice(0, 12)})와 다르다 — 리뷰한 범위의 merge-base로 부른다`)
+  }
+  return given
+}
+
+/**
  * 리뷰를 시작한 뒤 대상이 바뀌었는가(C-10), 바뀌었으면 위치 대조가 무엇을 읽는가.
  *
  * 2026-10-06 실행은 리뷰 도중 같은 작업 폴더에서 파일 넷이 stage되고 커밋됐다. 위치 대조가 지금 트리를 읽어,
@@ -792,7 +822,6 @@ export function optInPasses(catalog, workflow) {
 async function main() {
   const argv = process.argv.slice(2)
   const mergeBaseIndex = argv.indexOf('--merge-base')
-  const mergeBase = mergeBaseIndex === -1 ? 'HEAD' : argv[mergeBaseIndex + 1]
   const locationsOnly = argv.includes('--locations-only')
   const dirIndex = argv.indexOf('--dir')
   const runIndex = argv.indexOf('--run')
@@ -842,6 +871,10 @@ async function main() {
   // 저장소 밖에서 부르면 읽기가 모두 실패하는데, 읽지 못한 파일은 "위치 대조 불가"라는 정상 결과가 되어 오류 없이
   // 끝난다 — 2026-11-25 실행은 작업 폴더를 임시 폴더로 준 호출에서 후보 5건을 모두 대조 불가로 받았고, 그 결과로
   // 검증 라운드가 시작됐다. 인자 오류처럼 기록에 남기기 전에 멈춘다.
+  const mergeBase = chooseMergeBase({
+    given: mergeBaseIndex === -1 ? null : argv[mergeBaseIndex + 1],
+    recorded: lastPhase(sidecar, 'run.start')?.mergeBase,
+  })
   const repoProblem = reviewedRepoProblem(mergeBase)
   if (repoProblem) {
     process.stderr.write(`${repoProblem}\n`)
@@ -965,6 +998,7 @@ async function main() {
     locationsOnly, exhaustive: verifyMode === 'exhaustive', linkPrefixes: [...namespaces.values()].flat(),
     ...(reuse ? { reuse } : {}),
   })
+  if (!Array.isArray(payload) && payload.locations) Object.assign(result, locationCheckOf(payload.locations, result.counts))
   if (collected) result.collected = collected
   if (target) result.target = target
 
@@ -1724,6 +1758,45 @@ export function candidatesFromResults(results) {
   return candidates
 }
 
+/** 위치 행을 대조할 수 없는 이유. 대조할 수 있으면 null. */
+function locationRowProblem(row) {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return '객체가 아니다'
+  if (typeof row.ruleId !== 'string' || !row.ruleId) return 'ruleId가 없다'
+  if (typeof row.path !== 'string' || !row.path) return 'path가 없다'
+  if (!Number.isInteger(row.line)) return 'line이 정수가 아니다'
+  if (typeof row.quote !== 'string') return 'quote가 없다'
+  return null
+}
+
+/**
+ * 보낸 위치 행을 모두 대조했는가(C-7 「기본 리뷰의 위치 대조 상태」). 리포트에 옮길 줄까지 여기서 쓴다.
+ *
+ * 전에는 형식이 어긋난 행이 말없이 빠지고 같은 행이 말없이 합쳐졌다. 앞은 일부만 대조한 결과를 전부 대조한 것처럼,
+ * 뒤는 다 대조한 결과를 행 수가 달라 `대조 미실행`으로 읽게 했다(#44).
+ */
+export function locationCheckOf(locations, counts) {
+  const invalidRows = locations.flatMap((row, index) => {
+    const reason = locationRowProblem(row)
+    return reason ? [{ row: index + 1, reason }] : []
+  })
+  const input = locations.length
+  const merged = input - invalidRows.length - counts.total
+  const split = `${counts.total}건 — 확인 ${counts.locationOk}, 불일치 ${counts.locationMismatch}, 경로 확인 불가 ${counts.locationUnresolvable}, 대조 대상 아님 ${counts.locationNotApplicable}`
+  const tail = `${merged ? ` · 보낸 ${input}행 중 같은 행 ${merged}개를 합침` : ''} · counts 출처: \`prepare-verification.mjs\``
+  const shown = invalidRows.slice(0, 5).map(({ row, reason }) => `${row}번째 행: ${reason}`).join(', ')
+  const rest = invalidRows.length > 5 ? ` 외 ${invalidRows.length - 5}행` : ''
+  return {
+    counts: { ...counts, input, merged, invalid: invalidRows.length },
+    check: invalidRows.length
+      ? {
+          status: 'location-check-incomplete',
+          invalidRows,
+          line: `위치 대조: 대조 불완전 — 보낸 ${input}행 중 ${invalidRows.length}행은 형식이 맞지 않아 대조하지 못함(${shown}${rest}) · 대조한 ${split}${tail}`,
+        }
+      : { status: 'location-check-complete', invalidRows, line: `위치 대조: ${split}${tail}` },
+  }
+}
+
 /**
  * Accept a light location manifest instead of full producer results.
  *
@@ -1732,13 +1805,11 @@ export function candidatesFromResults(results) {
  * short fields per finding is what such a pass can afford, and it is all a location check
  * needs.
  *
- * Rows without a line or a quote are dropped rather than treated as checked, so a caller
- * comparing what it sent against what came back sees the gap instead of a passing check.
+ * Rows that cannot be checked are left out rather than treated as checked; `locationCheckOf`
+ * counts them and names each one, so the gap reaches the report.
  */
 export function candidatesFromLocations(locations) {
-  const usable = (locations ?? []).filter(
-    row => row && typeof row.path === 'string' && Number.isInteger(row.line) && typeof row.quote === 'string',
-  )
+  const usable = (locations ?? []).filter(row => locationRowProblem(row) === null)
   return candidatesFromResults([
     {
       schemaVersion: 1,

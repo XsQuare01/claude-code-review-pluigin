@@ -58,6 +58,8 @@ fast 리뷰어는 `00-rule.md`를 직접 받는다. 리뷰 우회용 테스트(0
 
 ## 02. 타입 안전성
 
+**적용 조건**: TypeScript를 쓰는 프로젝트에만 — JavaScript만 쓰면(`typescript` 의존성·`tsconfig*.json`·`.tsx`가 모두 없으면) 모듈 전체를 적용하지 않는다.
+
 **리뷰 전 확인**: `tsconfig.json`(상속 체인 포함)과 TypeScript 버전을 먼저 확인하고 그 설정 기준으로 판정한다. `strict`/`strictNullChecks`·`useUnknownInCatchVariables`·`noUncheckedIndexedAccess`·`exactOptionalPropertyTypes`·`noImplicitReturns`·`strictFunctionTypes`(02-13)·`verbatimModuleSyntax`(02-12)가 꺼져 있으면 컴파일러가 안 잡는 것(null 접근 전반·catch `e`의 `e.message`·인덱스 접근 후 바로 사용·optional에 명시적 `undefined`·일부 분기만 반환·콜백 반공변·타입 import 소거)을 리뷰가 대신 본다. 새 버전 기본값·문법을 이전 버전 프로젝트에 요구하지 않는다 — 없는 기능 요구는 오탐 (02-11)
 
 **영향 높음**: 런타임 에러·검증 실패·타입 시스템 무력화가 현재 변경에서 직접 닫힐 때만. 타입 표현 정밀도·잠재적 버그 가능성·유지보수성에 머물면 영향 낮음.
@@ -136,7 +138,7 @@ fast 리뷰어는 `00-rule.md`를 직접 받는다. 리뷰 우회용 테스트(0
 
 🔴 — 약어·한 글자(`d`, `temp`, `val`)·모호한 이름(`data`, `info`, `item`), 조건·구현 세부를 과하게 합친 긴 이름(줄이기보다 책임 분리·중간 개념 추출), 동사 없는 함수명, `is/has/should/can` 없는 boolean (07-1) / 핸들러 `handle`·콜백 props `on` 접두어 없음, 의도 대신 구현을 드러낸 콜백 이름(`onSetIsOpenTrue`) (07-2) / 같은 데이터를 파일마다 다른 이름으로(`user`/`userData`/`currentUser`) — 표준 이름 제안 (07-7)
 
-🟡 — 내용을 설명 못 하는 컴포넌트명, `Container`·`Wrapper` 단독, 파일명 불일치, `Manager`·`Processor` 접미어 (07-3) / `use` 없는 커스텀 훅(03-1 검사도 누락), hook을 부르지 않는 `use` 함수, 반환 성격이 안 드러나는 훅 이름 (07-4) / `I` 접두어 불일치(합의 없으면 no `I`), `{ComponentName}Props` 미준수, 유니온 멤버 대소문자 불일치 (07-5) / 파일 케이스 규칙 이탈(컴포넌트 PascalCase·훅 camelCase+use·유틸 camelCase), PascalCase·kebab-case 혼재 (07-6) / 코드를 반복하는 주석, 주석 처리된 코드, 코드와 어긋난 주석, 미연결 TODO·FIXME (07-8) / 비자명한 비즈니스 규칙·복잡한 정규식·workaround(이유+제거 시점)·의도적 비표준 패턴·의도적 React 기본 동작 이탈(리셋용 `key`, `exhaustive-deps` suppression)에 주석 없음 (07-9)
+🟡 — 내용을 설명 못 하는 컴포넌트명, `Container`·`Wrapper` 단독, 파일명 불일치, `Manager`·`Processor` 접미어 (07-3) / `use` 없는 커스텀 훅(03-1 검사도 누락), hook을 부르지 않는 `use` 함수, 반환 성격이 안 드러나는 훅 이름 (07-4) / `I` 접두어 불일치(합의 없으면 no `I`), `{ComponentName}Props` 미준수, 유니온 멤버 대소문자 불일치 — TypeScript 프로젝트만 (07-5) / 파일 케이스 규칙 이탈(컴포넌트 PascalCase·훅 camelCase+use·유틸 camelCase), PascalCase·kebab-case 혼재 (07-6) / 코드를 반복하는 주석, 주석 처리된 코드, 코드와 어긋난 주석, 미연결 TODO·FIXME (07-8) / 비자명한 비즈니스 규칙·복잡한 정규식·workaround(이유+제거 시점)·의도적 비표준 패턴·의도적 React 기본 동작 이탈(리셋용 `key`, `exhaustive-deps` suppression)에 주석 없음 (07-9)
 
 **지적하지 않음** — 상수 추출·위치는 08 (07 공통) / 루프 `i`, `Result<T, E>` 문맥의 `result`, 구체적이라 긴 이름 자체, `disabled`·`checked`·`selected`·`required`·`readOnly`·`open`처럼 플랫폼·HTML 표준 속성과 맞춘 boolean (07-1)
 

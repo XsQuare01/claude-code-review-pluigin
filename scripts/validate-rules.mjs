@@ -15,7 +15,7 @@ import { checkFastReview } from './lib/fast-review-contract.mjs'
 import { join, dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { validateEffectiveCommonContext } from './lib/effective-common-context-validator.mjs'
-import { markedBlock, CROSS_VERIFICATION_TOKEN_KEYS } from './lib/contract-blocks.mjs'
+import { markedBlock, missingRestatements, CROSS_VERIFICATION_TOKEN_KEYS } from './lib/contract-blocks.mjs'
 import { NON_RESOLVING_KINDS } from './lib/review-compare.mjs'
 import { addError, hasOwn, resultSchemaOf, validateResultPayload, validateVerdictPayload } from './lib/contract-validate.mjs'
 
@@ -1617,9 +1617,8 @@ function validateOwnerRestatements() {
   const ownerPath = join(ROOT, OWNER)
   if (!existsSync(ownerPath)) return
   const owner = read(ownerPath)
-  for (const [id, phrase] of Object.entries(declared.mustAppearInOwner ?? {})) {
-    if (owner.includes(phrase)) continue
-    failCode('restatements', 'E_RESTATEMENT_MISSING', `${OWNER} does not restate "${id}" — the contract requires the phrase ${JSON.stringify(phrase)}`)
+  for (const id of missingRestatements(owner, declared.mustAppearInOwner)) {
+    failCode('restatements', 'E_RESTATEMENT_MISSING', `${OWNER} (or its step files) does not restate "${id}" — an OWNER_RESTATEMENTS block must carry the list item ${JSON.stringify(`- ${declared.mustAppearInOwner[id]}`)} exactly, outside code fences`)
   }
 }
 

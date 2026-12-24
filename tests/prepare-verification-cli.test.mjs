@@ -975,3 +975,75 @@ test('--collect는 다른 실행의 검색 결과를 근거로 쓰지 않는다'
   assert.equal('crossFileEvidence' in routed.candidates[0], false)
   assert.equal(routed.counts.reuse.context, 'mismatch')
 })
+
+// ── 기본 리뷰의 위치 대조가 끝까지 됐는지 (#44) ────────────────────────────
+//
+// `{ locations }` 입력에서 형식이 어긋난 행은 말없이 빠지고, 같은 행은 말없이 합쳐졌다. 4행을 넣으면 `total: 2`와
+// 종료 코드 0이 나와, 일부만 대조한 결과가 전부 대조한 결과와 같은 모양이었다.
+
+const FIRST_LINE = '# React Code Review Plugin'
+const GOOD_ROW = { ruleId: '03-1', path: 'README.md', line: 1, quote: FIRST_LINE }
+const checkLocations = (t, locations, { flags = ['--merge-base', 'HEAD'], start = {} } = {}) => {
+  const dir = started(t)
+  if (Object.keys(start).length) {
+    const sidecar = join(dir, '.timing', `${RUN}.jsonl`)
+    writeFileSync(sidecar, `${JSON.stringify({ ...JSON.parse(readFileSync(sidecar, 'utf8')), ...start })}\n`, 'utf8')
+  }
+  return spawnSync('node', [SCRIPT, ...flags, '--dir', dir, '--run', RUN, '--locations-only'], {
+    input: JSON.stringify({ locations }), encoding: 'utf8',
+  })
+}
+
+test('형식이 어긋난 행이 있으면 대조 불완전이고, 어느 행이 왜 빠졌는지 낸다', t => {
+  const out = checkLocations(t, [GOOD_ROW, { ...GOOD_ROW, line: '2' }, { ruleId: '05-1', path: 'README.md', line: 3 }])
+  assert.equal(out.status, 0, out.stderr)
+  const { counts, check } = JSON.parse(out.stdout)
+  assert.deepEqual([counts.input, counts.invalid, counts.merged, counts.total], [3, 2, 0, 1])
+  assert.equal(check.status, 'location-check-incomplete')
+  assert.deepEqual(check.invalidRows.map(row => row.row), [2, 3])
+  assert.match(check.line, /^위치 대조: 대조 불완전 — 보낸 3행 중 2행/)
+  assert.match(check.line, /2번째 행: line/)
+  assert.match(check.line, /3번째 행: quote/)
+})
+
+test('같은 행은 하나로 합치고 합친 수를 낸다 — 대조는 끝난 것이다', t => {
+  const out = checkLocations(t, [GOOD_ROW, GOOD_ROW])
+  assert.equal(out.status, 0, out.stderr)
+  const { counts, check } = JSON.parse(out.stdout)
+  assert.deepEqual([counts.input, counts.invalid, counts.merged, counts.total], [2, 0, 1, 1])
+  assert.equal(check.status, 'location-check-complete')
+  assert.match(check.line, /^위치 대조: 1건 — 확인 1, 불일치 0, 경로 확인 불가 0, 대조 대상 아님 0/)
+  assert.match(check.line, /보낸 2행 중 같은 행 1개를 합침/)
+  assert.match(check.line, /counts 출처: `prepare-verification\.mjs`/)
+})
+
+test('--merge-base가 없으면 run.start의 값을 쓰고, 그것도 없으면 HEAD로 물러서지 않고 멈춘다', t => {
+  const bare = checkLocations(t, [GOOD_ROW], { flags: [] })
+  assert.equal(bare.status, 2)
+  assert.match(bare.stderr, /--merge-base/)
+  const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
+  const recorded = checkLocations(t, [GOOD_ROW], { flags: [], start: { mergeBase: head } })
+  assert.equal(recorded.status, 0, recorded.stderr)
+})
+
+test('--merge-base가 run.start의 merge-base와 다른 커밋이면 멈춘다', t => {
+  // 이 저장소의 이력에 기대지 않는다 — CI는 커밋 하나만 받는다(fetch-depth 1).
+  const repo = mkdtempSync(join(tmpdir(), 'prep-base-'))
+  t.after(() => rmSync(repo, { recursive: true, force: true }))
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: repo, encoding: 'utf8' }).trim()
+  git('init', '-q')
+  git('commit', '-q', '--allow-empty', '-m', 'one')
+  const first = git('rev-parse', 'HEAD')
+  git('commit', '-q', '--allow-empty', '-m', 'two')
+  const dir = started(t)
+  const sidecar = join(dir, '.timing', `${RUN}.jsonl`)
+  writeFileSync(sidecar, `${JSON.stringify({ ...JSON.parse(readFileSync(sidecar, 'utf8')), mergeBase: first })}\n`, 'utf8')
+  const call = base => spawnSync('node', [SCRIPT, '--merge-base', base, '--dir', dir, '--run', RUN, '--locations-only'], {
+    cwd: repo, input: JSON.stringify({ locations: [] }), encoding: 'utf8',
+  })
+  const wrong = call('HEAD')
+  assert.equal(wrong.status, 2)
+  assert.match(wrong.stderr, /run\.start/)
+  // 같은 커밋을 다른 표기로 준 것은 같다.
+  assert.equal(call('HEAD~1').status, 0)
+})
