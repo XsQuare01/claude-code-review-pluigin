@@ -202,11 +202,16 @@ const UNCOMPARED_HEAD = {
 }
 
 /**
- * 도구 전체가 시간 상한에 멈춘 호출은 실패한 파일만 다시 돌려 통과해도 통과가 아니다 — 끝나지 않은 나머지의 결과가 없다.
+ * 도구 전체가 시간 상한에 멈춘 호출은 실패한 파일만 다시 돌려 통과했거나 추적하지 않는 파일만 실패했어도 통과가 아니다 — 끝나지
+ * 않은 나머지의 결과가 없다.
  * 테스트 하나의 시간 초과(`failures.timedOutFiles`)와 다르다(2026-12-24 실행).
  */
-const uncomparedText = (call, code) => (call.timedOut && code === 'rerun-passed'
-  ? '통과로 세지 않음 — 도구 전체가 시간 상한에 멈췄다. 다시 돌려 통과한 것은 실패한 파일뿐이고 나머지 결과는 없다'
+const STOPPED_TEXT = {
+  'untracked-only': '멈추기 전에 나온 실패는 모두 저장소가 추적하지 않는 파일이고 나머지 결과는 없다',
+  'rerun-passed': '다시 돌려 통과한 것은 실패한 파일뿐이고 나머지 결과는 없다',
+}
+const uncomparedText = (call, code) => (call.timedOut && STOPPED_TEXT[code]
+  ? `통과로 세지 않음 — 도구 전체가 시간 상한에 멈췄다. ${STOPPED_TEXT[code]}`
   : `${UNCOMPARED_HEAD[code] ?? 'baseline 미측정'} — ${UNCOMPARED_REASON[code] ?? codeSpan(code)}`)
 
 /** 도구 출력의 건수(`review-tool.mjs`의 `summary`)를 한 칸의 문장으로. */

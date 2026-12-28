@@ -241,6 +241,16 @@ test('도구 전체가 시간 상한에 멈췄으면 실패한 파일만 다시 
   assert.match(other.followups, /`test`가 1800\.3초에 시간 상한으로 멈췄다/)
 })
 
+test('도구 전체가 시간 상한에 멈췄으면 추적하지 않는 파일만 실패했어도 무관하다고 적지 않는다', () => {
+  const call = { name: 'test', callId: 't1', command: 'npx vitest run', exit: null, timedOut: true, durationSec: 1800, summary: null }
+  const events = [{ phase: 'tool.uncompared', name: 'test', callId: 't1', reasonCode: 'untracked-only', reason: 'tmp 아래 파일이다' }]
+  const out = sections({ tools: { done: [call] }, events }).tools
+  assert.doesNotMatch(out, /저장소와 무관/)
+  assert.match(out, /- 통과로 세지 않음 — 도구 전체가 시간 상한에 멈췄다\. 멈추기 전에 나온 실패는 모두 저장소가 추적하지 않는 파일이고 나머지 결과는 없다: tmp 아래 파일이다/)
+  // 끝까지 돈 호출은 그대로 무관하다고 적는다
+  assert.match(sections({ tools: { done: [{ ...call, exit: 1, timedOut: false }] }, events }).tools, /비교하지 않음\(이 변경 · 저장소와 무관\)/)
+})
+
 test('건너뛴 이유의 code span에 `|`가 있어도 요약 표의 칸이 갈리지 않는다', () => {
   const s = snapshot()
   s.scope.modules.push({ name: '12-accessibility', kind: 'module', state: 'skipped', reason: '`a | b`만 바뀌었다' })
