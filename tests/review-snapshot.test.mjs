@@ -82,6 +82,12 @@ test('모든 적용 모듈의 결과를 모았으면 완료다', () => {
   assert.deepEqual(math, { name: 'math', kind: 'pass', state: 'skipped', reasonCode: 'no-linear-algebra', reason: '행렬 연산이 없다' })
 })
 
+test('건너뛴 이유의 code span에 `|`가 있어도 실행 계획 표의 칸이 갈리지 않는다', () => {
+  const snapshot = buildSnapshot(fixture())
+  snapshot.scope.modules.find(module => module.name === 'math').reason = '`a | b`만 바뀌었다'
+  assert.match(renderSnapshotMarkdown(snapshot), /^\| `math` \| `SKIPPED` \| `a \\\| b`만 바뀌었다 \|$/m)
+})
+
 test('실패·기록 없음·수집되지 않음이 하나라도 있으면 부분 완료다', () => {
   const events = [runStart(), planned(),
     ...ALL.filter(name => !['04-state', '12-accessibility', '20-deletion-regression'].includes(name)).map(name => done(name)),

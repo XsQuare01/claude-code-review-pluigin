@@ -1878,6 +1878,13 @@ test('SKIPPED 특수 패스는 사유와 비차단을 낸다', () => {
   assert.match(markdown, /### 수학\n\n`SKIPPED` — 행렬 연산 없음 · 비차단\n/)
 })
 
+test('SKIPPED 특수 패스의 사유는 본문에는 그대로, 요약 표에 넘기는 값에는 code span 안의 `|`를 막아 낸다', () => {
+  const sections = SECTIONS.map(section => (section.id === 'math' ? { ...section, skipped: { reason: '`a | b`만 바뀌었다' } } : section))
+  const { markdown, passStates } = render([], new Map(), PHASES_BOTH, VOCAB, sections, false)
+  assert.match(markdown, /`SKIPPED` — `a \| b`만 바뀌었다 · 비차단/)
+  assert.equal(passStates.find(pass => pass.id === 'math').reason, '`a \\| b`만 바뀌었다')
+})
+
 test('CLI가 --planned의 SKIPPED 특수 패스를 그 패스 자리에 표시한다', () => {
   const dir = mkdtempSync(join(tmpdir(), 'render-'))
   const planned = join(dir, 'planned.json')

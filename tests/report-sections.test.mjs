@@ -251,6 +251,14 @@ test('도구 전체가 시간 상한에 멈췄으면 추적하지 않는 파일�
   assert.match(sections({ tools: { done: [{ ...call, exit: 1, timedOut: false }] }, events }).tools, /비교하지 않음\(이 변경 · 저장소와 무관\)/)
 })
 
+test('띄우지 못한 오류의 code span에 `|`가 있어도 도구 표의 칸이 갈리지 않고, 표 밖에서는 역슬래시를 붙이지 않는다', () => {
+  const failed = { name: 'lint', callId: 'l1', command: 'npx eslint .', exit: null, durationSec: 1, spawnError: 'ENOENT `a | b`' }
+  const comparison = { ...failed, callId: 'l2', compares: 'l1', tree: 'merge-base' }
+  const out = sections({ tools: { done: [failed, comparison] } }).tools
+  assert.match(out, /^\| `lint` .*띄우지 못했다 — ENOENT `a \\\| b` \|$/m)
+  assert.match(out, /baseline 비교: .*띄우지 못했다 — ENOENT `a \| b`$/m)
+})
+
 test('건너뛴 이유의 code span에 `|`가 있어도 요약 표의 칸이 갈리지 않는다', () => {
   const s = snapshot()
   s.scope.modules.push({ name: '12-accessibility', kind: 'module', state: 'skipped', reason: '`a | b`만 바뀌었다' })

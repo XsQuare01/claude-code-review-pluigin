@@ -214,9 +214,9 @@ const uncomparedText = (call, code) => (call.timedOut && STOPPED_TEXT[code]
   ? `통과로 세지 않음 — 도구 전체가 시간 상한에 멈췄다. ${STOPPED_TEXT[code]}`
   : `${UNCOMPARED_HEAD[code] ?? 'baseline 미측정'} — ${UNCOMPARED_REASON[code] ?? codeSpan(code)}`)
 
-/** 도구 출력의 건수(`review-tool.mjs`의 `summary`)를 한 칸의 문장으로. */
-function resultText(call) {
-  if (call.spawnError) return `띄우지 못했다 — ${escapeProse(call.spawnError)}`
+/** 도구 출력의 건수(`review-tool.mjs`의 `summary`)를 한 문장으로. 표 칸에 넣을 때는 `escape`로 `escapeCell`을 준다. */
+function resultText(call, escape = escapeProse) {
+  if (call.spawnError) return `띄우지 못했다 — ${escape(call.spawnError)}`
   if (call.timedOut) return '시간 초과로 멈췄다'
   const summary = call.summary
   const passed = call.exit === 0
@@ -314,7 +314,7 @@ export function toolsSection({ tools, events, run, workflow }) {
   if (calls.length) {
     lines.push('| 도구 | 명령 | 폴더 | 트리 | 종료 코드 | 시간 | 결과 |', '|---|---|---|---|---:|---:|---|')
     for (const call of calls) {
-      lines.push(`| ${cellCode(call.name)} | ${cellCode(call.command)} | ${cellCode(call.packageRoot ?? '.')} | ${treeOf(call, reviewed).label} | ${call.exit ?? '—'} | ${call.durationSec ?? '—'}초 | ${resultText(call)} |`)
+      lines.push(`| ${cellCode(call.name)} | ${cellCode(call.command)} | ${cellCode(call.packageRoot ?? '.')} | ${treeOf(call, reviewed).label} | ${call.exit ?? '—'} | ${call.durationSec ?? '—'}초 | ${resultText(call, escapeCell)} |`)
     }
     const offTarget = offTargetCalls(calls, reviewed)
     if (offTarget.length) {
