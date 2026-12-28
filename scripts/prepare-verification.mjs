@@ -93,7 +93,12 @@ export function checkLocation(location, blobs) {
   }
 
   const observed = normalizeForCompare(lines.slice(start - 1, end).join('\n'))
-  if (observed === normalizeForCompare(location.quote)) return { status: 'location-ok', observed }
+  const quote = normalizeForCompare(location.quote)
+  if (observed === quote) return { status: 'location-ok', observed }
+  // 범위를 적고 앞부분만 인용한 위치도 맞는 위치다. 리뷰어 지시문은 한 줄 인용을 시키므로, 함수 전체(34~56행)를 짚고 첫 줄을
+  // 인용한 지적이 불일치로 나왔다(2026-12-24 실행). 시작 줄부터 차례로 같아야 한다 — 가운데 줄만 맞으면 시작 줄이 틀린 것이다.
+  const quoted = quote.split('\n').length
+  if (quote && quoted <= end - start && normalizeForCompare(lines.slice(start - 1, start - 1 + quoted).join('\n')) === quote) return { status: 'location-ok', observed }
   return { status: 'location-mismatch', observed }
 }
 

@@ -69,6 +69,19 @@ test('a multi-line span is compared across the whole range', () => {
   assert.equal(result.status, 'location-ok')
 })
 
+// 2026-12-24 실행: 34~56행을 짚고 34행을 인용한 지적이 「위치 확인 실패」로 나왔다. 리뷰어 지시문은 한 줄 인용을 시킨다.
+test('범위의 첫 줄부터 차례로 맞는 인용은 맞는 위치다 — 가운데나 끝 줄만 인용하면 불일치다', () => {
+  const at = quote => checkLocation({ kind: 'verified', path: 'src/hooks/use-camera.ts', line: 1, endLine: 3, quote }, blobs).status
+  assert.equal(at('const a = 1'), 'location-ok')
+  assert.equal(at('const a = 1\nif (pending) return'), 'location-ok')
+  assert.equal(at('if (pending) return'), 'location-mismatch')
+  assert.equal(at('const a = 1\nif (busy) return'), 'location-mismatch')
+  assert.equal(at('const a'), 'location-mismatch')
+  assert.equal(at(''), 'location-mismatch')
+  // 범위 끝이 파일 밖이면 첫 줄이 맞아도 틀린 위치다
+  assert.equal(checkLocation({ kind: 'verified', path: 'src/wide.ts', line: 1, endLine: 99, quote: 'first' }, blobs).status, 'location-mismatch')
+})
+
 test('unverified location is not compared', () => {
   const result = checkLocation({ kind: 'unverified', reason: '확인하지 못했습니다' }, blobs)
   assert.equal(result.status, 'not-applicable')
