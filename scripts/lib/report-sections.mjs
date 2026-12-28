@@ -201,6 +201,14 @@ const UNCOMPARED_HEAD = {
   'rerun-passed': '실패로 세지 않음',
 }
 
+/**
+ * 도구 전체가 시간 상한에 멈춘 호출은 실패한 파일만 다시 돌려 통과해도 통과가 아니다 — 끝나지 않은 나머지의 결과가 없다.
+ * 테스트 하나의 시간 초과(`failures.timedOutFiles`)와 다르다(2026-12-24 실행).
+ */
+const uncomparedText = (call, code) => (call.timedOut && code === 'rerun-passed'
+  ? '통과로 세지 않음 — 도구 전체가 시간 상한에 멈췄다. 다시 돌려 통과한 것은 실패한 파일뿐이고 나머지 결과는 없다'
+  : `${UNCOMPARED_HEAD[code] ?? 'baseline 미측정'} — ${UNCOMPARED_REASON[code] ?? codeSpan(code)}`)
+
 /** 도구 출력의 건수(`review-tool.mjs`의 `summary`)를 한 칸의 문장으로. */
 function resultText(call) {
   if (call.spawnError) return `띄우지 못했다 — ${escapeProse(call.spawnError)}`
@@ -323,7 +331,7 @@ export function toolsSection({ tools, events, run, workflow }) {
     }
     for (const reason of uncompared.filter(event => event.callId === call.callId)) {
       const source = reason.source ? ` (지침 파일 ${codeSpan(reason.source)})` : ''
-      lines.push(`  - ${UNCOMPARED_HEAD[reason.reasonCode] ?? 'baseline 미측정'} — ${UNCOMPARED_REASON[reason.reasonCode] ?? codeSpan(reason.reasonCode)}${source}: ${escapeProse(reason.reason ?? '')}`)
+      lines.push(`  - ${uncomparedText(call, reason.reasonCode)}${source}: ${escapeProse(reason.reason ?? '')}`)
     }
   }
   if (unreceived.length) {
@@ -481,6 +489,7 @@ export function followupsSection({ facts, snapshot, tools, events }) {
     const shaky = failure.unsettledComparisons.map(one => codeSpan(one.callId)).join(' · ')
     const unreadable = failure.unreadable.map(one => codeSpan(one.callId)).join(' · ')
     const again = `merge-base ${codeSpan(short(snapshot.target?.mergeBase))}를 꺼낸 트리의 같은 폴더(${folder})에서 같은 명령(${codeSpan(call.command)})을 다시 돌려 이 변경이 만든 실패인지 가린다.`
+    if (call.timedOut) items.push(`${codeSpan(call.name)}가 ${call.durationSec ?? '—'}초에 시간 상한으로 멈췄다 — 끝나지 않은 나머지 결과는 없다. 상한을 늘려(\`review-tool.mjs --timeout\`) 같은 폴더(${folder})에서 같은 명령(${codeSpan(call.command)})을 다시 돌려 확인한다.`)
     if (on('merged').some(one => one.exit === 0)) {
       items.push(`${codeSpan(call.name)} 실패가 base에 합친 트리에서는 사라졌다 — rebase 뒤 다시 잰다.`)
     } else if (comparisonAnswered(failure.comparisons)) {
