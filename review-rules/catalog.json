@@ -40,6 +40,23 @@
         ]
       }
     },
+    "typescript": {
+      "description": "The reviewed package is written in TypeScript.",
+      "detect": {
+        "any": [
+          {
+            "dependency": "typescript"
+          },
+          {
+            "file": "tsconfig*.json"
+          },
+          {
+            "file": "**/*.tsx"
+          }
+        ]
+      },
+      "cautions": "In a monorepo the typescript dependency often lives only in the root package.json, so a dependency-only check skips 02-type.md on a TypeScript app — its tsconfig and .tsx files are the signals that survive. @types/react alone is not evidence: JavaScript templates ship it for editor hints."
+    },
     "fsd": {
       "description": "Feature-Sliced Design layout (app/pages/widgets/features/entities/shared directories).",
       "detect": {
@@ -302,7 +319,9 @@
         "full",
         "commit"
       ],
-      "requires": [],
+      "requires": [
+        "typescript"
+      ],
       "reads": [
         "tsconfig.json"
       ],
@@ -399,7 +418,17 @@
         "full",
         "commit"
       ],
-      "requires": []
+      "requires": [],
+      "partial": [
+        {
+          "rules": [
+            "07-5"
+          ],
+          "requires": [
+            "typescript"
+          ]
+        }
+      ]
     },
     {
       "id": "08",

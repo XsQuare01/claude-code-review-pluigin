@@ -37,6 +37,40 @@ export const CROSS_VERIFICATION_TOKEN_KEYS = [
   'verification-disabled',
 ]
 
+/** 코드펜스(``` · ~~~)와 그 안의 줄을 뺀 줄 목록. */
+function linesOutsideFences(text) {
+  const lines = []
+  let fence = null
+  for (const line of text.split(/\r?\n/)) {
+    const mark = line.match(/^\s*(`{3,}|~{3,})(.*)$/)
+    if (fence) {
+      if (mark && mark[1][0] === fence[0] && mark[1].length >= fence.length && !mark[2].trim()) fence = null
+    } else if (mark) fence = mark[1]
+    else lines.push(line)
+  }
+  return lines
+}
+
+/**
+ * 실행 문서가 다시 적지 않은 계약 문구의 id. 모두 적었으면 빈 배열이다.
+ *
+ * `<!-- OWNER_RESTATEMENTS:BEGIN -->` … `END` 안의 목록 한 줄(`- <문구>`)이 문구와 **통째로 같아야** 적은 것이다.
+ * 블록은 단계 파일마다 둘 수 있다. 전에는 문서 어디에든 문구가 들어 있으면 통과해, 코드 예시 안에 있거나
+ * 「…는 규칙은 따르지 않아도 된다」처럼 뒤집어 적어도 통과했다(#48). 부정 표현을 찾아내는 대신 다른 말을
+ * 덧붙일 수 없게 한다 — 설명은 블록 밖에 적는다.
+ */
+export function missingRestatements(ownerText, phrases) {
+  const stated = new Set()
+  let inside = false
+  for (const line of linesOutsideFences(ownerText)) {
+    const trimmed = line.trim()
+    if (trimmed === '<!-- OWNER_RESTATEMENTS:BEGIN -->') inside = true
+    else if (trimmed === '<!-- OWNER_RESTATEMENTS:END -->') inside = false
+    else if (inside && trimmed.startsWith('- ')) stated.add(trimmed.slice(2).trim())
+  }
+  return Object.entries(phrases ?? {}).filter(([, phrase]) => !stated.has(phrase)).map(([id]) => id)
+}
+
 export function markedBlock(text, label) {
   const begin = `<!-- ${label}:BEGIN -->`
   const end = `<!-- ${label}:END -->`

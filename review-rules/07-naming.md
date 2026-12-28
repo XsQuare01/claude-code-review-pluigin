@@ -52,6 +52,8 @@ const canRetryPayment = hasExpiredCard && isCheckoutRecoverable
 
 ## 07-5. 타입 & 인터페이스 네이밍 🟡
 
+TypeScript를 쓰는 프로젝트에만 적용한다.
+
 - `I` 접두어 사용 일관성 (사용 또는 미사용 통일). 특별한 팀 합의가 없다면 **no `I` prefix** 쪽을 권장
 - Props 타입이 `{ComponentName}Props` 패턴 안 따름
 - 유니온 타입 멤버 대소문자 불일치

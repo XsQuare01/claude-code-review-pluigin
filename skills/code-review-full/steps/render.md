@@ -28,7 +28,10 @@ node "$RULES_DIR/../scripts/render-findings.mjs" \
 
 - `--workflow`는 `full`이다(스킬 이름이 아니다)
 - `--verification-state`: 교차검증이 돌았으면 `ran`(그때만 `--verdicts`), 껐거나 대상이 없었으면 `disabled`. `--verdicts` 유무로 추측하지 않는다. 스냅숏에도 같은 값을 준다
-- `--phase-high` · `--phase-low`는 둘 다 `rollout-shadow`다. rollout-shadow에서 반박된 finding도 원 severity를 유지하며 판정에서 차단 후보로 계산한다. `active-deletion`은 사용자가 승인 파일을 주며 요청할 때만 그 impact에 켜고 `--deletion-approval <승인 파일>`을 붙인다 — 스스로 고르지 않는다
+- `--phase-high` · `--phase-low`는 둘 다 `rollout-shadow`다. `active-deletion`은 사용자가 승인 파일을 주며 요청할 때만 그 impact에 켜고 `--deletion-approval <승인 파일>`을 붙인다 — 스스로 고르지 않는다
+<!-- OWNER_RESTATEMENTS:BEGIN -->
+- rollout-shadow에서 반박된 finding도 원 severity를 유지하며 판정에서 차단 후보로 계산한다
+<!-- OWNER_RESTATEMENTS:END -->
 - 예외: `location-wrong`(위치 이견 — 결함 유지)과 `other`(분류 밖) 반박은 어느 단계에서도 지적을 지우지 않는다
 
 ## 렌더러가 상세 지적에서 뺀 것
