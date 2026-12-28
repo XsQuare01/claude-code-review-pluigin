@@ -638,9 +638,9 @@ Checked with the test suite only; no review was run with these changes. This is 
 
 Fixes from one OpenCode full run on 2.31.9 (2026-12-24, vitest-select-by-export), read against its `.timing` records.
 
-- **A correct location was reported as wrong.** A finding on lines 34-56 quoted line 34, and the location check compared that one line with all 23. The reviewer prompts ask for a one-line quote, while `00-rule.md` 00-10 asked for the whole range. A quote that matches from the first line of the range is now accepted; one that matches only a middle or last line is still a mismatch.
-- **A test run stopped by the time limit was listed as 「실패로 세지 않음」.** The run stopped at 1,800 seconds and only the three files that had failed were rerun. The report now says the run is not counted as a pass, and the follow-ups ask to rerun it with a longer limit.
-- **The failed files of a stopped Vitest run were not read.** Vitest prints its `FAIL` lines at the end, so a stopped run has only the per-file lines. Those are now read too, and not counted twice when both exist.
+- **A correct location was reported as wrong.** A finding on lines 34-56 quoted line 34, and the location check compared that one line with all 23. The reviewer prompts ask for a one-line quote, while `00-rule.md` 00-10 asked for the whole range. A quote that matches from the first line of the range is now accepted; one that matches only a middle or last line is still a mismatch. The verifier is told that the unquoted lines were not compared.
+- **A test run stopped by the time limit was listed as 「실패로 세지 않음」.** The run stopped at 1,800 seconds and only the three files that had failed were rerun. The report now says the run is not counted as a pass, also when only untracked files had failed, and the follow-ups ask to rerun it with a longer limit.
+- **The failed files of a stopped Vitest run were not read.** Vitest prints its `FAIL` lines at the end, so a stopped run has only the per-file lines. Those are now read too, including files that failed in setup or import and so show no failed count, and not counted twice when both exist.
 - **Backslashes showed in code spans that contain `|`.** They are now escaped only inside tables.
 
 Checked with the test suite and by replaying that run's records; no review was run with these changes. This is PATCH.
