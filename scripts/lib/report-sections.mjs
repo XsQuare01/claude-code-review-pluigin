@@ -8,7 +8,7 @@
 //
 // 입력은 모두 이 실행의 파일이다. 조립이 실행 ID와 상세 지적의 해시로 같은 실행 · 같은 렌더인지 먼저 본다.
 
-import { codeSpan, escapeProse, leftAwayText } from '../render-findings.mjs'
+import { codeSpan, escapeCell, escapeProse, leftAwayText } from '../render-findings.mjs'
 import { REUSE_LIMIT_TEXT, reuseLimitLabel } from './reuse-state.mjs'
 import { driftChangesText, driftFindingRefs, driftReaders, driftTimingText } from './review-snapshot.mjs'
 import { comparisonAnswered, reviewedTarget, reviewedToolFailures, toolCallFailed, toolCallTarget } from './tool-target.mjs'
@@ -167,11 +167,11 @@ export function summarySection({ facts, snapshot }) {
   const primaryCount = fast ? facts.entries.length : facts.entries.filter(entry => entry.group === 'module').length
   const primaryState = `적용 ${applied}개 · 수집 ${count('ok')} · \`FAILED\` ${count('failed')} · 결과 없음 ${count('missing')}`
   const primaryReason = notRun.length
-    ? notRun.map(module => `${module.state === 'skipped' ? '`SKIPPED`' : '`UNKNOWN`'} ${codeSpan(module.name)} — ${module.reason ? escapeProse(module.reason) : '사유가 기록되지 않았다'}`).join(' · ')
+    ? notRun.map(module => `${module.state === 'skipped' ? '`SKIPPED`' : '`UNKNOWN`'} ${codeSpan(module.name)} — ${module.reason ? escapeCell(module.reason) : '사유가 기록되지 않았다'}`).join(' · ')
     : fast ? '압축 규칙(`fast.md`) · 공통 규칙 · 정확성 기준을 한 패스에서 봤다' : ''
   const rows = [
     `| ${fast ? '`fast` 리뷰어' : '번호 모듈'} | ${primaryState} | ${primaryCount} | ${primaryReason} |`,
-    ...(facts.passStates ?? []).map(pass => `| ${escapeProse(pass.title)} | ${PASS_STATE[pass.state] ?? pass.state} | ${pass.state === 'ran' ? pass.count : '—'} | ${pass.state === 'skipped' ? pass.reason : pass.state === 'not-collected' ? '수집된 결과 파일이 없다 — 지적 0건과 다르다' : pass.count ? '' : pass.left ? leftAwayText(pass.left) : '지적 없음'} |`),
+    ...(facts.passStates ?? []).map(pass => `| ${escapeCell(pass.title)} | ${PASS_STATE[pass.state] ?? pass.state} | ${pass.state === 'ran' ? pass.count : '—'} | ${pass.state === 'skipped' ? pass.reason : pass.state === 'not-collected' ? '수집된 결과 파일이 없다 — 지적 0건과 다르다' : pass.count ? '' : pass.left ? leftAwayText(pass.left) : '지적 없음'} |`),
   ]
   lines.push('', '| 패스 | 상태 | 지적 수 | 사유 |', '|---|---|---:|---|', ...rows)
   return lines.join('\n')
@@ -201,9 +201,22 @@ const UNCOMPARED_HEAD = {
   'rerun-passed': '실패로 세지 않음',
 }
 
-/** 도구 출력의 건수(`review-tool.mjs`의 `summary`)를 한 칸의 문장으로. */
-function resultText(call) {
-  if (call.spawnError) return `띄우지 못했다 — ${escapeProse(call.spawnError)}`
+/**
+ * 도구 전체가 시간 상한에 멈춘 호출은 실패한 파일만 다시 돌려 통과했거나 추적하지 않는 파일만 실패했어도 통과가 아니다 — 끝나지
+ * 않은 나머지의 결과가 없다.
+ * 테스트 하나의 시간 초과(`failures.timedOutFiles`)와 다르다(2026-12-24 실행).
+ */
+const STOPPED_TEXT = {
+  'untracked-only': '멈추기 전에 나온 실패는 모두 저장소가 추적하지 않는 파일이고 나머지 결과는 없다',
+  'rerun-passed': '다시 돌려 통과한 것은 실패한 파일뿐이고 나머지 결과는 없다',
+}
+const uncomparedText = (call, code) => (call.timedOut && STOPPED_TEXT[code]
+  ? `통과로 세지 않음 — 도구 전체가 시간 상한에 멈췄다. ${STOPPED_TEXT[code]}`
+  : `${UNCOMPARED_HEAD[code] ?? 'baseline 미측정'} — ${UNCOMPARED_REASON[code] ?? codeSpan(code)}`)
+
+/** 도구 출력의 건수(`review-tool.mjs`의 `summary`)를 한 문장으로. 표 칸에 넣을 때는 `escape`로 `escapeCell`을 준다. */
+function resultText(call, escape = escapeProse) {
+  if (call.spawnError) return `띄우지 못했다 — ${escape(call.spawnError)}`
   if (call.timedOut) return '시간 초과로 멈췄다'
   const summary = call.summary
   const passed = call.exit === 0
@@ -301,7 +314,7 @@ export function toolsSection({ tools, events, run, workflow }) {
   if (calls.length) {
     lines.push('| 도구 | 명령 | 폴더 | 트리 | 종료 코드 | 시간 | 결과 |', '|---|---|---|---|---:|---:|---|')
     for (const call of calls) {
-      lines.push(`| ${cellCode(call.name)} | ${cellCode(call.command)} | ${cellCode(call.packageRoot ?? '.')} | ${treeOf(call, reviewed).label} | ${call.exit ?? '—'} | ${call.durationSec ?? '—'}초 | ${resultText(call)} |`)
+      lines.push(`| ${cellCode(call.name)} | ${cellCode(call.command)} | ${cellCode(call.packageRoot ?? '.')} | ${treeOf(call, reviewed).label} | ${call.exit ?? '—'} | ${call.durationSec ?? '—'}초 | ${resultText(call, escapeCell)} |`)
     }
     const offTarget = offTargetCalls(calls, reviewed)
     if (offTarget.length) {
@@ -323,7 +336,7 @@ export function toolsSection({ tools, events, run, workflow }) {
     }
     for (const reason of uncompared.filter(event => event.callId === call.callId)) {
       const source = reason.source ? ` (지침 파일 ${codeSpan(reason.source)})` : ''
-      lines.push(`  - ${UNCOMPARED_HEAD[reason.reasonCode] ?? 'baseline 미측정'} — ${UNCOMPARED_REASON[reason.reasonCode] ?? codeSpan(reason.reasonCode)}${source}: ${escapeProse(reason.reason ?? '')}`)
+      lines.push(`  - ${uncomparedText(call, reason.reasonCode)}${source}: ${escapeProse(reason.reason ?? '')}`)
     }
   }
   if (unreceived.length) {
@@ -481,6 +494,7 @@ export function followupsSection({ facts, snapshot, tools, events }) {
     const shaky = failure.unsettledComparisons.map(one => codeSpan(one.callId)).join(' · ')
     const unreadable = failure.unreadable.map(one => codeSpan(one.callId)).join(' · ')
     const again = `merge-base ${codeSpan(short(snapshot.target?.mergeBase))}를 꺼낸 트리의 같은 폴더(${folder})에서 같은 명령(${codeSpan(call.command)})을 다시 돌려 이 변경이 만든 실패인지 가린다.`
+    if (call.timedOut) items.push(`${codeSpan(call.name)}가 ${call.durationSec ?? '—'}초에 시간 상한으로 멈췄다 — 끝나지 않은 나머지 결과는 없다. 상한을 늘려(\`review-tool.mjs --timeout\`) 같은 폴더(${folder})에서 같은 명령(${codeSpan(call.command)})을 다시 돌려 확인한다.`)
     if (on('merged').some(one => one.exit === 0)) {
       items.push(`${codeSpan(call.name)} 실패가 base에 합친 트리에서는 사라졌다 — rebase 뒤 다시 잰다.`)
     } else if (comparisonAnswered(failure.comparisons)) {

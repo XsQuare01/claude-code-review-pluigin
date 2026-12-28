@@ -55,6 +55,27 @@ test('tsc의 두 모양과 vitest·jest의 FAIL 줄, 색 코드 섞인 줄, 시�
   assert.equal(failureLocations('Error: Cannot find module\n    at node:internal').size, 0)
 })
 
+// 2026-12-24 실행: vitest가 시간 상한에 멈추면 끝에 모아 내는 `FAIL` 줄이 없다. 파일마다 끝날 때 찍는 줄에 실패 수가 있었는데
+// 읽지 못해 리포트가 「실패한 파일을 가려내지 못했다」고 적었다.
+test('도중에 멈춘 vitest는 파일마다 찍는 줄에서 실패를 읽고, FAIL 줄이 있으면 두 번 세지 않는다', () => {
+  const progress = [
+    ' \u001b[31m❯\u001b[39m |explicit-handlers| src/a/__tests__/A.test.tsx (15 tests | 1 failed) 32806ms',
+    '   ❯ A — 값 종류 (15)',
+    '     × 칸 순서를 바꾼다 5072ms',
+    ' ❯ src/b.test.ts (12 tests | 2 failed | 1 skipped) 403ms',
+    ' ✓ src/c.test.ts (3 tests) 12ms',
+    ' ✓ src/s.test.ts (3 tests | 1 skipped) 12ms',
+    // 준비 코드(`beforeAll`)나 import에서 실패한 파일은 실패 수 없이 `❯`만 찍힌다(Vitest 5.0.0 출력)
+    ' ❯ src/d.test.ts (2 tests | 2 skipped) 4ms',
+    ' ❯ src/e.test.ts (0 test)',
+    ' ❯ src/f.test.ts:12:3',
+  ].join('\n')
+  assert.deepEqual([...failureLocations(progress).entries()].map(([path, one]) => [path, one.failed]), [['src/a/__tests__/A.test.tsx', 1], ['src/b.test.ts', 2], ['src/d.test.ts', 1], ['src/e.test.ts', 1]])
+  const finished = failureLocations(`${progress}\n FAIL  src/b.test.ts > b > 하나\n FAIL  src/b.test.ts > b > 둘\n FAIL  src/e.test.ts [ src/e.test.ts ]`)
+  assert.equal(finished.get('src/b.test.ts').failed, 2)
+  assert.equal(finished.get('src/e.test.ts').failed, 1)
+})
+
 test('저장소 기준으로 이 변경의 파일·바꾸지 않은 파일·추적하지 않는 파일로 가른다', t => {
   const repo = mkdtempSync(join(tmpdir(), 'tool-failures-'))
   t.after(() => rmSync(repo, { recursive: true, force: true }))

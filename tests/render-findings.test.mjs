@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import {
-  validateCandidates, loadVocabulary, renderFinding, severityOf, escapeProse, codeSpan,
+  validateCandidates, loadVocabulary, renderFinding, severityOf, escapeCell, escapeProse, codeSpan,
   withInstanceNumbers, labelFor, dispositionOf, compareCandidates, loadModuleSections, loadSpecialistPasses, render, lineageLine,
   checkCardinality, deletionBasis, deletionPhaseLine, gateDeletion, validateDeletionApproval, renderSynthesisBlock,
   quoteBlock, NO_FINDINGS_NOTE, validateClusters, relabelCandidateIds, moduleOfRule, movedFact,
@@ -1833,12 +1833,18 @@ test('산문 이스케이프가 수식 구분자를 만들지 않는다', () => 
 })
 
 // 2026-12-21 두 리포트: 리뷰어가 backtick으로 감싼 코드 이름이 본문에서 `\``로 보였다. 짝이 맞는 쌍은 code span으로 살린다.
-test('짝이 맞는 backtick은 code span으로 살리고, 짝이 없거나 `|`를 담은 쌍은 글자로 막는다', () => {
+test('짝이 맞는 backtick은 code span으로 살리고, 짝이 없는 것은 글자로 막는다', () => {
   assert.equal(escapeProse('`useMotionItemOrder`가 `modifiedAt`을 쓴다'), '`useMotionItemOrder`가 `modifiedAt`을 쓴다')
   assert.equal(escapeProse('`processed/${name}`'), '`processed/${name}`')
   assert.equal(escapeProse('`a` 다음 `b'), '`a` 다음 \\`b')
-  assert.equal(escapeProse('`a | b`'), '\\`a \\| b\\`')
+  // 2026-12-24 리포트의 02-3은 유니온 타입의 backtick과 `|` 앞에 역슬래시가 보였다 — 표 밖에서는 막을 것이 없다
+  assert.equal(escapeProse('`a | b`'), '`a | b`')
   assert.equal(escapeProse('`**굵게**` 밖은 **굵게**'), '`**굵게**` 밖은 \\*\\*굵게\\*\\*')
+})
+
+test('표 칸에서는 code span 안의 `|`도 막는다 — 막지 않으면 칸이 갈린다', () => {
+  assert.equal(escapeCell('`a | b` 밖의 | 도'), '`a \\| b` 밖의 \\| 도')
+  assert.equal(escapeCell('`a` 다음'), escapeProse('`a` 다음'))
 })
 
 test('대괄호는 문자 참조로 바꿔 링크를 막고 값은 그대로 보이게 한다', () => {
@@ -1870,6 +1876,13 @@ test('SKIPPED 특수 패스는 사유와 비차단을 낸다', () => {
   const sections = SECTIONS.map(section => (section.id === 'math' ? { ...section, skipped: { reason: '행렬 연산 없음' } } : section))
   const { markdown } = render([], new Map(), PHASES_BOTH, VOCAB, sections, false)
   assert.match(markdown, /### 수학\n\n`SKIPPED` — 행렬 연산 없음 · 비차단\n/)
+})
+
+test('SKIPPED 특수 패스의 사유는 본문에는 그대로, 요약 표에 넘기는 값에는 code span 안의 `|`를 막아 낸다', () => {
+  const sections = SECTIONS.map(section => (section.id === 'math' ? { ...section, skipped: { reason: '`a | b`만 바뀌었다' } } : section))
+  const { markdown, passStates } = render([], new Map(), PHASES_BOTH, VOCAB, sections, false)
+  assert.match(markdown, /`SKIPPED` — `a \| b`만 바뀌었다 · 비차단/)
+  assert.equal(passStates.find(pass => pass.id === 'math').reason, '`a \\| b`만 바뀌었다')
 })
 
 test('CLI가 --planned의 SKIPPED 특수 패스를 그 패스 자리에 표시한다', () => {

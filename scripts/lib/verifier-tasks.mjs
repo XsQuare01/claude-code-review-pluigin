@@ -135,6 +135,13 @@ const LOCATION_CHECK_TEXT = {
   'not-applicable': '위치를 확인하지 못한 지적이라 대조하지 않았다',
 }
 
+/** 범위를 적은 위치는 시작 줄부터 인용한 줄까지만 맞춰 본다(00-10) — 검증자가 범위 전체를 대조한 것으로 읽지 않게 적는다. */
+function locationCheckText({ location, locationCheck }) {
+  const start = location?.line ?? location?.lineBefore
+  if (locationCheck === 'location-ok' && location?.endLine > start) return '인용한 줄은 범위의 시작 줄부터 실제 내용과 같다 — 인용하지 않은 나머지 줄은 대조하지 않았다'
+  return LOCATION_CHECK_TEXT[locationCheck] ?? locationCheck
+}
+
 const KIND_TEXT = {
   bundle: 'bundle — anchor 파일 하나에 걸린 후보를 함께 판정한다',
   isolated: 'isolated — 후보 하나를 따로 판정한다. anchor 파일 밖을 봐야 하면 Read로 본다',
@@ -179,7 +186,7 @@ export function buildTaskPrompt({ instructions, task, candidatesById, clauses, m
     '',
   ]
   for (const candidate of members) {
-    lines.push(`- \`${candidate.candidateId}\` — ${LOCATION_CHECK_TEXT[candidate.locationCheck] ?? candidate.locationCheck} (\`${candidate.locationCheck}\`)`)
+    lines.push(`- \`${candidate.candidateId}\` — ${locationCheckText(candidate)} (\`${candidate.locationCheck}\`)`)
     if (candidate.locationCheck === 'location-mismatch') {
       lines.push('', candidate.observed === null || candidate.observed === undefined
         ? '주장한 줄 범위가 파일 밖이다.'

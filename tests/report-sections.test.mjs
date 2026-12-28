@@ -227,6 +227,44 @@ test('도구 실패의 후속 확인은 비교 트리와 비교하지 않은 이
   assert.match(lostResult.followups, /`test` 실패의 비교\(호출 `x1c`\)는 어느 트리에서 어떤 코드로 끝났는지 결과에 없어 비교로 세지 않았다 — merge-base `1d8fdff5c465`를 꺼낸 트리/)
 })
 
+// 2026-12-24 실행: test 전체가 1,800초에서 멈췄고 로그에 찍힌 실패 파일 셋만 다시 돌려 통과했다. 리포트는 그 호출을 「실패로
+// 세지 않음」으로만 적고, 결과가 없는 나머지 테스트를 미해결에 올리지 않았다.
+test('도구 전체가 시간 상한에 멈췄으면 실패한 파일만 다시 통과해도 나머지가 미확인이라고 적는다', () => {
+  const call = { name: 'test', callId: 't1', command: 'npx vitest run', packageRoot: 'apps/frontend', exit: null, timedOut: true, durationSec: 1800.3, summary: null }
+  const events = [{ phase: 'tool.uncompared', name: 'test', callId: 't1', reasonCode: 'rerun-passed', reason: '세 파일이 통과했다' }]
+  const out = sections({ tools: { done: [call] }, events })
+  assert.doesNotMatch(out.tools, /실패로 세지 않음/)
+  assert.match(out.tools, /- 통과로 세지 않음 — 도구 전체가 시간 상한에 멈췄다\. 다시 돌려 통과한 것은 실패한 파일뿐이고 나머지 결과는 없다: 세 파일이 통과했다/)
+  assert.match(out.followups, /^- `test`가 1800\.3초에 시간 상한으로 멈췄다 — 끝나지 않은 나머지 결과는 없다\. 상한을 늘려\(`review-tool\.mjs --timeout`\) 같은 폴더\(`apps\/frontend`\)에서 같은 명령\(`npx vitest run`\)을 다시 돌려 확인한다\.$/m)
+  // 비교하지 않은 이유가 달라도 같다 — 비교와 별개로 끝까지 돌지 않았다
+  const other = sections({ tools: { done: [call] }, events: [{ ...events[0], reasonCode: 'no-comparison-tree' }] })
+  assert.match(other.followups, /`test`가 1800\.3초에 시간 상한으로 멈췄다/)
+})
+
+test('도구 전체가 시간 상한에 멈췄으면 추적하지 않는 파일만 실패했어도 무관하다고 적지 않는다', () => {
+  const call = { name: 'test', callId: 't1', command: 'npx vitest run', exit: null, timedOut: true, durationSec: 1800, summary: null }
+  const events = [{ phase: 'tool.uncompared', name: 'test', callId: 't1', reasonCode: 'untracked-only', reason: 'tmp 아래 파일이다' }]
+  const out = sections({ tools: { done: [call] }, events }).tools
+  assert.doesNotMatch(out, /저장소와 무관/)
+  assert.match(out, /- 통과로 세지 않음 — 도구 전체가 시간 상한에 멈췄다\. 멈추기 전에 나온 실패는 모두 저장소가 추적하지 않는 파일이고 나머지 결과는 없다: tmp 아래 파일이다/)
+  // 끝까지 돈 호출은 그대로 무관하다고 적는다
+  assert.match(sections({ tools: { done: [{ ...call, exit: 1, timedOut: false }] }, events }).tools, /비교하지 않음\(이 변경 · 저장소와 무관\)/)
+})
+
+test('띄우지 못한 오류의 code span에 `|`가 있어도 도구 표의 칸이 갈리지 않고, 표 밖에서는 역슬래시를 붙이지 않는다', () => {
+  const failed = { name: 'lint', callId: 'l1', command: 'npx eslint .', exit: null, durationSec: 1, spawnError: 'ENOENT `a | b`' }
+  const comparison = { ...failed, callId: 'l2', compares: 'l1', tree: 'merge-base' }
+  const out = sections({ tools: { done: [failed, comparison] } }).tools
+  assert.match(out, /^\| `lint` .*띄우지 못했다 — ENOENT `a \\\| b` \|$/m)
+  assert.match(out, /baseline 비교: .*띄우지 못했다 — ENOENT `a \| b`$/m)
+})
+
+test('건너뛴 이유의 code span에 `|`가 있어도 요약 표의 칸이 갈리지 않는다', () => {
+  const s = snapshot()
+  s.scope.modules.push({ name: '12-accessibility', kind: 'module', state: 'skipped', reason: '`a | b`만 바뀌었다' })
+  assert.match(sections({ s }).summary, /`a \\\| b`만 바뀌었다/)
+})
+
 // 실패 대상만 있는 부분 완료 검색을 "0개가 상한에 닿았다"로 적던 때가 있었다 — 실패 · 오류 · 상한을 따로 적는다(PR #126 리뷰)
 test('기존 구현 검색의 후속 확인은 실패한 대상 · 오류로 끝난 대상 · 상한에 닿은 대상을 따로 적는다', () => {
   const followups = reuse => sections({ s: snapshot({ reuse: { state: 'done', status: 'partial', givenTo05: true, ...reuse } }) }).followups
