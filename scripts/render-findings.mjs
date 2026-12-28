@@ -448,12 +448,15 @@ const escapeText = text => text.replace(/[\\`*_[\]#>|<$]/g, match => PROSE_ESCAP
  * 리뷰어가 코드 이름을 backtick 한 쌍으로 감싼 것(`` `useMotionItemOrder` ``)은 code span으로 살린다. 예전에는 backtick도
  * 글자로 막아 리포트 본문에 `\``가 그대로 보였고, 같은 이름이 요약에서는 코드 글꼴, 본문에서는 역슬래시 섞인 글자로
  * 갈렸다(2026-12-21 두 리포트). code span 안은 Markdown이 해석하지 않으므로 그대로 둬도 구조를 만들지 못한다. 짝이 없는
- * backtick, 그리고 `|`를 담은 쌍은 예전처럼 글자로 막는다 — 표 칸 안의 code span은 `|`에서 칸이 갈린다.
+ * backtick은 글자로 막는다. **표 칸에는 이 함수 대신 `escapeCell`을 쓴다** — 표는 code span 안의 `|`에서도 칸이 갈린다.
  */
 export function escapeProse(text) {
   const collapsed = String(text).replace(/\s+/g, ' ').trim()
-  return collapsed.split(/(`[^`|]+`)/).map((part, at) => (at % 2 === 1 ? codeSpan(part.slice(1, -1)) : escapeText(part))).join('')
+  return collapsed.split(/(`[^`]+`)/).map((part, at) => (at % 2 === 1 ? codeSpan(part.slice(1, -1)) : escapeText(part))).join('')
 }
+
+/** 표 칸에 넣을 산문 — `escapeProse`와 같고, code span 안의 `|`도 막는다. 표 안에서는 `\|`가 code span에서도 `|`로 보인다. */
+export const escapeCell = text => escapeProse(text).replace(/(?<!\\)\|/g, '\\|')
 
 /**
  * 인용 안의 backtick과 충돌하지 않는 가장 짧은 delimiter를 고른다.
@@ -1463,7 +1466,7 @@ export function render(candidates, verdictByCandidateId, phaseByImpact, vocabula
           ? `\`SKIPPED\` — ${pass.skipped.reason ? escapeProse(pass.skipped.reason) : '사유가 기록되지 않았다'} · 비차단`
           : empty, '')
         passStates.push(pass.skipped
-          ? { id: pass.id, title, state: 'skipped', reason: pass.skipped.reason ? escapeProse(pass.skipped.reason) : '사유가 기록되지 않았다', count: 0 }
+          ? { id: pass.id, title, state: 'skipped', reason: pass.skipped.reason ? escapeCell(pass.skipped.reason) : '사유가 기록되지 않았다', count: 0 }
           : { id: pass.id, title, state: empty === NOT_COLLECTED ? 'not-collected' : 'ran', count: 0, ...(leftOf.has(title) ? { left: leftOf.get(title) } : {}) })
         continue
       }

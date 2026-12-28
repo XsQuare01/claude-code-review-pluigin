@@ -241,6 +241,12 @@ test('도구 전체가 시간 상한에 멈췄으면 실패한 파일만 다시 
   assert.match(other.followups, /`test`가 1800\.3초에 시간 상한으로 멈췄다/)
 })
 
+test('건너뛴 이유의 code span에 `|`가 있어도 요약 표의 칸이 갈리지 않는다', () => {
+  const s = snapshot()
+  s.scope.modules.push({ name: '12-accessibility', kind: 'module', state: 'skipped', reason: '`a | b`만 바뀌었다' })
+  assert.match(sections({ s }).summary, /`a \\\| b`만 바뀌었다/)
+})
+
 // 실패 대상만 있는 부분 완료 검색을 "0개가 상한에 닿았다"로 적던 때가 있었다 — 실패 · 오류 · 상한을 따로 적는다(PR #126 리뷰)
 test('기존 구현 검색의 후속 확인은 실패한 대상 · 오류로 끝난 대상 · 상한에 닿은 대상을 따로 적는다', () => {
   const followups = reuse => sections({ s: snapshot({ reuse: { state: 'done', status: 'partial', givenTo05: true, ...reuse } }) }).followups

@@ -8,7 +8,7 @@
 //
 // 입력은 모두 이 실행의 파일이다. 조립이 실행 ID와 상세 지적의 해시로 같은 실행 · 같은 렌더인지 먼저 본다.
 
-import { codeSpan, escapeProse, leftAwayText } from '../render-findings.mjs'
+import { codeSpan, escapeCell, escapeProse, leftAwayText } from '../render-findings.mjs'
 import { REUSE_LIMIT_TEXT, reuseLimitLabel } from './reuse-state.mjs'
 import { driftChangesText, driftFindingRefs, driftReaders, driftTimingText } from './review-snapshot.mjs'
 import { comparisonAnswered, reviewedTarget, reviewedToolFailures, toolCallFailed, toolCallTarget } from './tool-target.mjs'
@@ -167,11 +167,11 @@ export function summarySection({ facts, snapshot }) {
   const primaryCount = fast ? facts.entries.length : facts.entries.filter(entry => entry.group === 'module').length
   const primaryState = `적용 ${applied}개 · 수집 ${count('ok')} · \`FAILED\` ${count('failed')} · 결과 없음 ${count('missing')}`
   const primaryReason = notRun.length
-    ? notRun.map(module => `${module.state === 'skipped' ? '`SKIPPED`' : '`UNKNOWN`'} ${codeSpan(module.name)} — ${module.reason ? escapeProse(module.reason) : '사유가 기록되지 않았다'}`).join(' · ')
+    ? notRun.map(module => `${module.state === 'skipped' ? '`SKIPPED`' : '`UNKNOWN`'} ${codeSpan(module.name)} — ${module.reason ? escapeCell(module.reason) : '사유가 기록되지 않았다'}`).join(' · ')
     : fast ? '압축 규칙(`fast.md`) · 공통 규칙 · 정확성 기준을 한 패스에서 봤다' : ''
   const rows = [
     `| ${fast ? '`fast` 리뷰어' : '번호 모듈'} | ${primaryState} | ${primaryCount} | ${primaryReason} |`,
-    ...(facts.passStates ?? []).map(pass => `| ${escapeProse(pass.title)} | ${PASS_STATE[pass.state] ?? pass.state} | ${pass.state === 'ran' ? pass.count : '—'} | ${pass.state === 'skipped' ? pass.reason : pass.state === 'not-collected' ? '수집된 결과 파일이 없다 — 지적 0건과 다르다' : pass.count ? '' : pass.left ? leftAwayText(pass.left) : '지적 없음'} |`),
+    ...(facts.passStates ?? []).map(pass => `| ${escapeCell(pass.title)} | ${PASS_STATE[pass.state] ?? pass.state} | ${pass.state === 'ran' ? pass.count : '—'} | ${pass.state === 'skipped' ? pass.reason : pass.state === 'not-collected' ? '수집된 결과 파일이 없다 — 지적 0건과 다르다' : pass.count ? '' : pass.left ? leftAwayText(pass.left) : '지적 없음'} |`),
   ]
   lines.push('', '| 패스 | 상태 | 지적 수 | 사유 |', '|---|---|---:|---|', ...rows)
   return lines.join('\n')

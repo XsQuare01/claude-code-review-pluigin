@@ -4,7 +4,7 @@ import { writeTextAtomic } from './atomic-write.mjs'
 import { REUSE_LIMIT_KEYS, REUSE_LIMIT_TEXT, REUSE_STATUSES, lastReuseModuleStart, reuseLimitLabel, reuseState, reuseStateBefore } from './reuse-state.mjs'
 import { outsideSummary } from './review-scope.mjs'
 
-import { codeSpan, dispositionOf, escapeProse } from '../render-findings.mjs'
+import { codeSpan, dispositionOf, escapeCell, escapeProse } from '../render-findings.mjs'
 import { COMPARISONS, METHODS, OUTCOMES } from './evidence.mjs'
 import { CURRENT_STATUSES, NON_RESOLVING_KINDS, PREVIOUS_STATUSES, RECHECK_REASONS, countBy, finalizeCurrent, finalizePrevious } from './review-compare.mjs'
 import { moduleOutcomes } from './run-record.mjs'
@@ -999,7 +999,7 @@ export function renderSnapshotMarkdown(snapshot) {
       ? `시도 ${module.attempt}${module.failureClass !== undefined ? ` · ${codeSpan(module.failureClass)}` : ''}${module.cancelReason !== undefined ? ` · ${HALT_TEXT[module.cancelReason] ?? codeSpan(module.cancelReason)}` : ''}`
       : module.state === 'missing'
         ? `${MISSING_TEXT[module.reason]}${module.reason === 'halted' ? ` (${HALT_TEXT[module.haltReason] ?? codeSpan(module.haltReason)})` : ''}`
-        : module.reason !== undefined ? escapeProse(module.reason) : '사유가 기록되지 않았다'
+        : module.reason !== undefined ? escapeCell(module.reason) : '사유가 기록되지 않았다'
     const state = { failed: '`FAILED`', missing: '결과 없음', skipped: '`SKIPPED`', unknown: '`UNKNOWN`' }[module.state]
     return `| ${codeSpan(module.name)} | ${state} | ${module.state === 'missing' ? reason.replace(/^결과 없음 — /, '') : reason} |`
   })
