@@ -20,8 +20,9 @@ const TSC_PAREN = new RegExp(String.raw`^(${SOURCE})\(\d+,\d+\): error TS\d+`)
 const TSC_PRETTY = new RegExp(String.raw`^(${SOURCE}):\d+:\d+ - error TS\d+`)
 const TEST_FAIL = new RegExp(String.raw`^\s*FAIL\s+(?:\|[^|]+\|\s+)?(${SOURCE})(?=\s|$)`)
 // vitest가 테스트 파일 하나를 끝낼 때마다 찍는 줄(`❯ |프로젝트| 경로 (15 tests | 1 failed) 32806ms`). `FAIL` 줄은 실행이 끝난 뒤에
-// 모아 찍으므로, 시간 상한에 멈춘 실행에는 이 줄만 남는다(2026-12-24 실행).
-const TEST_FILE_FAILED = new RegExp(String.raw`^\s*❯\s+(?:\|[^|]+\|\s+)?(${SOURCE})\s+\([^()]*?\b(\d+) failed\b[^()]*\)`)
+// 모아 찍으므로, 시간 상한에 멈춘 실행에는 이 줄만 남는다(2026-12-24 실행). 끝난 파일에 `❯`가 붙는 것은 실패했을 때뿐이다 — 준비
+// 코드나 import에서 실패하면 `failed` 수 없이 `(2 tests | 2 skipped)`·`(0 test)`로 찍히므로 수가 없어도 실패로 읽는다.
+const TEST_FILE_FAILED = new RegExp(String.raw`^\s*❯\s+(?:\|[^|]+\|\s+)?(${SOURCE})\s+\(\d+ tests?\b(?:[^()]*?\b(\d+) failed\b)?[^()]*\)`)
 const TEST_TIMEOUT = /Test timed out in \d+\s*ms|Exceeded timeout of \d+\s*ms/
 // vitest가 테스트 밖에서 난 오류(처리되지 않은 예외·거부)를 모아 낼 때 그 오류가 난 테스트 파일을 적는 줄.
 // 2026-12-21 실행은 테스트 15,625개가 모두 통과했는데 이 오류 8개로 종료 코드가 1이었다 — `FAIL` 줄이 없어
@@ -66,7 +67,7 @@ export function failureLocations(text) {
     }
     const progress = raw.match(TEST_FILE_FAILED)
     if (progress) {
-      failedSoFar.set(progress[1], Number(progress[2]))
+      failedSoFar.set(progress[1], Number(progress[2] ?? 1))
       continue
     }
     const origin = raw.match(UNHANDLED_ORIGIN)

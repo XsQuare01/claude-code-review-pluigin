@@ -64,11 +64,16 @@ test('도중에 멈춘 vitest는 파일마다 찍는 줄에서 실패를 읽고,
     '     × 칸 순서를 바꾼다 5072ms',
     ' ❯ src/b.test.ts (12 tests | 2 failed | 1 skipped) 403ms',
     ' ✓ src/c.test.ts (3 tests) 12ms',
-    ' ❯ src/d.test.ts (3 tests | 1 skipped) 12ms',
+    ' ✓ src/s.test.ts (3 tests | 1 skipped) 12ms',
+    // 준비 코드(`beforeAll`)나 import에서 실패한 파일은 실패 수 없이 `❯`만 찍힌다(Vitest 5.0.0 출력)
+    ' ❯ src/d.test.ts (2 tests | 2 skipped) 4ms',
+    ' ❯ src/e.test.ts (0 test)',
+    ' ❯ src/f.test.ts:12:3',
   ].join('\n')
-  assert.deepEqual([...failureLocations(progress).entries()].map(([path, one]) => [path, one.failed]), [['src/a/__tests__/A.test.tsx', 1], ['src/b.test.ts', 2]])
-  const finished = failureLocations(`${progress}\n FAIL  src/b.test.ts > b > 하나\n FAIL  src/b.test.ts > b > 둘`)
+  assert.deepEqual([...failureLocations(progress).entries()].map(([path, one]) => [path, one.failed]), [['src/a/__tests__/A.test.tsx', 1], ['src/b.test.ts', 2], ['src/d.test.ts', 1], ['src/e.test.ts', 1]])
+  const finished = failureLocations(`${progress}\n FAIL  src/b.test.ts > b > 하나\n FAIL  src/b.test.ts > b > 둘\n FAIL  src/e.test.ts [ src/e.test.ts ]`)
   assert.equal(finished.get('src/b.test.ts').failed, 2)
+  assert.equal(finished.get('src/e.test.ts').failed, 1)
 })
 
 test('저장소 기준으로 이 변경의 파일·바꾸지 않은 파일·추적하지 않는 파일로 가른다', t => {
